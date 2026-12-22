@@ -1,0 +1,12 @@
+[package]
+name = "openwrt-mgmt-proto"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+prost.workspace = true
+
+[build-dependencies]
+prost-build = { version = "0.14", default-features = false }
+protox = "0.10"

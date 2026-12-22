@@ -1,0 +1,14 @@
+[package]
+name = "openwrt-mgmt-agent"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+openwrt-mgmt-proto.workspace = true
+rustls.workspace = true
+tungstenite.workspace = true
+
+[dev-dependencies]
+openwrt-mgmt-e2e = { path = "../e2e" }
+tempfile = "3"

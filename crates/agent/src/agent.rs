@@ -1,0 +1,194 @@
+//! Connects to the server and applies what it sends.
+
+use crate::conn::{Connection, Endpoint};
+use crate::store::Store;
+use openwrt_mgmt_proto::PROTOCOL_VERSION;
+use openwrt_mgmt_proto::v1::{Apply, Status, server_message::Body};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::thread::sleep;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const MAX_BACKOFF: Duration = Duration::from_secs(60);
+const RELOAD_TIMEOUT: Duration = Duration::from_secs(30);
+
+pub struct Agent {
+    pub store: Store,
+    pub endpoint: Endpoint,
+    pub reload: PathBuf,
+    /// Services reload in the background. Connecting before they are done would
+    /// test the old config, so wait this long first.
+    pub settle: Duration,
+}
+
+impl Agent {
+    pub fn run(mut self) -> ! {
+        let mut backoff = Duration::from_secs(1);
+        let mut connection = None;
+        loop {
+            let live = match connection.take() {
+                Some(live) => Ok(live),
+                None => self.endpoint.connect(CONNECT_TIMEOUT).and_then(|mut c| {
+                    c.send(self.status(None))?;
+                    eprintln!("connected");
+                    Ok(c)
+                }),
+            };
+            match live.and_then(|c| self.serve(c)) {
+                Ok(next) => {
+                    connection = next;
+                    backoff = Duration::from_secs(1);
+                }
+                Err(e) => {
+                    eprintln!("no connection: {e}");
+                    sleep(jitter(backoff));
+                    backoff = (backoff * 2).min(MAX_BACKOFF);
+                }
+            }
+        }
+    }
+
+    /// Handles messages until the connection has to be replaced. Returns the
+    /// new one if there already is one.
+    fn serve(
+        &mut self,
+        mut connection: Connection,
+    ) -> Result<Option<Connection>, Box<dyn std::error::Error>> {
+        loop {
+            let Some(Body::Apply(apply)) = connection.poll()? else {
+                continue;
+            };
+            eprintln!("applying revision {}", apply.revision);
+            match settled(self.store.begin(&apply)) {
+                Ok(()) => {
+                    drop(connection);
+                    return Ok(self.confirm(&apply));
+                }
+                Err(failure) => {
+                    eprintln!("revision {} failed: {}", failure.revision, failure.reason);
+                    let mut status = self.status(None);
+                    status.last_failure = Some(failure);
+                    connection.send(status)?;
+                }
+            }
+        }
+    }
+
+    /// Commits the live revision if the server confirms it over a new
+    /// connection, otherwise rolls back.
+    fn confirm(&mut self, apply: &Apply) -> Option<Connection> {
+        let timeout = match apply.confirm_timeout_secs {
+            0 => 120,
+            secs => secs.clamp(10, 1800),
+        };
+        let timeout = Duration::from_secs(timeout.into());
+        let deadline = Instant::now() + timeout;
+        let _watchdog = watchdog(timeout + 2 * RELOAD_TIMEOUT);
+
+        reload(&self.reload);
+        sleep(self.settle.min(timeout / 2));
+        while let Some(left) = left(deadline) {
+            match self.await_confirm(apply.revision, left.min(CONNECT_TIMEOUT), deadline) {
+                Ok(mut connection) => {
+                    settled(self.store.commit());
+                    eprintln!("revision {} confirmed", apply.revision);
+                    // If this fails, the next connection reports it.
+                    let _ = connection.send(self.status(None));
+                    return Some(connection);
+                }
+                Err(e) => eprintln!("not confirmed yet: {e}"),
+            }
+            sleep(Duration::from_secs(2));
+        }
+        eprintln!("revision {} was not confirmed, reverting", apply.revision);
+        settled(self.store.recover());
+        reload(&self.reload);
+        None
+    }
+
+    fn await_confirm(
+        &self,
+        revision: u64,
+        timeout: Duration,
+        deadline: Instant,
+    ) -> Result<Connection, Box<dyn std::error::Error>> {
+        let mut connection = self.endpoint.connect(timeout)?;
+        connection.send(self.status(Some(revision)))?;
+        while left(deadline).is_some() {
+            match connection.poll()? {
+                Some(Body::Confirm(c)) if c.revision == revision => return Ok(connection),
+                _ => {}
+            }
+        }
+        Err("the server did not confirm".into())
+    }
+
+    fn status(&self, pending_revision: Option<u64>) -> Status {
+        Status {
+            protocol_version: PROTOCOL_VERSION,
+            agent_version: env!("CARGO_PKG_VERSION").into(),
+            applied_revision: self.store.applied_revision(),
+            pending_revision,
+            last_failure: self.store.last_failure().cloned(),
+        }
+    }
+}
+
+/// Makes services pick up changed files.
+pub fn reload(command: &Path) {
+    let result = Command::new(command).spawn().and_then(|mut child| {
+        let deadline = Instant::now() + RELOAD_TIMEOUT;
+        while left(deadline).is_some() {
+            if let Some(status) = child.try_wait()? {
+                return Ok(status.to_string());
+            }
+            sleep(Duration::from_millis(100));
+        }
+        child.kill()?;
+        child.wait()?;
+        Ok("timed out".into())
+    });
+    match result {
+        Ok(status) if status == "exit status: 0" => {}
+        Ok(status) => eprintln!("reload: {status}"),
+        Err(e) => eprintln!("reload: {e}"),
+    }
+}
+
+fn left(deadline: Instant) -> Option<Duration> {
+    deadline
+        .checked_duration_since(Instant::now())
+        .filter(|d| !d.is_zero())
+}
+
+/// If the config on flash is in an unknown state, restart: procd brings us back
+/// and recovery runs first.
+fn settled<T>(result: std::io::Result<T>) -> T {
+    result.unwrap_or_else(|e| {
+        eprintln!("cannot settle the transaction, restarting: {e}");
+        std::process::abort()
+    })
+}
+
+/// Aborts the process unless the returned guard is dropped in time, so that a
+/// hang cannot keep an unconfirmed config alive.
+fn watchdog(timeout: Duration) -> mpsc::Sender<()> {
+    let (guard, dropped) = mpsc::channel();
+    std::thread::spawn(move || {
+        if dropped.recv_timeout(timeout) == Err(RecvTimeoutError::Timeout) {
+            eprintln!("apply is stuck, restarting");
+            std::process::abort();
+        }
+    });
+    guard
+}
+
+/// Spreads reconnects after a server restart: 50% to 100% of `d`.
+fn jitter(d: Duration) -> Duration {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |t| t.subsec_nanos());
+    d / 2 + d.mul_f64(f64::from(nanos % 1000) / 2000.0)
+}

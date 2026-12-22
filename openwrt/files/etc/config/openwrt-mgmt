@@ -1,0 +1,4 @@
+config agent 'agent'
+	option enabled '0'
+	option url 'wss://mgmt.example.com/agent'
+	option ca '/etc/ssl/certs/ca-certificates.crt'

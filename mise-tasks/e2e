@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+#MISE description="Test the agent on MIPS OpenWrt in QEMU"
+#USAGE arg "<arch>" { choices "mips" "mipsel" }
+set -euo pipefail
+
+arch=$usage_arch
+case $arch in
+  mips)
+    endian=be
+    kernel=a8a19e92ab96a52437f8300b51b73b13a23382ad9c08ea163cc2c9c2c668ebd1
+    rootfs=4e1dfe2781192624e7ab4af29a54d958c94e856733fbea396136dad0ac6ca09b
+    ;;
+  mipsel)
+    endian=le
+    kernel=d7e4f95c8b4c29ef07816ae3642028219c2ba3b021ab47be7b475645e062f6e6
+    rootfs=5012a5af31caece8f8cc30df6a1e5d5986d721ec4810f9feda3c38f754f66a76
+    ;;
+esac
+
+version=25.12.7
+cache=$MISE_PROJECT_ROOT/.cache/openwrt
+mkdir -p "$cache"
+
+fetch() { # file sha256
+  local out=$cache/$endian-$1
+  if ! echo "$2  $out" | sha256sum --check --status 2>/dev/null; then
+    curl -fsSL -o "$out" "https://downloads.openwrt.org/releases/$version/targets/malta/$endian/openwrt-$version-malta-$endian-$1"
+    echo "$2  $out" | sha256sum --check --quiet
+  fi
+}
+
+fetch vmlinux.elf $kernel
+fetch rootfs-squashfs.img.gz $rootfs
+# The images carry trailing metadata that gzip warns about (exit code 2).
+gunzip -c "$cache/$endian-rootfs-squashfs.img.gz" >"$cache/$endian-rootfs.img" || [ $? -eq 2 ]
+
+mise run agent build "$arch"
+cargo test --locked -p openwrt-mgmt-e2e --test vm -- --ignored --nocapture --exact "$arch"

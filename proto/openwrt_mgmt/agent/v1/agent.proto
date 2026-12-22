@@ -1,0 +1,91 @@
+syntax = "proto3";
+
+// Messages between a router and the server, one per binary WebSocket frame.
+// The router reports state; the server reacts to it. Routers lag behind the
+// server, so changes must stay wire compatible.
+package openwrt_mgmt.agent.v1;
+
+message AgentMessage {
+  oneof body {
+    Status status = 1;
+  }
+}
+
+message ServerMessage {
+  oneof body {
+    Apply apply = 1;
+    Confirm confirm = 2;
+  }
+}
+
+// Sent on connect and whenever any of it changes.
+message Status {
+  uint32 protocol_version = 1;
+  string agent_version = 2;
+  // Last confirmed revision, 0 if none.
+  uint64 applied_revision = 3;
+  // Set while a revision is live but unconfirmed. The server answers with Confirm.
+  optional uint64 pending_revision = 4;
+  // Set until a later revision is confirmed.
+  Failure last_failure = 5;
+}
+
+message Failure {
+  uint64 revision = 1;
+  FailureKind kind = 2;
+  string reason = 3;
+}
+
+enum FailureKind {
+  FAILURE_KIND_UNSPECIFIED = 0;
+  // Never touched the config.
+  FAILURE_KIND_REJECTED = 1;
+  // Never touched the config: owned sections were edited on the router.
+  FAILURE_KIND_LOCAL_CHANGES = 2;
+  // Went live, was not confirmed, and was reverted.
+  FAILURE_KIND_ROLLED_BACK = 3;
+}
+
+// The complete set of sections the server owns on this router. Sections it
+// owned before and that are missing here are removed, or left in place if they
+// were adopted.
+message Apply {
+  // Must be higher than any revision applied or failed before.
+  uint64 revision = 1;
+  // How long the router waits for Confirm before reverting. 0 means default.
+  uint32 confirm_timeout_secs = 2;
+  // Replace owned sections even if they were edited on the router.
+  bool overwrite_local_changes = 3;
+  repeated Package packages = 4;
+}
+
+// Confirms a pending revision. Only valid on a connection opened after it went live.
+message Confirm {
+  uint64 revision = 1;
+}
+
+// A file in /etc/config.
+message Package {
+  string name = 1;
+  repeated Section sections = 2;
+}
+
+message Section {
+  string type = 1;
+  string name = 2;
+  // Take over a section the server did not create. Without this, a name clash is rejected.
+  bool adopt = 3;
+  repeated Option options = 4;
+}
+
+message Option {
+  string name = 1;
+  oneof value {
+    string scalar = 2;
+    StringList list = 3;
+  }
+}
+
+message StringList {
+  repeated string values = 1;
+}

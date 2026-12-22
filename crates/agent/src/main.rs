@@ -1,0 +1,87 @@
+mod agent;
+mod conn;
+mod fsops;
+mod policy;
+mod store;
+mod uci;
+
+use agent::Agent;
+use conn::Endpoint;
+use std::error::Error;
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::time::Duration;
+use store::{Recovered, Store};
+
+const USAGE: &str = "\
+usage: openwrt-mgmt-agent run --url wss://HOST/PATH [options]
+       openwrt-mgmt-agent recover [options]
+
+run      connect to the server and apply its config
+recover  revert an unconfirmed config; for use at boot, before the network starts
+
+options:
+  --url URL          server address
+  --ca FILE          trusted CA certificates [/etc/ssl/certs/ca-certificates.crt]
+  --state-dir DIR    [/etc/openwrt-mgmt]
+  --config-dir DIR   must be on the same filesystem as the state [/etc/config]
+  --reload-cmd FILE  [/sbin/reload_config]
+  --settle-secs N    wait after a reload before testing the connection [15]";
+
+fn main() -> ExitCode {
+    match start() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn start() -> Result<(), Box<dyn Error>> {
+    let mut args = std::env::args().skip(1);
+    let command = args.next().ok_or(USAGE)?;
+    let mut url = String::new();
+    let mut ca = PathBuf::from("/etc/ssl/certs/ca-certificates.crt");
+    let mut state = PathBuf::from("/etc/openwrt-mgmt");
+    let mut config = PathBuf::from("/etc/config");
+    let mut reload = PathBuf::from("/sbin/reload_config");
+    let mut settle = Duration::from_secs(15);
+    while let Some(flag) = args.next() {
+        let value = args.next().ok_or(USAGE)?;
+        match flag.as_str() {
+            "--url" => url = value,
+            "--ca" => ca = value.into(),
+            "--state-dir" => state = value.into(),
+            "--config-dir" => config = value.into(),
+            "--reload-cmd" => reload = value.into(),
+            "--settle-secs" => settle = Duration::from_secs(value.parse()?),
+            _ => return Err(USAGE.into()),
+        }
+    }
+
+    match command.as_str() {
+        "recover" => {
+            let (_, recovered) = Store::open(&state, &config)?;
+            eprintln!("recovery: {recovered:?}");
+            Ok(())
+        }
+        "run" => {
+            // Before anything that can fail, such as a missing CA file.
+            let (store, recovered) = Store::open(&state, &config)?;
+            if recovered == Recovered::RolledBack {
+                eprintln!("reverted an unconfirmed revision left by an earlier run");
+                agent::reload(&reload);
+            }
+            let endpoint = Endpoint::new(&url, &ca)?;
+            Agent {
+                store,
+                endpoint,
+                reload,
+                settle,
+            }
+            .run()
+        }
+        _ => Err(USAGE.into()),
+    }
+}

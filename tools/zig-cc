@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# zig as C compiler and linker. rustc and cc-rs pass a target spelling zig rejects, and libgcc_s, which zig lacks.
+args=()
+for a in "$@"; do
+  case $a in
+    --target=* | -lgcc_s) ;;
+    *) args+=("$a") ;;
+  esac
+done
+exec zig cc -target "$ZIG_CC_TARGET" ${ZIG_CC_CPU:+-mcpu=$ZIG_CC_CPU} "${args[@]}"

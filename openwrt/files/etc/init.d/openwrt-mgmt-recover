@@ -1,0 +1,13 @@
+#!/bin/sh /etc/rc.common
+# Reverts a config that was live but unconfirmed when the router went down.
+# Has to run before the network (S20) reads it.
+
+START=11
+
+boot() {
+	/usr/sbin/openwrt-mgmt-agent recover 2>&1 | logger -s -t openwrt-mgmt
+}
+
+start() {
+	:
+}

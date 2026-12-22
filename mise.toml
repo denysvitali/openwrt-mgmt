@@ -1,0 +1,23 @@
+min_version = "2026.10.0"
+
+[tools]
+rust = { version = "1.100.1", profile = "minimal", components = "rustfmt,clippy,rust-src", targets = "aarch64-unknown-linux-musl" }
+zig = "0.17.1"
+buf = "1.76.0"
+
+[tasks.fmt]
+description = "Format Rust and protobuf"
+run = ["cargo fmt --all", "buf format -w proto"]
+
+[tasks.lint]
+description = "Check formatting, clippy and protobuf"
+run = [
+  "cargo fmt --all --check",
+  "cargo clippy --workspace --all-targets --locked -- -D warnings",
+  "buf format --diff --exit-code proto",
+  "buf lint proto",
+]
+
+[tasks.test]
+description = "Run the tests on this machine"
+run = "cargo test --workspace --locked"

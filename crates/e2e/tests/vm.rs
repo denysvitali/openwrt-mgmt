@@ -1,0 +1,312 @@
+//! Runs the agent on OpenWrt in QEMU. Use `mise run e2e`, which provides the
+//! images and the agent binaries.
+
+use openwrt_mgmt_e2e::{FakeServer, section};
+use openwrt_mgmt_proto::v1::{Apply, FailureKind, Package, Section};
+use std::fs::{self, File};
+use std::io::{Read, Write};
+use std::net::{Shutdown, TcpListener, TcpStream};
+use std::path::Path;
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::thread::{sleep, spawn};
+use std::time::{Duration, Instant};
+
+const BOOT: Duration = Duration::from_secs(300);
+const COMMAND: Duration = Duration::from_secs(60);
+const APPLY: Duration = Duration::from_secs(300);
+const DISK_SIZE: u64 = 96 * 1024 * 1024;
+/// QEMU's user network shows the host's localhost under this address.
+const HOST: &str = "10.0.2.2";
+
+#[test]
+#[ignore = "needs QEMU and images, use `mise run e2e`"]
+fn mips() {
+    scenario("mips", "be");
+}
+
+#[test]
+#[ignore = "needs QEMU and images, use `mise run e2e`"]
+fn mipsel() {
+    scenario("mipsel", "le");
+}
+
+fn scenario(arch: &'static str, endian: &str) {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let dir = tempfile::tempdir().unwrap();
+    let disk = dir.path().join("disk.img");
+    fs::copy(
+        root.join(format!(".cache/openwrt/{endian}-rootfs.img")),
+        &disk,
+    )
+    .unwrap();
+    // The writable overlay lives behind the squashfs, as on a router.
+    let file = File::options().write(true).open(&disk).unwrap();
+    file.set_len(DISK_SIZE).unwrap();
+    let boot = || {
+        Vm::boot(
+            arch,
+            &root.join(format!(".cache/openwrt/{endian}-vmlinux.elf")),
+            &disk,
+        )
+    };
+
+    let server = FakeServer::start(HOST);
+    let mut vm = boot();
+    assert!(vm.run("mount").contains("overlayfs:/overlay on / "));
+    install(&mut vm, &root, arch, &server);
+    vm.run("poweroff");
+    vm.process.wait().unwrap();
+
+    let mut vm = boot();
+    let online = server.wait_for(APPLY, |s| s.pending_revision.is_none());
+    assert_eq!(online.applied_revision, 0);
+    let network = vm.run("cat /etc/config/network");
+
+    // A harmless change stays.
+    server.desire(apply(1, false), true);
+    server.wait_for(APPLY, |s| s.applied_revision == 1);
+    assert!(vm.run("uci get network.guest.ipaddr").contains("10.99.0.1"));
+    assert!(vm.run("ifstatus guest").contains("\"up\": true"));
+    println!(
+        "{arch}: {}",
+        vm.run("grep VmRSS /proc/$(pidof openwrt-mgmt-agent)/status")
+    );
+
+    // Losing WAN is reverted, although the server would confirm.
+    server.desire(apply(2, true), true);
+    let failure = server.wait_for(APPLY, |s| s.last_failure.is_some());
+    assert_eq!(failure.applied_revision, 1);
+    assert_eq!(
+        failure.last_failure.unwrap().kind(),
+        FailureKind::RolledBack
+    );
+    assert!(vm.run("uci get network.wan.proto").contains("dhcp"));
+    assert!(
+        vm.run("logread -e openwrt-mgmt")
+            .contains("not confirmed yet")
+    );
+
+    // The same, with the power cut while the bad config is live.
+    server.desire(apply(3, true), true);
+    let deadline = Instant::now() + COMMAND;
+    while !vm.run("uci get network.wan.proto").contains("none") {
+        assert!(Instant::now() < deadline, "revision 3 never went live");
+    }
+    drop(vm);
+    let mut vm = boot();
+    let failure = server.wait_for(APPLY, |s| {
+        s.last_failure.as_ref().is_some_and(|f| f.revision == 3)
+    });
+    assert_eq!(
+        failure.last_failure.unwrap().kind(),
+        FailureKind::RolledBack
+    );
+    // By the boot script, not later by the agent.
+    assert!(
+        vm.run("logread -e openwrt-mgmt")
+            .contains("recovery: RolledBack")
+    );
+
+    // Exactly the original file plus our section.
+    let now = vm.run("sed '/guest/,$d' /etc/config/network");
+    assert_eq!(now.trim(), network.trim());
+}
+
+/// Adds a guest network and optionally cuts the uplink.
+fn apply(revision: u64, cut_wan: bool) -> Apply {
+    let mut sections = vec![section(
+        "interface",
+        "guest",
+        &[
+            ("device", "lo"),
+            ("proto", "static"),
+            ("ipaddr", "10.99.0.1"),
+            ("netmask", "255.255.255.0"),
+        ],
+    )];
+    if cut_wan {
+        sections.push(Section {
+            adopt: true,
+            ..section("interface", "wan", &[("device", "eth1"), ("proto", "none")])
+        });
+    }
+    Apply {
+        revision,
+        confirm_timeout_secs: 40,
+        packages: vec![Package {
+            name: "network".into(),
+            sections,
+        }],
+        ..Default::default()
+    }
+}
+
+fn install(vm: &mut Vm, root: &Path, arch: &str, server: &FakeServer) {
+    let files = root.join("openwrt/files");
+    let binary = format!("target/{arch}/{arch}-unknown-linux-musl/release/openwrt-mgmt-agent");
+    let mut content = vec![
+        (
+            "/usr/sbin/openwrt-mgmt-agent",
+            fs::read(root.join(binary)).unwrap(),
+        ),
+        ("/etc/mgmt-ca.pem", server.ca_pem.clone().into_bytes()),
+    ];
+    for path in [
+        "/etc/init.d/openwrt-mgmt",
+        "/etc/init.d/openwrt-mgmt-recover",
+        "/etc/config/openwrt-mgmt",
+    ] {
+        content.push((path, fs::read(files.join(&path[1..])).unwrap()));
+    }
+    for (path, bytes) in content {
+        let port = serve_file(bytes);
+        // The first boot formats the overlay, and the network is up long after the prompt.
+        vm.eventually(&format!("wget -qO {path} http://{HOST}:{port}/"));
+    }
+    vm.ok("chmod +x /usr/sbin/openwrt-mgmt-agent /etc/init.d/openwrt-mgmt*");
+    vm.ok("uci set openwrt-mgmt.agent.enabled=1");
+    vm.ok("uci set openwrt-mgmt.agent.ca=/etc/mgmt-ca.pem");
+    vm.ok(&format!(
+        "uci set openwrt-mgmt.agent.url=wss://{HOST}:{}/",
+        server.port
+    ));
+    vm.ok("uci commit openwrt-mgmt");
+    vm.ok("/etc/init.d/openwrt-mgmt-recover enable && /etc/init.d/openwrt-mgmt enable");
+}
+
+/// Answers every HTTP request with `body`.
+fn serve_file(body: Vec<u8>) -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    spawn(move || {
+        for tcp in listener.incoming().flatten() {
+            // The guest retries if this fails.
+            let _ = answer(tcp, &body);
+        }
+    });
+    port
+}
+
+fn answer(mut tcp: TcpStream, body: &[u8]) -> std::io::Result<()> {
+    let mut request = Vec::new();
+    while !request.ends_with(b"\r\n\r\n") {
+        let mut byte = [0];
+        tcp.read_exact(&mut byte)?;
+        request.push(byte[0]);
+    }
+    write!(tcp, "HTTP/1.1 200 OK\r\n")?;
+    write!(tcp, "Content-Length: {}\r\n", body.len())?;
+    write!(tcp, "Connection: close\r\n\r\n")?;
+    tcp.write_all(body)?;
+    // Closing before the guest has read everything would reset the connection.
+    tcp.shutdown(Shutdown::Write)?;
+    tcp.read_to_end(&mut request).map(drop)
+}
+
+/// A router with a root shell on its serial console. Dropping it cuts the power.
+struct Vm {
+    process: Child,
+    stdin: ChildStdin,
+    console: Arc<Mutex<String>>,
+}
+
+impl Vm {
+    fn boot(arch: &str, kernel: &Path, disk: &Path) -> Self {
+        let mut process = Command::new(format!("qemu-system-{arch}"))
+            .args(["-M", "malta", "-m", "128", "-nographic", "-vga", "none"])
+            .args(["-no-reboot", "-append", "root=/dev/sda console=ttyS0"])
+            .arg("-kernel")
+            .arg(kernel)
+            .arg("-drive")
+            .arg(format!("file={},format=raw", disk.display()))
+            // eth0 is LAN and isolated, eth1 is WAN.
+            .args(["-nic", "user,model=pcnet,restrict=on"])
+            .args(["-nic", "user,model=pcnet"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("qemu-system-mips is not installed");
+        let mut stdout = process.stdout.take().unwrap();
+        let console = Arc::new(Mutex::new(String::new()));
+        let log = console.clone();
+        // For debugging: target/e2e-<arch>.log.
+        let file = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("../e2e-{arch}.log"));
+        let mut file = File::options()
+            .create(true)
+            .append(true)
+            .open(file)
+            .unwrap();
+        spawn(move || {
+            let mut buffer = [0; 4096];
+            while let Ok(n @ 1..) = stdout.read(&mut buffer) {
+                let text = String::from_utf8_lossy(&buffer[..n]).replace('\r', "");
+                let _ = file.write_all(text.as_bytes());
+                log.lock().unwrap().push_str(&text);
+            }
+        });
+        let mut vm = Self {
+            stdin: process.stdin.take().unwrap(),
+            process,
+            console,
+        };
+        vm.expect("Please press Enter to activate this console", BOOT);
+        vm.stdin.write_all(b"\n").unwrap();
+        vm.expect("root@", COMMAND);
+        vm.run("dmesg -n 1");
+        vm
+    }
+
+    /// Returns everything up to `pattern` and forgets it.
+    fn expect(&mut self, pattern: &str, timeout: Duration) -> String {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let mut console = self.console.lock().unwrap();
+            if let Some(at) = console.find(pattern) {
+                let before = console[..at].to_string();
+                console.drain(..at + pattern.len());
+                return before;
+            }
+            assert!(Instant::now() < deadline, "no '{pattern}' in:\n{console}");
+            drop(console);
+            sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// Runs a shell command and returns its output, followed by `exit=N`.
+    fn run(&mut self, command: &str) -> String {
+        // Quotes keep the echoed command line from matching.
+        writeln!(
+            self.stdin,
+            "echo '@@'START; {command}; echo exit=$? '@@'END"
+        )
+        .unwrap();
+        self.expect("@@START\n", COMMAND);
+        self.expect(" @@END", COMMAND)
+    }
+
+    fn ok(&mut self, command: &str) {
+        let output = self.run(command);
+        assert!(output.ends_with("exit=0"), "{command}: {output}");
+    }
+
+    /// Retries until the command succeeds.
+    fn eventually(&mut self, command: &str) {
+        let deadline = Instant::now() + BOOT;
+        loop {
+            let output = self.run(command);
+            if output.ends_with("exit=0") {
+                return;
+            }
+            assert!(Instant::now() < deadline, "{command}: {output}");
+            sleep(Duration::from_secs(1));
+        }
+    }
+}
+
+impl Drop for Vm {
+    fn drop(&mut self) {
+        let _ = self.process.kill();
+        let _ = self.process.wait();
+    }
+}

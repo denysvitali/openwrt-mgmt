@@ -17,7 +17,7 @@ Same toy agent in both languages (mTLS + WebSocket + JSON), size-optimised and s
 
 The ARM and MIPS binaries were built but not run on a router. The real agent will be larger.
 
-- The agent is blocking threads, `rustls` + `ring`, `tungstenite`. No tokio.
+- The agent is blocking code, `rustls` + `ring`, `tungstenite`. No tokio.
 - Skip UPX: squashfs/jffs2 already compress, and UPX costs RAM.
 - Budget, enforced in CI: agent at most 3 MB stripped, 8 MB idle RSS.
 
@@ -26,7 +26,7 @@ The ARM and MIPS binaries were built but not run on a router. The real agent wil
 Both 32-bit soft-float variants are release-blocking: `mips_24kc` (big-endian, e.g. ath79) and `mipsel_24kc` (little-endian, e.g. ramips/mt7621).
 Checked 2026-12-22 under QEMU's 24Kc CPU: Ed25519 signing and a TLS 1.3 connection work on both, at about 1.44 MB per binary.
 
-- It is a tier 3 Rust target: no prebuilt std and no upstream guarantee. Pin the toolchain (OpenWrt SDK's Rust, or a nightly with `-Zbuild-std`) and upgrade it deliberately.
+- It is a tier 3 Rust target: no prebuilt std and no upstream guarantee. mise pins a stable toolchain and the build compiles std itself; upgrade it deliberately.
 - CI builds both and runs the agent's tests under QEMU on every push. Big-endian bugs will not show up anywhere else.
 - No 64-bit atomics on 32-bit MIPS: no `AtomicU64` in the agent, and check new dependencies for it.
 - Devices with 8 MB flash or 64 MB RAM are out of scope until measured.
@@ -44,16 +44,19 @@ router: agent (procd) --outbound WSS--> server (axum) --> Postgres
           | ubus (local socket), UCI       | HTMX portal
 ```
 
-    crates/proto    wire messages only
+    proto/          protobuf messages, one per binary WebSocket frame
+    crates/proto    Rust types generated from them
     crates/agent    router daemon
     crates/server   device endpoint, portal, renderer, migrations
-    openwrt/        apk packaging, init scripts
+    crates/e2e      fake server, OpenWrt VM test
+    openwrt/        files installed on the router
 
 ### The server renders, the agent stays dumb
 
 The server turns org/site/device settings into UCI sections. The agent only knows how to apply sections, report state and roll back.
 New portal features then need no agent upgrade, which matters because agents in the field always lag the server.
-Protocol changes are additive, unknown fields are ignored, and `Hello` carries protocol version and capabilities.
+The protocol is protobuf. The router reports state and the server reacts to it, so a lost message never needs special handling.
+Changes are additive. The agent reports its protocol version, and the server must not send fields that version does not know.
 
 ### Identity: device keys, not mTLS
 
@@ -71,18 +74,22 @@ rpcd's `uci apply` with rollback is not enough. It commits to flash immediately 
 so a power cut before confirmation leaves the bad config in place. The agent runs its own transaction:
 
 1. Refuse if owned sections changed locally since the last apply; report drift instead.
-2. Save the affected `/etc/config` files and a pending marker to flash, and fsync.
-3. Write UCI, reload services.
-4. Open a **new** connection to the server. An existing one can survive a config that blocks new ones.
+2. Write new and original files to flash, fsync, and mark the transaction live with one rename.
+3. Move the new files into `/etc/config` and reload services. From here on, going forward or back is only renames, so a full flash cannot block a rollback.
+4. Wait for services to settle, or the test would pass on the old config. Open a **new** connection to the server. An existing one can survive a config that blocks new ones.
 5. Server confirms the revision: delete the marker. Deadline passes (default 120 s): restore, reload, report failure.
 6. Marker found at boot: restore before the network starts.
 
-A failed revision is never retried automatically. Applies are serialised per device.
+A failed revision is refused if sent again; retrying takes a new revision. If the agent hangs, a watchdog restarts it, and it reverts on start.
+
+The agent edits UCI files itself instead of calling `uci`. This keeps comments and foreign sections byte for byte, ignores uncommitted `uci` changes,
+and lets every step be tested without a router. Syntax it does not understand is refused.
 
 ### Ownership
 
 The agent touches only sections it created or that an admin explicitly adopted. Everything else stays under LuCI/SSH control.
 Drift is computed on owned sections only. Local edits are shown in the portal, never silently overwritten.
+Dropping a created section deletes it; dropping an adopted one leaves it in place.
 
 ### Data model
 
