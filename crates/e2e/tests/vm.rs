@@ -62,7 +62,7 @@ fn router_survives_bad_config_and_power_loss() {
     server.wait_for(APPLY, |s| s.applied_revision == 1);
     vm.eventually("ifstatus mg1 | grep '\"up\": true'");
     assert!(vm.run("ip addr show br-mg1").contains("10.0.20.1/24"));
-    vm.ok("ip link show master br-mg1 | grep br-lan.20");
+    vm.ok("ls /sys/class/net/br-mg1/brif | grep br-lan.20");
     vm.eventually("nft list chain inet fw4 input_mg1 | grep 'dport 53'");
     vm.eventually("nft list chain inet fw4 forward_mg1 | grep accept_to_wan");
     vm.ok("! nft list chain inet fw4 forward_mg1 | grep accept_to_lan");

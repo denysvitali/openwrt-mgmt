@@ -105,6 +105,8 @@ message PlannedChange {
   bytes digest = 6;
   // Edited on the router, as package.section.
   repeated string local_changes = 7;
+  // New routers all have the same name.
+  string fingerprint = 8;
 }
 
 message DiffLine {

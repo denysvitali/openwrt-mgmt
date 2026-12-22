@@ -95,20 +95,31 @@ The agent touches only sections it created or that an admin explicitly adopted. 
 Drift is computed on owned sections only. Local edits are shown in the portal, never silently overwritten.
 Dropping a created section deletes it; dropping an adopted one leaves it in place.
 
+The server creates only sections named `mg...`, and adopts only radios. `lan` and `wan` stay out of its hands: an extra network is a
+bridge of its own on a VLAN of the LAN device. A radio that gets turned on would also bring up dormant networks such as the default
+open "OpenWrt" one, so those are adopted too, and turned off.
+
+### Rolling out
+
+Saving settings changes no router. An admin reviews a diff per router and applies it; the request carries a digest of what was shown.
+That creates one revision per router. The first one goes alone, preferably an online one. The others follow once it is confirmed, and
+are cancelled if it fails. The server confirms a revision only if it has sent it and not replaced it since.
+
 ### Data model
 
 `org -> site -> device`. Networks, SSIDs and DHCP reservations belong to a site, with per-device overrides.
 Every table carries `org_id` from the start; org management UI comes later.
 
-- `revision`: immutable rendered config per device, with author and diff. Doubles as the audit log.
-- `device`: desired revision, reported revision, last seen, board, OpenWrt version.
-- Metrics: a short rolling window in Postgres, plus a Prometheus endpoint for history.
+- `site.settings` and `device.settings` are protobuf messages (`settings.proto`), always edited as a whole. That one is stored, so it is additive only.
+- `revision`: immutable rendered config per device, with its state. Doubles as the audit log; the author follows with user accounts.
+- `device`: applied and failed revision, last seen, model, OpenWrt version, and its radios and LAN as last reported.
+- Clients, leases and load are kept in memory for connected routers only. Prometheus keeps the history.
 
 ### Portal
 
 A React app in TypeScript, built with Vite and included in the server binary, so there is still one thing to deploy.
 Its API is protobuf over plain HTTP: one schema gives both sides their types. The page polls every few seconds.
-No router, state or component library until the config pages need one. Login is one admin password until there are more users; then OIDC.
+No router, state or component library so far. Login is one admin password until there are more users; then OIDC.
 
 ## Security
 
@@ -116,7 +127,7 @@ A compromised server can reconfigure every router, so limit what it can ask for:
 
 - No remote shell and no arbitrary exec in the protocol.
 - The agent has its own allowlist of UCI packages **and options**. Some UCI options run scripts (firewall includes, for example), so a package allowlist alone is not enough.
-- Wi-Fi keys are encrypted at rest, with the key held outside the database, and redacted in diffs and logs.
+- Site settings and revisions contain Wi-Fi keys. They are encrypted, with `ENCRYPTION_KEY` held outside the database, and the portal never gets the keys back, not even in diffs.
 - Agent packages are signed with a key the server does not hold.
 
 ## Phases
@@ -132,12 +143,15 @@ Status: works in CI, with the package installed, upgraded and removed on the VM.
 Done when: a new router appears after installing one package and entering one token, and reconnects after server and router restarts.
 
 **2. Config.** SSIDs and radios first, then DHCP reservations, then networks/VLANs (the riskiest, so last). Diff preview, revisions, drift, revert.
+Status: works in CI against the real agent, and the rendered networks on the VM. Left: Wi-Fi and VLANs between routers on real hardware.
 Done when: a site-wide SSID change lands on all devices, and a broken one reverts and is reported.
 
 **3. Agent upgrades and staged rollout.** Signed apk feed; one device, then a site, then all; stop on first failure. Needed before relying on this for remote sites.
+Status: not started. Needs a signing key that only the owner holds.
 Done when: a deliberately broken agent release stops at the first device and that device recovers.
 
 **4. Visibility.** Clients, leases, radio stats, alerts for offline and failed applies.
+Status: done. Alerts are left to Prometheus, because the server may not connect to anything but its database.
 
 **5. More users.** OIDC, roles per org/site, org UI, backup/restore drill, threat-model review.
 
@@ -145,7 +159,7 @@ Done when: a deliberately broken agent release stops at the first device and tha
 
 ## Testing
 
-- Portal: type checks and API tests in CI. No browser test yet; add one with the config pages.
+- Portal: type checks and API tests in CI. No browser test in CI yet.
 - Renderer: golden files, settings in and UCI out.
 - Transaction: fault injection at every step, in CI against an OpenWrt VM.
 - Wi-Fi drivers: real hardware only. A VM will not catch these failures.

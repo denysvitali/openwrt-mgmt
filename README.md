@@ -2,7 +2,9 @@
 
 Self-hosted portal for managing a fleet of OpenWrt routers. The rule above all others: a config push must never strand a remote router.
 
-Status: the router agent applies config and reverts it if the router loses contact. Routers enroll with a token and show up in the portal, but the portal cannot configure them yet. See [the plan](docs/plan.md).
+Status: the portal sets up Wi-Fi, extra networks with their own VLAN, and fixed addresses for the routers of a site. It shows what
+would change, applies it to one router first, and every router reverts by itself if it loses contact. It has been tested on OpenWrt in
+a VM, but not on real hardware yet: start with a router you can reach. See [the plan](docs/plan.md) for what is missing.
 
 ## Development
 
@@ -28,11 +30,27 @@ with TLS and WebSocket support in front, and do not expose it directly.
 
 Pushing a `vX.Y.Z` tag runs the tests, then publishes the agent for all architectures.
 
+## Configuring routers
+
+The server needs `ENCRYPTION_KEY` for this, from `openssl rand -hex 32`. It protects the settings, which contain Wi-Fi passwords.
+**Keep a copy: without it, the stored settings are lost.** Routers keep working either way.
+
+1. Open a site, set its country, and add Wi-Fi networks, networks and fixed addresses.
+2. If the site has several routers, make all but one of them access points, on the page of each router.
+3. Choose "Review changes" and apply them. Saving alone changes no router.
+
+The LAN and WAN of a router are never touched, and neither is anything set up in LuCI, with two exceptions: the radios that
+carry a site's Wi-Fi, and open Wi-Fi networks that would come on air when such a radio is turned on. Those are turned off.
+Extra networks travel between routers as tagged VLANs on the LAN.
+
+Set `METRICS_LISTEN` to get Prometheus metrics, for example to be alerted when `openwrt_mgmt_router_online` is 0 or
+`openwrt_mgmt_router_config_failed` is 1. They need no login, so do not expose that address.
+
 ## Deploying the server
 
 Every push to `main` that passes CI publishes `ghcr.io/denysvitali/openwrt-mgmt:main`. The Helm chart in
 `charts/openwrt-mgmt` runs it on Kubernetes with a CloudNativePG database. Set `hostname`, create the Secret named in
-`secretName`, and bring your own reverse proxy: point it at the Service, or run it in the pod through `sidecars`.
+`secretName` with the keys described in `values.yaml`, and bring your own reverse proxy: point it at the Service, or run it in the pod through `sidecars`.
 
 ## Installing the agent
 

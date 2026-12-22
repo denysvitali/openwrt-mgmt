@@ -26,6 +26,7 @@ pub struct Row {
     pub id: i64,
     pub site_id: i64,
     pub hostname: String,
+    pub fingerprint: String,
     pub approved: bool,
     protocol_version: i64,
     applied_revision: i64,
@@ -90,7 +91,8 @@ pub async fn plans(app: &App, site: Option<i64>) -> Result<Vec<Plan>, sqlx::Erro
             .fetch_all(&app.0.db)
             .await?;
     let rows: Vec<Row> = sqlx::query_as(
-        "SELECT device.id, site_id, hostname, approved, protocol_version, applied_revision,
+        "SELECT device.id, site_id, hostname, approved,
+         left(encode(sha256(public_key), 'hex'), 16) AS fingerprint, protocol_version, applied_revision,
          settings, inventory, last.state AS last_state, last.reason AS last_reason,
          live.number AS live_number, live.config AS live_config,
          done.number AS done_number, done.config AS done_config

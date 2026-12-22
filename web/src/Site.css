@@ -20,7 +20,7 @@
 .detail-header h1 {
   overflow-wrap: anywhere;
 }
-.detail-banner {
+.card.detail-banner {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -65,6 +65,9 @@
   min-width: 0;
   font-weight: 600;
   overflow-wrap: anywhere;
+}
+.detail-section li > .button {
+  margin-left: auto;
 }
 .site-facts {
   display: flex;

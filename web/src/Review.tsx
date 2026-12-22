@@ -7,7 +7,7 @@ import {
 import type { Act } from "./App";
 import * as api from "./api";
 import "./Review.css";
-import { Dialog, ErrorNotice, Icon, useAction, useLoad } from "./ui";
+import { Dialog, ErrorNotice, Icon, Key, useAction, useLoad } from "./ui";
 
 const BADGES = {
   [ConfigState.UNSPECIFIED]: undefined,
@@ -99,6 +99,9 @@ export function Review({
               }}
             />
             <strong>{change.name || "Unnamed router"}</strong>
+            <span className="muted">
+              <Key value={change.fingerprint} />
+            </span>
             {!change.online && (
               <span className="muted">offline, gets it once it is back</span>
             )}

@@ -149,6 +149,7 @@ async fn preview(State(app): State<App>, Path(id): Path<i64>) -> Result<Proto<Pr
             let mut change = PlannedChange {
                 device_id: plan.device.id,
                 name: plan.device.hostname.clone(),
+                fingerprint: plan.device.fingerprint.clone(),
                 online: app.0.online.contains(plan.device.id),
                 ..Default::default()
             };
