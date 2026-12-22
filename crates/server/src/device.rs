@@ -22,8 +22,8 @@ use tokio::time::{MissedTickBehavior, interval, timeout};
 const MAX_MESSAGE: usize = 256 * 1024;
 /// Of one org.
 const MAX_DEVICES: i64 = 2000;
-/// Routers send a report every minute, and sometimes one in between.
-const REPORT_INTERVAL: Duration = Duration::from_secs(2);
+/// In a minute. Routers send one, and another right after something went wrong.
+const MAX_REPORTS: u32 = 10;
 const MAX_REVISION: u64 = 1 << 40;
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 /// Agents ping after 30 seconds of silence.
@@ -324,7 +324,8 @@ async fn serve(
     let mut update = false;
     let mut recorder = telemetry::Recorder::default();
     let mut uplink = String::new();
-    let mut reported: Option<tokio::time::Instant> = None;
+    // Since the last tick of `seen`, which comes every minute.
+    let mut reports = 0;
     loop {
         if std::mem::take(&mut check)
             && let Some(body) = fleet::react(app, device, &status).await?
@@ -350,9 +351,8 @@ async fn serve(
                         check = approved;
                     }
                     Some(agent_message::Body::Report(report))
-                        if approved && reported.is_none_or(|t| t.elapsed() > REPORT_INTERVAL) =>
-                    {
-                        reported = Some(heard);
+                        if approved && reports < MAX_REPORTS => {
+                        reports += 1;
                         let report = sanitize(report);
                         uplink.clone_from(&report.uplink_device);
                         updates::store_failure(app, device, report.upgrade_failure.as_ref())
@@ -381,6 +381,7 @@ async fn serve(
                 None => return Ok("removed or connected again"),
             },
             _ = seen.tick() => {
+                reports = 0;
                 sqlx::query("UPDATE device SET last_seen = now() WHERE id = $1")
                     .bind(device)
                     .execute(&app.0.db)
