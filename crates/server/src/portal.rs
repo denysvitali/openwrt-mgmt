@@ -1,25 +1,20 @@
 //! The portal's files and the API behind it.
 
+use crate::auth::{self, Access, DeviceId, SiteId};
 use crate::device::Event;
-use crate::{App, config, fleet, random, updates};
+use crate::http::{self, Body, Proto, Result, refuse};
+use crate::{App, config, fleet, hex, orgs, random, updates};
+use axum::Extension;
 use axum::Router;
-use axum::body::Bytes;
-use axum::extract::{Path, Request, State};
-use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+use axum::extract::{Request, State};
+use axum::http::{HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
-use openwrt_mgmt_proto::Message;
 use openwrt_mgmt_proto::portal::{
-    AddSiteRequest, ConfigState, Device, EnrollmentToken, LoginRequest, Overview, Site,
+    AddSiteRequest, ConfigState, Device, EnrollmentToken, Overview, Site,
 };
-use ring::{digest, hmac};
-use std::borrow::Cow;
 use std::collections::HashMap;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
-
-const COOKIE: &str = "__Host-session";
-const SESSION: Duration = Duration::from_secs(12 * 60 * 60);
 
 /// Includes a file that `mise run web` builds.
 macro_rules! asset {
@@ -39,52 +34,27 @@ pub fn routes(app: App) -> Router<App> {
         .route("/api/sites", post(add_site))
         .route("/api/sites/{id}/token", post(add_token))
         .merge(config::routes())
-        .layer(middleware::from_fn_with_state(app.clone(), require_login))
-        .route("/api/login", post(login))
+        .merge(orgs::org_routes())
+        .layer(middleware::from_fn_with_state(
+            app.clone(),
+            auth::require_org,
+        ))
+        .merge(orgs::routes())
+        .layer(middleware::from_fn_with_state(
+            app.clone(),
+            auth::require_login,
+        ))
+        .route("/api/session", get(auth::session))
+        .route("/api/login", post(auth::login))
+        .route("/api/login/google", get(auth::google_start))
+        .route("/api/login/google/callback", get(auth::google_callback))
+        .route("/api/logout", post(auth::logout))
         .route("/", asset!("text/html; charset=utf-8", "index.html"))
         .route("/app.js", asset!("text/javascript", "app.js"))
         .route("/app.css", asset!("text/css", "app.css"))
         .route("/icon.svg", asset!("image/svg+xml", "icon.svg"))
         .layer(middleware::from_fn_with_state(app, protect))
 }
-
-pub struct Proto<T>(pub T);
-
-impl<T: Message> IntoResponse for Proto<T> {
-    fn into_response(self) -> Response {
-        let kind = [(header::CONTENT_TYPE, "application/protobuf")];
-        (kind, self.0.encode_to_vec()).into_response()
-    }
-}
-
-pub fn decode<T: Message + Default>(body: Bytes) -> Result<T> {
-    T::decode(body).map_err(|_| Error::BadRequest("Reload the page, the server was updated".into()))
-}
-
-pub enum Error {
-    Internal(Box<dyn std::error::Error + Send + Sync>),
-    BadRequest(Cow<'static, str>),
-}
-
-impl<E: std::error::Error + Send + Sync + 'static> From<E> for Error {
-    fn from(e: E) -> Self {
-        Self::Internal(e.into())
-    }
-}
-
-impl IntoResponse for Error {
-    fn into_response(self) -> Response {
-        match self {
-            Self::Internal(e) => {
-                tracing::error!("request failed: {e}");
-                (StatusCode::INTERNAL_SERVER_ERROR, "Something went wrong").into_response()
-            }
-            Self::BadRequest(text) => (StatusCode::BAD_REQUEST, text).into_response(),
-        }
-    }
-}
-
-pub type Result<T> = std::result::Result<T, Error>;
 
 /// Refuses changes requested by other websites, and limits what a page may load.
 async fn protect(State(app): State<App>, request: Request, next: Next) -> Response {
@@ -93,10 +63,16 @@ async fn protect(State(app): State<App>, request: Request, next: Next) -> Respon
         o.as_bytes() == app.0.origin.as_bytes()
             || (app.0.internal_origin.as_ref()).is_some_and(|i| o.as_bytes() == i.as_bytes())
     });
-    if request.method() != Method::GET && request.method() != Method::HEAD && !same {
+    // Browsers do not add this header on behalf of another website.
+    let has_key = request.headers().contains_key(header::AUTHORIZATION);
+    if !request.method().is_safe() && !same && !has_key {
         return (StatusCode::FORBIDDEN, "Open the portal at its PUBLIC_URL").into_response();
     }
+    let json = http::wants_json(request.headers());
     let mut response = next.run(request).await;
+    if json {
+        response = http::into_json(response).await;
+    }
     let headers = response.headers_mut();
     let policy = "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
     headers.insert(
@@ -109,63 +85,6 @@ async fn protect(State(app): State<App>, request: Request, next: Next) -> Respon
         HeaderValue::from_static("nosniff"),
     );
     response
-}
-
-async fn require_login(State(app): State<App>, request: Request, next: Next) -> Response {
-    if logged_in(&app, request.headers()) {
-        next.run(request).await
-    } else {
-        (StatusCode::UNAUTHORIZED, "Log in first").into_response()
-    }
-}
-
-fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |t| t.as_secs())
-}
-
-/// The cookie is `<expiry>.<signature>`.
-fn session(app: &App, expiry: u64) -> String {
-    let tag = hmac::sign(&app.0.key, format!("session {expiry}").as_bytes());
-    format!("{expiry}.{}", hex(tag.as_ref()))
-}
-
-fn logged_in(app: &App, headers: &HeaderMap) -> bool {
-    headers
-        .get_all(header::COOKIE)
-        .iter()
-        .filter_map(|v| v.to_str().ok())
-        .flat_map(|v| v.split("; "))
-        .filter_map(|c| c.strip_prefix(COOKIE)?.strip_prefix('='))
-        .any(|value| {
-            let expiry = value.split('.').next().and_then(|e| e.parse().ok());
-            expiry.is_some_and(|expiry| {
-                // Comparing MACs of both hides how much of the cookie matched.
-                let expected = hmac::sign(&app.0.key, session(app, expiry).as_bytes());
-                expiry > now()
-                    && hmac::verify(&app.0.key, value.as_bytes(), expected.as_ref()).is_ok()
-            })
-        })
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-async fn login(State(app): State<App>, body: Bytes) -> Result<Response> {
-    let request: LoginRequest = decode(body)?;
-    let password = request.password.as_bytes();
-    if hmac::verify(&app.0.key, password, app.0.password.as_ref()).is_err() {
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        return Ok((StatusCode::UNAUTHORIZED, "Wrong password").into_response());
-    }
-    let cookie = format!(
-        "{COOKIE}={}; Path=/; Max-Age={}; Secure; HttpOnly; SameSite=Strict",
-        session(&app, now() + SESSION.as_secs()),
-        SESSION.as_secs()
-    );
-    Ok((StatusCode::NO_CONTENT, [(header::SET_COOKIE, cookie)]).into_response())
 }
 
 /// Older releases let anyone who reaches the web interface become root
@@ -192,9 +111,13 @@ struct DeviceRow {
     silent_secs: i64,
 }
 
-async fn overview(State(app): State<App>) -> Result<Proto<Overview>> {
+async fn overview(
+    State(app): State<App>,
+    Extension(access): Extension<Access>,
+) -> Result<Proto<Overview>> {
     let sites: Vec<(i64, String, bool)> =
-        sqlx::query_as("SELECT id, name, auto_update FROM site ORDER BY name")
+        sqlx::query_as("SELECT id, name, auto_update FROM site WHERE org_id = $1 ORDER BY name")
+            .bind(access.org)
             .fetch_all(&app.0.db)
             .await?;
     let devices: Vec<DeviceRow> = sqlx::query_as(
@@ -203,15 +126,16 @@ async fn overview(State(app): State<App>) -> Result<Proto<Overview>> {
          left(encode(sha256(public_key), 'hex'), 16) AS fingerprint,
          extract(epoch FROM now() - last_seen)::bigint AS silent_secs
          FROM device JOIN site ON site.id = device.site_id
-         ORDER BY approved, site.name, hostname, device.id",
+         WHERE device.org_id = $1 ORDER BY approved, site.name, hostname, device.id",
     )
+    .bind(access.org)
     .fetch_all(&app.0.db)
     .await?;
-    let plans = fleet::plans(&app, None).await?;
+    let plans = fleet::plans(&app, Some(access.org), None).await?;
     let mut configs: HashMap<i64, (ConfigState, String)> = (plans.iter())
         .map(|plan| (plan.device.id, config::state(plan)))
         .collect();
-    let mut updates = updates::states(&app).await?;
+    let mut updates = updates::states(&app, access.org).await?;
     let mut device = |row: DeviceRow| {
         let (config, config_message) = configs.remove(&row.id).unwrap_or_default();
         let report = app.0.online.report(row.id).unwrap_or_default();
@@ -252,7 +176,7 @@ async fn overview(State(app): State<App>) -> Result<Proto<Overview>> {
     }))
 }
 
-async fn approve(State(app): State<App>, Path(id): Path<i64>) -> Result<StatusCode> {
+async fn approve(State(app): State<App>, DeviceId(id): DeviceId) -> Result<StatusCode> {
     sqlx::query("UPDATE device SET approved = true WHERE id = $1")
         .bind(id)
         .execute(&app.0.db)
@@ -261,7 +185,7 @@ async fn approve(State(app): State<App>, Path(id): Path<i64>) -> Result<StatusCo
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn remove(State(app): State<App>, Path(id): Path<i64>) -> Result<StatusCode> {
+async fn remove(State(app): State<App>, DeviceId(id): DeviceId) -> Result<StatusCode> {
     // Its token has to go as well, or the router would be back at once.
     sqlx::query(
         "WITH removed AS (DELETE FROM device WHERE id = $1 RETURNING enrollment_token)
@@ -275,33 +199,21 @@ async fn remove(State(app): State<App>, Path(id): Path<i64>) -> Result<StatusCod
     Ok(StatusCode::NO_CONTENT)
 }
 
-pub fn site_name(name: &str) -> Result<&str> {
-    let name = name.trim();
-    if name.is_empty() || name.chars().count() > 64 || name.chars().any(char::is_control) {
-        return Err(Error::BadRequest(
-            "A site name has 1 to 64 characters".into(),
-        ));
-    }
-    Ok(name)
-}
-
-async fn add_site(State(app): State<App>, body: Bytes) -> Result<StatusCode> {
-    let request: AddSiteRequest = decode(body)?;
-    let name = site_name(&request.name)?;
-    // There is one org until org management exists.
-    sqlx::query("INSERT INTO site (org_id, name) SELECT id, $1 FROM org ON CONFLICT DO NOTHING")
-        .bind(name)
+async fn add_site(
+    State(app): State<App>,
+    Extension(access): Extension<Access>,
+    Body(request): Body<AddSiteRequest>,
+) -> Result<StatusCode> {
+    sqlx::query("INSERT INTO site (org_id, name) VALUES ($1, $2) ON CONFLICT DO NOTHING")
+        .bind(access.org)
+        .bind(orgs::check_name(&request.name)?)
         .execute(&app.0.db)
         .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn add_token(
-    State(app): State<App>,
-    Path(site): Path<i64>,
-) -> Result<Proto<EnrollmentToken>> {
+async fn add_token(State(app): State<App>, SiteId(site): SiteId) -> Result<Proto<EnrollmentToken>> {
     let token = hex(&random::<20>());
-    let hash = digest::digest(&digest::SHA256, token.as_bytes());
     sqlx::query("DELETE FROM enrollment_token WHERE expires_at < now()")
         .execute(&app.0.db)
         .await?;
@@ -309,12 +221,12 @@ async fn add_token(
         "INSERT INTO enrollment_token (sha256, org_id, site_id, expires_at)
          SELECT $1, org_id, id, now() + interval '1 hour' FROM site WHERE id = $2",
     )
-    .bind(hash.as_ref())
+    .bind(auth::hash(&token))
     .bind(site)
     .execute(&app.0.db)
     .await?;
     if added.rows_affected() == 0 {
-        return Err(Error::BadRequest("This site does not exist".into()));
+        return Err(refuse("This site does not exist"));
     }
     let host = app.0.origin.trim_start_matches("https://");
     Ok(Proto(EnrollmentToken {

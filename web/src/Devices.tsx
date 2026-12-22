@@ -77,7 +77,7 @@ export function Devices({
         {devices.length > 0 && (
           <button
             type="button"
-            className="button primary"
+            className="button primary edits"
             onClick={onAddRouter}
           >
             <Icon name="plus" />
@@ -123,7 +123,7 @@ export function Devices({
           {sites.length ? (
             <button
               type="button"
-              className="button primary"
+              className="button primary edits"
               onClick={onAddRouter}
             >
               <Icon name="plus" />
@@ -270,7 +270,7 @@ function Pending({
           </dd>
         </div>
       </dl>
-      <div className="devices-actions">
+      <div className="devices-actions edits">
         <button
           type="button"
           className="button"
@@ -339,7 +339,7 @@ function Row({ device, onRemove }: { device: Device; onRemove: () => void }) {
       <td>
         <button
           type="button"
-          className="button ghost square"
+          className="button ghost square edits"
           aria-label={`Remove ${nameOf(device)}`}
           title="Remove"
           onClick={onRemove}

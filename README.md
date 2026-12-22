@@ -31,6 +31,35 @@ with TLS and WebSocket support in front, and do not expose it directly.
 Pushing a `vX.Y.Z` tag runs the tests, then publishes the agent for all architectures. **Routers install it by themselves** once a
 server with that version runs. Release soon after changing the version in `Cargo.toml`: until then they try to get it once an hour.
 
+## Logging in
+
+With `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`, people log in with Google and `ADMIN_PASSWORD` is ignored. Without them,
+there is one password for everyone. To set it up:
+
+1. Create an OAuth client of the type "Web application" in the [Google Cloud console](https://console.cloud.google.com/apis/credentials),
+   with the redirect URI `https://<your host>/api/login/google/callback`.
+2. Put your own address in `ADMIN_EMAILS`. These accounts are in charge of the whole server.
+3. The server has to reach `oauth2.googleapis.com` on port 443. It is the only connection it makes besides the database.
+
+Nobody else gets in until an admin allows their address under Settings. `SIGN_UPS=true` lets in anyone with a Google account,
+each with an organization of their own.
+
+Organizations are separate: each has its own sites, routers, people and API keys. People can belong to several, as viewer,
+editor or admin.
+
+## API
+
+Everything the portal does is available to programs. Create a key under Settings, for one organization, with or without the
+right to make changes:
+
+```sh
+curl -H "Authorization: Bearer owm_..." -H "Accept: application/json" https://mgmt.example.com/api/overview
+curl -H "Authorization: Bearer owm_..." -H "Content-Type: application/json" -d '{"name": "Office"}' https://mgmt.example.com/api/sites
+```
+
+[portal.proto](proto/openwrt_mgmt/portal/v1/portal.proto) lists all requests. JSON follows the usual rules for protobuf: names in
+camelCase, and 64-bit numbers as strings.
+
 ## Configuring routers
 
 The server needs `ENCRYPTION_KEY` for this, from `openssl rand -hex 32`. It protects the settings, which contain Wi-Fi passwords.

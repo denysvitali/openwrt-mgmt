@@ -5,13 +5,19 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import type { Overview } from "../gen/openwrt_mgmt/portal/v1/portal_pb";
+import {
+  type Membership,
+  type Overview,
+  Role,
+  type Session,
+} from "../gen/openwrt_mgmt/portal/v1/portal_pb";
 import "./App.css";
 import { type Adding, AddRouter } from "./AddRouter";
 import * as api from "./api";
 import { Devices } from "./Devices";
 import { Login } from "./Login";
 import { Router } from "./Router";
+import { Settings } from "./Settings";
 import { Site as SitePage } from "./Site";
 import { Sites } from "./Sites";
 import { ErrorNotice, Icon, useAction, useFocusRescue } from "./ui";
@@ -19,19 +25,82 @@ import { ErrorNotice, Icon, useAction, useFocusRescue } from "./ui";
 const NAME = "openwrt-mgmt";
 const POLL_MS = 5000;
 const SKELETON_DELAY_MS = 300;
+const TITLES = { routers: "Routers", sites: "Sites", settings: "Settings" };
 
 /** Makes a change, then loads its result. Throws if the change failed. */
 export type Act = (change: () => Promise<unknown>) => Promise<void>;
 
 export function App() {
-  const [loggedOut, setLoggedOut] = useState(false);
+  const [session, setSession] = useState<Session>();
+  const [error, setError] = useState("");
+  const [orgId, setOrgId] = useState(() => localStorage.getItem("org") ?? "");
   // Kept here so that a new token outlives the session it was made in.
   const [adding, setAdding] = useState<Adding>();
   useFocusRescue();
-  if (loggedOut) return <Login onDone={() => setLoggedOut(false)} />;
+
+  const load = useCallback(async () => {
+    try {
+      const session = await api.session();
+      setSession(session);
+      setError("");
+      // Stays there when another one comes first in the list.
+      setOrgId((id) => id || String(session.orgs[0]?.id ?? ""));
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }, []);
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  if (!session)
+    return (
+      <main className="shell-main">
+        {error ? <LoadFailed reason={error} retry={load} /> : <Skeleton />}
+      </main>
+    );
+  if (!session.user) return <Login method={session.method} onDone={load} />;
+
+  const org =
+    session.orgs.find((o) => String(o.id) === orgId) ?? session.orgs[0];
+  if (!org)
+    return (
+      <main className="shell-main">
+        <div className="card empty">
+          <h1>No access</h1>
+          <p>
+            {session.user} does not belong to an organization anymore. Ask an
+            admin to add you again.
+          </p>
+          <button
+            type="button"
+            className="button"
+            onClick={() => api.logout().then(load)}
+          >
+            Log out
+          </button>
+        </div>
+      </main>
+    );
+  // Before anything below asks for data.
+  api.chooseOrg(org.id);
   return (
     <Portal
-      onLoggedOut={() => setLoggedOut(true)}
+      key={org.id}
+      session={session}
+      org={org}
+      onSessionChanged={load}
+      onOrg={(id) => {
+        localStorage.setItem("org", String(id));
+        setOrgId(String(id));
+        setAdding(undefined);
+        location.hash = "#routers";
+      }}
+      onLogOut={async () => {
+        await api.logout();
+        setAdding(undefined);
+        await load();
+      }}
       adding={adding}
       setAdding={setAdding}
     />
@@ -39,11 +108,20 @@ export function App() {
 }
 
 function Portal({
-  onLoggedOut,
+  session,
+  org,
+  onSessionChanged,
+  onOrg,
+  onLogOut,
   adding,
   setAdding,
 }: {
-  onLoggedOut: () => void;
+  session: Session;
+  org: Membership;
+  /** Also if it ended. */
+  onSessionChanged: () => void;
+  onOrg: (id: bigint) => void;
+  onLogOut: () => void;
   adding?: Adding;
   setAdding: (adding?: Adding) => void;
 }) {
@@ -53,8 +131,8 @@ function Portal({
   const view = useView();
   const latest = useRef(0);
   const settled = useRef(0);
-  const loggedOut = useRef(onLoggedOut);
-  loggedOut.current = onLoggedOut;
+  const loggedOut = useRef(onSessionChanged);
+  loggedOut.current = onSessionChanged;
 
   const refresh = useCallback(async () => {
     // A slow answer must not replace a newer one.
@@ -93,7 +171,7 @@ function Portal({
 
   const pending = overview?.devices.filter((d) => !d.approved).length ?? 0;
   const count = pending ? `(${pending}) ` : "";
-  const title = `${count}${view.page === "sites" ? "Sites" : "Routers"} · ${NAME}`;
+  const title = `${count}${TITLES[view.page]} · ${NAME}`;
   useEffect(() => {
     document.title = title;
     return () => {
@@ -118,6 +196,15 @@ function Portal({
   };
 
   function content({ sites, devices, latestAgent }: Overview) {
+    if (view.page === "settings" && org.role === Role.ADMIN)
+      return (
+        <Settings
+          session={session}
+          org={org}
+          act={act}
+          onOrgsChanged={onSessionChanged}
+        />
+      );
     if (view.id !== undefined) {
       const device = devices.find((d) => d.id === view.id && d.approved);
       if (view.page === "routers" && device)
@@ -196,11 +283,29 @@ function Portal({
             >
               Sites
             </a>
+            {org.role === Role.ADMIN && (
+              <a
+                href="#settings"
+                aria-current={view.page === "settings" ? "page" : undefined}
+              >
+                Settings
+              </a>
+            )}
           </nav>
           {stale && <span className="badge bad shell-old">Old data</span>}
+          <Account
+            session={session}
+            org={org}
+            onOrg={onOrg}
+            onLogOut={onLogOut}
+          />
         </div>
       </header>
-      <main className="shell-main" tabIndex={-1}>
+      <main
+        // The server refuses changes too. This only hides the buttons.
+        className={`shell-main ${org.role === Role.VIEWER ? "read-only" : ""}`}
+        tabIndex={-1}
+      >
         {stale}
         {!overview &&
           (loadError ? (
@@ -221,6 +326,55 @@ function Portal({
         />
       )}
     </>
+  );
+}
+
+/** Who is logged in, and for which organization. */
+function Account({
+  session,
+  org,
+  onOrg,
+  onLogOut,
+}: {
+  session: Session;
+  org: Membership;
+  onOrg: (id: bigint) => void;
+  onLogOut: () => void;
+}) {
+  return (
+    <div className="shell-account">
+      <button
+        type="button"
+        className="button ghost"
+        popoverTarget="account"
+        aria-label={`Account, ${org.name}`}
+      >
+        <Icon name="person" />
+        <span>{org.name}</span>
+      </button>
+      <div id="account" popover="auto" className="card shell-menu">
+        <p className="muted">{session.user}</p>
+        {session.orgs.length > 1 && (
+          <label className="field">
+            Organization
+            <select
+              className="input"
+              value={String(org.id)}
+              onChange={(e) => onOrg(BigInt(e.target.value))}
+            >
+              {session.orgs.map((o) => (
+                <option key={o.id} value={String(o.id)}>
+                  {o.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        <button type="button" className="button" onClick={onLogOut}>
+          Log out
+        </button>
+      </div>
+    </div>
   );
 }
 
@@ -288,9 +442,10 @@ function useView() {
     },
     () => location.hash,
   );
-  const [, page, id] = /^#(sites|routers)(?:\/(\d+))?$/.exec(hash) ?? [];
+  const [, page, id] =
+    /^#(sites|routers|settings)(?:\/(\d+))?$/.exec(hash) ?? [];
   return {
-    page: page === "sites" ? "sites" : "routers",
+    page: (page ?? "routers") as keyof typeof TITLES,
     id: id ? BigInt(id) : undefined,
   };
 }

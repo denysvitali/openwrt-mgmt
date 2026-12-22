@@ -52,11 +52,25 @@ spec:
             - name: INTERNAL_URL
               value: https://{{ . }}
             {{- end }}
+            {{- if .Values.google.clientId }}
+            - name: GOOGLE_CLIENT_ID
+              value: {{ .Values.google.clientId | quote }}
+            - name: GOOGLE_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secretName }}
+                  key: google-client-secret
+            - name: ADMIN_EMAILS
+              value: {{ required "google.adminEmails is required" (.Values.google.adminEmails | join ",") | quote }}
+            - name: SIGN_UPS
+              value: {{ .Values.google.signUps | quote }}
+            {{- else }}
             - name: ADMIN_PASSWORD
               valueFrom:
                 secretKeyRef:
                   name: {{ .Values.secretName }}
                   key: admin-password
+            {{- end }}
             - name: ENCRYPTION_KEY
               valueFrom:
                 secretKeyRef:

@@ -84,7 +84,7 @@ export function Router({
             {[ConfigState.QUEUED, ConfigState.SENT].includes(device.config) && (
               <button
                 type="button"
-                className="button"
+                className="button edits"
                 aria-disabled={busy}
                 onClick={() => run(() => act(() => api.cancel(device.id)))}
               >
@@ -94,7 +94,7 @@ export function Router({
             {needsReview(device) && device.config !== ConfigState.BLOCKED && (
               <button
                 type="button"
-                className="button primary"
+                className="button primary edits"
                 onClick={() => setReviewing(true)}
               >
                 Review changes
@@ -334,7 +334,7 @@ function Settings({
         <div className="dialog-actions">
           <button
             type="submit"
-            className="button primary"
+            className="button primary edits"
             aria-disabled={busy || draft === settings}
           >
             {busy ? "Saving…" : "Save"}
@@ -412,7 +412,7 @@ function Clients({
             </div>
             <button
               type="button"
-              className="button ghost"
+              className="button ghost edits"
               disabled={!lease}
               aria-label={`Fix the address of ${lease?.hostname || mac}`}
               onClick={() => lease && reserve(mac, lease.ip, lease.hostname)}
@@ -481,6 +481,7 @@ function History({
                 })}
               </strong>
               <div className="site-facts">
+                {revision.author && <span>{revision.author}</span>}
                 {revision.reason && <span>{revision.reason}</span>}
                 <span className={`badge ${tone}`}>
                   {revision === current ? "On the router" : label}
@@ -557,7 +558,7 @@ function Restore({
         {data && data.diff.length > 0 && (
           <button
             type="button"
-            className="button primary"
+            className="button primary edits"
             aria-disabled={busy}
             onClick={async () => {
               const restore = () => api.restore(device.id, number);

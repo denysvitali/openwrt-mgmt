@@ -98,7 +98,7 @@ export function Site({
         {!detail.unavailable && (
           <button
             type="button"
-            className="button"
+            className="button edits"
             onClick={() => edit({ kind: "site" })}
           >
             Site settings
@@ -118,7 +118,7 @@ export function Site({
           </p>
           <button
             type="button"
-            className="button primary"
+            className="button primary edits"
             onClick={() => setReviewing(true)}
           >
             Review changes
@@ -273,7 +273,7 @@ function List<T extends Item>({
     <section className="card detail-section">
       <header>
         <h2>{title}</h2>
-        <button type="button" className="button" onClick={onAdd}>
+        <button type="button" className="button edits" onClick={onAdd}>
           <Icon name="plus" />
           {add}
         </button>
@@ -286,7 +286,7 @@ function List<T extends Item>({
             <div className="site-facts">{children(item)}</div>
             <button
               type="button"
-              className="button"
+              className="button edits"
               aria-label={`Edit ${label(item)}`}
               onClick={() => onEdit(item)}
             >

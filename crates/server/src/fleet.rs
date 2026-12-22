@@ -25,6 +25,7 @@ pub const NO_KEY: &str = "The server needs ENCRYPTION_KEY to store settings, see
 pub struct Row {
     pub id: i64,
     pub site_id: i64,
+    pub org: String,
     pub hostname: String,
     pub fingerprint: String,
     pub approved: bool,
@@ -83,20 +84,27 @@ pub fn open_site(app: &App, id: i64, sealed: Option<&[u8]>) -> Result<SiteSettin
     Ok(vault.open(&site_place(id), sealed)?)
 }
 
-/// The plans of all routers, or of those of one site.
-pub async fn plans(app: &App, site: Option<i64>) -> Result<Vec<Plan>, sqlx::Error> {
-    let sites: Vec<(i64, Option<Vec<u8>>)> =
-        sqlx::query_as("SELECT id, settings FROM site WHERE $1::bigint IS NULL OR id = $1")
-            .bind(site)
-            .fetch_all(&app.0.db)
-            .await?;
+/// The plans of all routers, of one org or of one site.
+pub async fn plans(
+    app: &App,
+    org: Option<i64>,
+    site: Option<i64>,
+) -> Result<Vec<Plan>, sqlx::Error> {
+    let sites: Vec<(i64, Option<Vec<u8>>)> = sqlx::query_as(
+        "SELECT id, settings FROM site
+             WHERE ($1::bigint IS NULL OR id = $1) AND ($2::bigint IS NULL OR org_id = $2)",
+    )
+    .bind(site)
+    .bind(org)
+    .fetch_all(&app.0.db)
+    .await?;
     let rows: Vec<Row> = sqlx::query_as(
-        "SELECT device.id, site_id, hostname, approved,
+        "SELECT device.id, site_id, org.name AS org, hostname, approved,
          left(encode(sha256(public_key), 'hex'), 16) AS fingerprint, protocol_version, applied_revision,
          settings, inventory, last.state AS last_state, last.reason AS last_reason,
          live.number AS live_number, live.config AS live_config,
          done.number AS done_number, done.config AS done_config
-         FROM device
+         FROM device JOIN org ON org.id = device.org_id
          LEFT JOIN LATERAL (SELECT state, reason FROM revision
              WHERE device_id = device.id ORDER BY number DESC LIMIT 1) last ON true
          LEFT JOIN LATERAL (SELECT number, config FROM revision
@@ -105,10 +113,11 @@ pub async fn plans(app: &App, site: Option<i64>) -> Result<Vec<Plan>, sqlx::Erro
          LEFT JOIN LATERAL (SELECT number, config FROM revision
              WHERE device_id = device.id AND state = 'applied'
              ORDER BY number DESC LIMIT 1) done ON true
-         WHERE $1::bigint IS NULL OR site_id = $1
+         WHERE ($1::bigint IS NULL OR site_id = $1) AND ($2::bigint IS NULL OR org_id = $2)
          ORDER BY hostname, device.id",
     )
     .bind(site)
+    .bind(org)
     .fetch_all(&app.0.db)
     .await?;
 
@@ -203,7 +212,7 @@ pub struct Change {
 }
 
 /// Queues one revision per router and starts with the first.
-pub async fn roll_out(app: &App, mut changes: Vec<Change>) -> Result<(), Error> {
+pub async fn roll_out(app: &App, mut changes: Vec<Change>, author: &str) -> Result<(), Error> {
     let vault = app.0.vault.as_ref().ok_or(NO_KEY)?;
     // An offline router in front would hold up the others.
     changes.sort_by_key(|c| !app.0.online.contains(c.device));
@@ -241,8 +250,8 @@ pub async fn roll_out(app: &App, mut changes: Vec<Change>) -> Result<(), Error> 
             ..Default::default()
         };
         sqlx::query(
-            "INSERT INTO revision (org_id, device_id, number, rollout, first, overwrite, config)
-             SELECT org_id, id, $2, $3, $4, $5, $6 FROM device WHERE id = $1",
+            "INSERT INTO revision (org_id, device_id, number, rollout, first, overwrite, config, author)
+             SELECT org_id, id, $2, $3, $4, $5, $6, $7 FROM device WHERE id = $1",
         )
         .bind(change.device)
         .bind(number)
@@ -250,6 +259,7 @@ pub async fn roll_out(app: &App, mut changes: Vec<Change>) -> Result<(), Error> 
         .bind(i == 0)
         .bind(change.overwrite)
         .bind(vault.seal(&revision_place(change.device, number), &apply))
+        .bind(author)
         .execute(&mut *tx)
         .await?;
         sqlx::query(

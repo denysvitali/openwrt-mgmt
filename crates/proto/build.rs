@@ -1,3 +1,5 @@
+use protox::prost::Message;
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let root = "../../proto";
     let files = [
@@ -8,9 +10,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     ];
     println!("cargo::rerun-if-changed={root}");
     // protox is a protobuf compiler in Rust, so no protoc is needed.
+    let descriptors = protox::compile(files, [root])?;
+    let out = std::path::PathBuf::from(std::env::var("OUT_DIR")?);
+    std::fs::write(out.join("descriptors.bin"), descriptors.encode_to_vec())?;
     prost_build::Config::new()
+        .enable_type_names()
         // They contain drawings that look like code to rustdoc and clippy.
         .disable_comments([".opentelemetry"])
-        .compile_fds(protox::compile(files, [root])?)?;
+        .compile_fds(descriptors)?;
     Ok(())
 }

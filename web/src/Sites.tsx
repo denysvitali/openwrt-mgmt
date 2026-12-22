@@ -105,7 +105,7 @@ function Row({
       </div>
       <button
         type="button"
-        className="button"
+        className="button edits"
         ref={focused ? focus : undefined}
         aria-label={`Add router to ${site.name}`}
         onClick={() => onAddRouter(site)}
@@ -149,7 +149,7 @@ function AddSite({ sites, act }: { sites: Site[]; act: Act }) {
   }
 
   return (
-    <form className="sites-form" onSubmit={submit}>
+    <form className="sites-form edits" onSubmit={submit}>
       <label htmlFor={id}>New site</label>
       <div className="sites-input">
         <input

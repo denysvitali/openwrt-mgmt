@@ -7,10 +7,25 @@ hostname: ""
 # Optional second hostname that serves the portal, for example on a VPN.
 internalHostname: ""
 
-# Existing Secret with the keys `admin-password`, at least 16 characters, and
-# `encryption-key`, from `openssl rand -hex 32`. Without the second one, the
-# portal cannot configure routers. Losing it loses all settings.
+# Existing Secret with these keys:
+#   google-client-secret  if `google.clientId` is set
+#   admin-password        otherwise, at least 16 characters
+#   encryption-key        from `openssl rand -hex 32`. Without it, the portal
+#                         cannot configure routers. Losing it loses all settings.
 secretName: openwrt-mgmt
+
+# Logging in with Google. Without a client ID, there is one password for
+# everyone who may use the portal.
+google:
+  # Create an OAuth client of the type "Web application" at
+  # https://console.cloud.google.com/apis/credentials with the redirect URI
+  # https://<hostname>/api/login/google/callback, and the same for
+  # `internalHostname`. The server has to reach oauth2.googleapis.com:443.
+  clientId: ""
+  # Addresses that may manage everything, required. They allow others in the portal.
+  adminEmails: []
+  # Lets anyone with a Google account in, with an organization of their own.
+  signUps: false
 
 resources:
   requests:

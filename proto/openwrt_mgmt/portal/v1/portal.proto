@@ -1,7 +1,12 @@
 syntax = "proto3";
 
-// Bodies of the HTTP API between the portal in the browser and the server.
-// Both ship in one binary, so this may change freely.
+// Bodies of the HTTP API. The portal and the server ship in one binary, but
+// programs use this with API keys too, so change it with care.
+//
+// Everything is protobuf, or JSON with the headers "Accept: application/json"
+// and "Content-Type: application/json". Programs send
+// "Authorization: Bearer <API key>". People with several organizations send
+// "Org: <id>".
 package openwrt_mgmt.portal.v1;
 
 import "openwrt_mgmt/agent/v1/agent.proto";
@@ -10,6 +15,96 @@ import "openwrt_mgmt/settings/v1/settings.proto";
 // POST /api/login
 message LoginRequest {
   string password = 1;
+}
+
+// GET /api/login/google starts a login with Google.
+// POST /api/logout
+
+// GET /api/session, also without a login
+message Session {
+  LoginMethod method = 1;
+  // Empty if nobody is logged in.
+  string user = 2;
+  // May manage all organizations.
+  bool operator = 3;
+  repeated Membership orgs = 4;
+}
+
+enum LoginMethod {
+  LOGIN_METHOD_UNSPECIFIED = 0;
+  LOGIN_METHOD_PASSWORD = 1;
+  LOGIN_METHOD_GOOGLE = 2;
+}
+
+// An organization and what the user may do in it.
+message Membership {
+  int64 id = 1;
+  string name = 2;
+  Role role = 3;
+}
+
+// Each may do what the one before may.
+enum Role {
+  ROLE_UNSPECIFIED = 0;
+  ROLE_VIEWER = 1;
+  ROLE_EDITOR = 2;
+  // Decides who has access.
+  ROLE_ADMIN = 3;
+}
+
+// POST /api/orgs, PUT /api/orgs/{id}. DELETE removes one without sites.
+message SaveOrgRequest {
+  string name = 1;
+}
+
+// GET /api/members
+message Members {
+  repeated Member members = 1;
+}
+
+message Member {
+  int64 id = 1;
+  string email = 2;
+  string name = 3;
+  Role role = 4;
+  // Unix time, unset before the first login.
+  optional int64 last_login = 5;
+}
+
+// PUT /api/members allows an address to log in, or changes its role.
+// DELETE /api/members/{id}
+message SaveMemberRequest {
+  string email = 1;
+  Role role = 2;
+}
+
+// GET /api/keys. DELETE /api/keys/{id}
+message ApiKeys {
+  repeated ApiKey keys = 1;
+}
+
+message ApiKey {
+  int64 id = 1;
+  string name = 2;
+  Role role = 3;
+  string created_by = 4;
+  int64 created_at = 5;
+  optional int64 expires_at = 6;
+  optional int64 last_used = 7;
+}
+
+// POST /api/keys
+message CreateApiKeyRequest {
+  string name = 1;
+  // Viewer or editor.
+  Role role = 2;
+  // 0 for never.
+  uint32 expires_in_days = 3;
+}
+
+message CreatedApiKey {
+  // Shown only this once.
+  string key = 1;
 }
 
 // GET /api/overview
@@ -178,6 +273,8 @@ message Revision {
   RevisionState state = 2;
   string reason = 3;
   int64 created_at = 4;
+  // Who applied it.
+  string author = 5;
 }
 
 enum RevisionState {

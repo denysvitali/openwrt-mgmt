@@ -120,10 +120,11 @@ Unless an admin asks for it, one router goes first. The others follow once any r
 ### Data model
 
 `org -> site -> device`. Networks, SSIDs and DHCP reservations belong to a site, with per-device overrides.
-Every table carries `org_id` from the start; org management UI comes later.
+Every table carries `org_id`. A request is about one org, and handlers only get ids as `SiteId` and `DeviceId`, which check that
+the thing belongs to it. Queries for lists filter by org themselves. Updates of one org do not wait for or fail with another's.
 
 - `site.settings` and `device.settings` are protobuf messages (`settings.proto`), always edited as a whole. That one is stored, so it is additive only.
-- `revision`: immutable rendered config per device, with its state. Doubles as the audit log; the author follows with user accounts.
+- `revision`: immutable rendered config per device, with its state. Doubles as the audit log.
 - `device`: applied and failed revision, last seen, model, OpenWrt version, and its radios and LAN as last reported.
 - Clients and leases are kept in memory for connected routers only.
 - `sample`: one row per router and minute with all its measurements, kept for 30 days, about 20 MB per router. `series` says what they are.
@@ -138,7 +139,15 @@ current values for alerts.
 
 A React app in TypeScript, built with Vite and included in the server binary, so there is still one thing to deploy.
 Its API is protobuf over plain HTTP: one schema gives both sides their types. The page polls every few seconds.
-No router, state or component library so far. Login is one admin password until there are more users; then OIDC.
+No router, state or component library so far. People log in with Google, or with one password if that is not set up.
+
+### Access
+
+- `account` holds the allowed email addresses. The first login ties one to a Google account, so a new owner of the address does not get in.
+- Admins of the server come from its settings, not the database, so nobody can make themselves one through the portal.
+- Google's token is not checked for a signature, because the server gets it from Google itself. That avoids fetching and caching keys.
+- API keys belong to an org, not a person, and can never decide who has access. Only their hash is stored.
+- Sessions are in the database, so removing someone works at once.
 
 ## Security
 
@@ -173,6 +182,7 @@ Done when: a deliberately broken agent release stops at the first device and tha
 Status: done, with charts of the last 30 days. Alerts are left to Prometheus.
 
 **5. More users.** OIDC, roles per org/site, org UI, backup/restore drill, threat-model review.
+Status: Google login, orgs, roles and API keys work. Left: roles per site, the restore drill.
 
 **Not now:** firmware upgrades (later through `owut`), WireGuard mesh, RADIUS, captive portal, topology map, OpenWISP import.
 

@@ -2,8 +2,9 @@
 //!
 //! The agents of this server's own version fit it best, so that is the one all
 //! should have. Without an admin asking for it, one router goes first. The
-//! others follow once any router works with that version, and none does after
-//! the update had to be undone on one of them.
+//! others of the org follow once any of its routers works with that version, and
+//! none does after the update had to be undone on one of them. Orgs do not
+//! affect each other, or a hostile router could hold up all of them.
 
 use crate::App;
 use openwrt_mgmt_proto::parse_version;
@@ -18,7 +19,7 @@ type Error = Box<dyn std::error::Error + Send + Sync>;
 /// Older agents do not know how to replace themselves.
 const MIN_PROTOCOL: i64 = 2;
 /// Agents give up sooner.
-const IN_PROGRESS: &str = "update_sent = $2 AND update_sent_at > now() - interval '20 minutes'";
+const IN_PROGRESS: &str = "o.update_sent = $2 AND o.update_sent_at > now() - interval '20 minutes'";
 
 pub fn is_outdated(version: &str) -> bool {
     parse_version(version).is_some_and(|v| Some(v) < parse_version(LATEST))
@@ -57,9 +58,9 @@ pub async fn next(app: &App, device: i64) -> Result<Option<Body>, Error> {
          AND NOT EXISTS (SELECT FROM revision WHERE device_id = $1 AND state = 'sent')
          AND (update_requested OR (auto_update
              AND (update_sent <> $2 OR update_sent_at < now() - interval '1 hour')
-             AND NOT EXISTS (SELECT FROM device WHERE approved AND update_failed = $2)
-             AND (EXISTS (SELECT FROM device WHERE approved AND agent_version = $2)
-                 OR NOT EXISTS (SELECT FROM device WHERE approved AND {IN_PROGRESS}))))"
+             AND NOT EXISTS (SELECT FROM device o WHERE o.org_id = device.org_id AND o.approved AND o.update_failed = $2)
+             AND (EXISTS (SELECT FROM device o WHERE o.org_id = device.org_id AND o.approved AND o.agent_version = $2)
+                 OR NOT EXISTS (SELECT FROM device o WHERE o.org_id = device.org_id AND o.approved AND {IN_PROGRESS}))))"
     )))
     .bind(device)
     .bind(LATEST)
@@ -95,13 +96,17 @@ struct Row {
 }
 
 /// For the portal: where the update of each router stands.
-pub async fn states(app: &App) -> Result<HashMap<i64, (AgentUpdate, String)>, sqlx::Error> {
+pub async fn states(
+    app: &App,
+    org: i64,
+) -> Result<HashMap<i64, (AgentUpdate, String)>, sqlx::Error> {
     let rows: Vec<Row> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT id, agent_version, protocol_version, update_requested, update_error,
-         coalesce({}, false) AS updating FROM device WHERE approved",
+         coalesce({}, false) AS updating FROM device o WHERE approved AND org_id = $2",
         IN_PROGRESS.replace("$2", "$1")
     )))
     .bind(LATEST)
+    .bind(org)
     .fetch_all(&app.0.db)
     .await?;
     Ok(rows.into_iter().map(|row| (row.id, state(row))).collect())

@@ -1,4 +1,4 @@
-use openwrt_mgmt_server::{App, MIGRATOR, clean_up, metrics, router};
+use openwrt_mgmt_server::{App, Config, Google, MIGRATOR, clean_up, metrics, router};
 use sqlx::PgPool;
 use std::error::Error;
 use tokio::net::TcpListener;
@@ -7,48 +7,66 @@ use tokio::signal::unix::{SignalKind, signal};
 const USAGE: &str = "\
 The server is configured through environment variables:
 
-  DATABASE_URL    postgres://...
-  PUBLIC_URL      https:// address of the reverse proxy in front of this server
-  INTERNAL_URL    second https:// address for the portal, not for routers [none]
-  ADMIN_PASSWORD  portal login, at least 16 characters
-  ENCRYPTION_KEY  protects stored Wi-Fi passwords, needed to configure routers:
-                  openssl rand -hex 32
-  LISTEN          address to listen on, plain HTTP [127.0.0.1:8080]
-  METRICS_LISTEN  address for Prometheus metrics, without a login [none]";
+  DATABASE_URL          postgres://...
+  PUBLIC_URL            https:// address of the reverse proxy in front of this server
+  INTERNAL_URL          second https:// address for the portal, not for routers [none]
+  GOOGLE_CLIENT_ID      log in with Google, with an OAuth client that may redirect to
+  GOOGLE_CLIENT_SECRET  PUBLIC_URL/api/login/google/callback, and the same for INTERNAL_URL
+  ADMIN_EMAILS          Google accounts that may manage everything, separated by commas
+  SIGN_UPS              true lets anyone with a Google account in, with their own
+                        organization [false]
+  ADMIN_PASSWORD        without Google: the login, at least 16 characters
+  ENCRYPTION_KEY        protects stored Wi-Fi passwords, needed to configure routers:
+                        openssl rand -hex 32
+  LISTEN                address to listen on, plain HTTP [127.0.0.1:8080]
+  METRICS_LISTEN        address for Prometheus metrics, without a login [none]";
+
+/// `None` if it is not set, or empty as in some deployments.
+fn var(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|v| !v.trim().is_empty())
+}
+
+fn config() -> Result<(String, Config), String> {
+    let need = |name| var(name).ok_or(format!("{name} is not set\n\n{USAGE}"));
+    let google = match (var("GOOGLE_CLIENT_ID"), var("GOOGLE_CLIENT_SECRET")) {
+        (Some(id), Some(secret)) => Some(Google::new(id, secret)),
+        (None, None) => None,
+        _ => return Err("GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET go together".into()),
+    };
+    let sign_ups = match var("SIGN_UPS").as_deref() {
+        None | Some("false") => false,
+        Some("true") => true,
+        Some(_) => return Err("SIGN_UPS is true or false".into()),
+    };
+    let emails = var("ADMIN_EMAILS").unwrap_or_default();
+    let emails = emails.split([',', ' ', '\n']).filter(|e| !e.is_empty());
+    let config = Config {
+        public_url: need("PUBLIC_URL")?,
+        internal_url: var("INTERNAL_URL"),
+        admin_password: var("ADMIN_PASSWORD"),
+        google,
+        admin_emails: emails.map(String::from).collect(),
+        sign_ups,
+        encryption_key: var("ENCRYPTION_KEY"),
+    };
+    Ok((need("DATABASE_URL")?, config))
+}
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
     tracing_subscriber::fmt().init();
-    let var = |name| std::env::var(name).map_err(|_| format!("{name} is not set\n\n{USAGE}"));
-    let (database, url, password) = match (|| {
-        Ok::<_, String>((
-            var("DATABASE_URL")?,
-            var("PUBLIC_URL")?,
-            var("ADMIN_PASSWORD")?,
-        ))
-    })() {
-        Ok(vars) => vars,
-        Err(e) => {
-            eprintln!("{e}");
-            std::process::exit(2);
-        }
-    };
-    let internal_url = std::env::var("INTERNAL_URL").ok();
+    let (database, config) = config().unwrap_or_else(|e| {
+        eprintln!("{e}");
+        std::process::exit(2);
+    });
+    if config.encryption_key.is_none() {
+        tracing::warn!("ENCRYPTION_KEY is not set, routers cannot be configured");
+    }
     let listen = std::env::var("LISTEN").unwrap_or("127.0.0.1:8080".into());
 
     let db = PgPool::connect(&database).await?;
     MIGRATOR.run(&db).await?;
-    let encryption_key = std::env::var("ENCRYPTION_KEY").ok();
-    if encryption_key.is_none() {
-        tracing::warn!("ENCRYPTION_KEY is not set, routers cannot be configured");
-    }
-    let app = App::new(
-        db,
-        &url,
-        internal_url.as_deref(),
-        &password,
-        encryption_key.as_deref(),
-    )?;
+    let app = App::new(db, config)?;
     tokio::spawn(clean_up(app.clone()));
     if let Ok(address) = std::env::var("METRICS_LISTEN") {
         let listener = TcpListener::bind(&address).await?;

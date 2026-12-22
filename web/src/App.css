@@ -124,6 +124,53 @@ html {
   }
 }
 
+.shell-account {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  margin-left: auto;
+}
+.shell-old + .shell-account {
+  margin-left: 0;
+}
+.shell-account > .button {
+  min-width: 0;
+  padding: 0 0.5rem;
+}
+.shell-account > .button span {
+  max-width: 12rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.shell-menu {
+  inset: 3.75rem max(1rem, 50vw - 36.5rem) auto auto;
+  width: min(18rem, calc(100vw - 2rem));
+  margin: 0;
+  padding: 1rem;
+  color: inherit;
+  box-shadow: var(--shadow-large);
+}
+.shell-menu:popover-open {
+  display: grid;
+  gap: 0.75rem;
+}
+.shell-menu p {
+  overflow-wrap: anywhere;
+}
+.read-only .edits {
+  display: none;
+}
+
+@media (max-width: 40rem) {
+  .shell-brand span,
+  .shell-account > .button span {
+    display: none;
+  }
+  .shell-nav a {
+    padding: 0 0.625rem;
+  }
+}
+
 /* A phone with large text. */
 @media (max-width: 20rem) {
   .shell-brand span,

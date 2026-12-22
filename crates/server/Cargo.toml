@@ -6,9 +6,19 @@ publish.workspace = true
 
 [dependencies]
 axum = { version = "0.8", features = ["ws"] }
+base64 = "0.22"
+form_urlencoded = "1"
 openwrt-mgmt-proto.workspace = true
+prost-reflect = { version = "0.16", features = ["serde"] }
 ring.workspace = true
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 sqlx = { workspace = true, features = ["macros", "migrate", "postgres", "runtime-tokio"] }
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 tracing = "0.1"
 tracing-subscriber = "0.3"
+ureq = { version = "3", default-features = false, features = ["rustls"] }
+
+[dev-dependencies]
+http-body-util = "0.1"
+tower = { version = "0.5", features = ["util"] }

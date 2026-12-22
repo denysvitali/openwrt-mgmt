@@ -1,9 +1,63 @@
 import { type SubmitEvent, useEffect, useId, useRef, useState } from "react";
+import { LoginMethod } from "../gen/openwrt_mgmt/portal/v1/portal_pb";
 import * as api from "./api";
 import "./Login.css";
 import { ErrorNotice } from "./ui";
 
-export function Login({ onDone }: { onDone: () => void }) {
+const REASONS: Record<string, string> = {
+  refused:
+    "This Google account has no access. Ask an admin to allow its address.",
+  failed: "Logging in with Google did not work. Try again.",
+};
+
+export function Login({
+  method,
+  onDone,
+}: {
+  method: LoginMethod;
+  onDone: () => void;
+}) {
+  return method === LoginMethod.GOOGLE ? (
+    <GoogleLogin />
+  ) : (
+    <PasswordLogin onDone={onDone} />
+  );
+}
+
+function Header() {
+  return (
+    <header>
+      <img src="/icon.svg" alt="" width="48" height="48" />
+      <h1>openwrt-mgmt</h1>
+      <p className="muted">Log in to manage your routers</p>
+    </header>
+  );
+}
+
+function GoogleLogin() {
+  // Set by the server when it sends the browser back here.
+  const [reason] = useState(
+    () => new URLSearchParams(location.search).get("login") ?? "",
+  );
+  useEffect(() => {
+    if (location.search) history.replaceState(null, "", "/");
+  }, []);
+  return (
+    <main className="login">
+      <div className="login-card card">
+        <Header />
+        {reason && (
+          <ErrorNotice>{REASONS[reason] ?? REASONS.failed}</ErrorNotice>
+        )}
+        <a className="button primary" href="/api/login/google">
+          Sign in with Google
+        </a>
+      </div>
+    </main>
+  );
+}
+
+function PasswordLogin({ onDone }: { onDone: () => void }) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [visible, setVisible] = useState(false);
@@ -33,11 +87,7 @@ export function Login({ onDone }: { onDone: () => void }) {
   return (
     <main className="login">
       <form className="login-card card" onSubmit={submit}>
-        <header>
-          <img src="/icon.svg" alt="" width="48" height="48" />
-          <h1>openwrt-mgmt</h1>
-          <p className="muted">Log in to manage your routers</p>
-        </header>
+        <Header />
         {/* Password managers want a username to save the password under. */}
         <input
           className="visually-hidden"

@@ -14,7 +14,7 @@ pub fn routes(app: App) -> Router {
 }
 
 async fn metrics(State(app): State<App>) -> Result<String, StatusCode> {
-    let plans = fleet::plans(&app, None).await.map_err(|e| {
+    let plans = fleet::plans(&app, None, None).await.map_err(|e| {
         tracing::error!("metrics failed: {e}");
         StatusCode::INTERNAL_SERVER_ERROR
     })?;
@@ -23,8 +23,12 @@ async fn metrics(State(app): State<App>) -> Result<String, StatusCode> {
         let _ = writeln!(out, "# HELP {name} {help}\n# TYPE {name} gauge");
         for plan in plans.iter().filter(|p| p.device.approved) {
             if let Some(value) = value(plan) {
-                let (id, router) = (plan.device.id, escape(&plan.device.hostname));
-                let _ = writeln!(out, "{name}{{id=\"{id}\",router=\"{router}\"}} {value}");
+                let id = plan.device.id;
+                let (org, router) = (escape(&plan.device.org), escape(&plan.device.hostname));
+                let _ = writeln!(
+                    out,
+                    "{name}{{id=\"{id}\",org=\"{org}\",router=\"{router}\"}} {value}"
+                );
             }
         }
     };

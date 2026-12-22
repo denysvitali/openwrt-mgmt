@@ -1,14 +1,15 @@
 //! The part of the portal API that edits settings and applies them.
 
+use crate::auth::{Access, DeviceId, SiteId};
 use crate::device::Event;
 use crate::fleet::{self, Change, Plan};
-use crate::portal::{Error, Proto, Result, decode, site_name};
+use crate::http::{Body, Error, Proto, Result, missing, refuse};
+use crate::orgs::check_name;
 use crate::{App, render, telemetry};
-use axum::Router;
-use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post, put};
+use axum::{Extension, Router};
 use openwrt_mgmt_proto::Message;
 use openwrt_mgmt_proto::portal::{
     ApplyRequest, ConfigState, DeviceDetail, DiffLine, Metrics, PlannedChange, Preview, Revision,
@@ -42,10 +43,6 @@ pub fn routes() -> Router<App> {
         )
 }
 
-fn refuse(reason: impl Into<String>) -> Error {
-    Error::BadRequest(reason.into().into())
-}
-
 type SiteRow = (String, Option<Vec<u8>>, i64);
 
 async fn load_site(app: &App, id: i64) -> Result<SiteRow> {
@@ -53,10 +50,10 @@ async fn load_site(app: &App, id: i64) -> Result<SiteRow> {
         .bind(id)
         .fetch_optional(&app.0.db)
         .await?
-        .ok_or_else(|| refuse("This site does not exist"))
+        .ok_or_else(|| missing("site"))
 }
 
-async fn site(State(app): State<App>, Path(id): Path<i64>) -> Result<Proto<SiteDetail>> {
+async fn site(State(app): State<App>, SiteId(id): SiteId) -> Result<Proto<SiteDetail>> {
     let (name, sealed, version) = load_site(&app, id).await?;
     let (mut settings, mut unavailable) = match fleet::open_site(&app, id, sealed.as_deref()) {
         Ok(settings) => (settings, String::new()),
@@ -76,9 +73,12 @@ async fn site(State(app): State<App>, Path(id): Path<i64>) -> Result<Proto<SiteD
     }))
 }
 
-async fn save_site(State(app): State<App>, Path(id): Path<i64>, body: Bytes) -> Result<StatusCode> {
-    let request: SaveSiteRequest = decode(body)?;
-    let name = site_name(&request.name)?;
+async fn save_site(
+    State(app): State<App>,
+    SiteId(id): SiteId,
+    Body(request): Body<SaveSiteRequest>,
+) -> Result<StatusCode> {
+    let name = check_name(&request.name)?;
     let (_, sealed, version) = load_site(&app, id).await?;
     let old = fleet::open_site(&app, id, sealed.as_deref()).map_err(refuse)?;
     let new = render::check_site(request.settings.unwrap_or_default(), &old).map_err(refuse)?;
@@ -110,7 +110,7 @@ async fn save_site(State(app): State<App>, Path(id): Path<i64>, body: Bytes) -> 
     })
 }
 
-async fn remove_site(State(app): State<App>, Path(id): Path<i64>) -> Result<StatusCode> {
+async fn remove_site(State(app): State<App>, SiteId(id): SiteId) -> Result<StatusCode> {
     let removed = sqlx::query(
         "DELETE FROM site WHERE id = $1
          AND NOT EXISTS (SELECT FROM device WHERE site_id = site.id)",
@@ -146,8 +146,8 @@ fn diff(old: &[Package], new: &[Package]) -> Vec<DiffLine> {
         .collect()
 }
 
-async fn preview(State(app): State<App>, Path(id): Path<i64>) -> Result<Proto<Preview>> {
-    let plans = fleet::plans(&app, Some(id)).await?;
+async fn preview(State(app): State<App>, SiteId(id): SiteId) -> Result<Proto<Preview>> {
+    let plans = fleet::plans(&app, None, Some(id)).await?;
     let changes = (plans.iter())
         .filter(|plan| plan.device.approved)
         .filter_map(|plan| {
@@ -176,11 +176,16 @@ async fn preview(State(app): State<App>, Path(id): Path<i64>) -> Result<Proto<Pr
     }))
 }
 
-async fn apply(State(app): State<App>, body: Bytes) -> Result<StatusCode> {
-    let request: ApplyRequest = decode(body)?;
-    let mut plans: HashMap<i64, Plan> = (fleet::plans(&app, None).await?.into_iter())
-        .map(|plan| (plan.device.id, plan))
-        .collect();
+async fn apply(
+    State(app): State<App>,
+    Extension(access): Extension<Access>,
+    Body(request): Body<ApplyRequest>,
+) -> Result<StatusCode> {
+    let mut plans: HashMap<i64, Plan> = (fleet::plans(&app, Some(access.org), None)
+        .await?
+        .into_iter())
+    .map(|plan| (plan.device.id, plan))
+    .collect();
     let mut changes = Vec::new();
     for item in request.items {
         // Taken out, so that a router listed twice is refused too.
@@ -196,7 +201,7 @@ async fn apply(State(app): State<App>, body: Bytes) -> Result<StatusCode> {
     if changes.is_empty() {
         return Err(refuse("Choose at least one router"));
     }
-    fleet::roll_out(&app, changes)
+    fleet::roll_out(&app, changes, &access.actor.name)
         .await
         .map_err(Error::Internal)?;
     Ok(StatusCode::NO_CONTENT)
@@ -207,18 +212,19 @@ struct RevisionRow {
     number: i64,
     state: String,
     reason: String,
+    author: String,
     created_at: i64,
 }
 
-async fn device(State(app): State<App>, Path(id): Path<i64>) -> Result<Proto<DeviceDetail>> {
+async fn device(State(app): State<App>, DeviceId(id): DeviceId) -> Result<Proto<DeviceDetail>> {
     let row: Option<(Vec<u8>, Option<Vec<u8>>)> =
         sqlx::query_as("SELECT settings, inventory FROM device WHERE id = $1")
             .bind(id)
             .fetch_optional(&app.0.db)
             .await?;
-    let (settings, inventory) = row.ok_or_else(|| refuse("This router does not exist"))?;
+    let (settings, inventory) = row.ok_or_else(|| missing("router"))?;
     let revisions: Vec<RevisionRow> = sqlx::query_as(
-        "SELECT number, state, reason, extract(epoch FROM created_at)::bigint AS created_at
+        "SELECT number, state, reason, author, extract(epoch FROM created_at)::bigint AS created_at
          FROM revision WHERE device_id = $1 ORDER BY number DESC",
     )
     .bind(id)
@@ -236,6 +242,7 @@ async fn device(State(app): State<App>, Path(id): Path<i64>) -> Result<Proto<Dev
         }
         .into(),
         reason: row.reason,
+        author: row.author,
         created_at: row.created_at,
     };
     let stored = || Message::decode(&*inventory.unwrap_or_default()).ok();
@@ -248,10 +255,9 @@ async fn device(State(app): State<App>, Path(id): Path<i64>) -> Result<Proto<Dev
 
 async fn save_device(
     State(app): State<App>,
-    Path(id): Path<i64>,
-    body: Bytes,
+    DeviceId(id): DeviceId,
+    Body(settings): Body<DeviceSettings>,
 ) -> Result<StatusCode> {
-    let settings: DeviceSettings = decode(body)?;
     render::check_device(&settings).map_err(refuse)?;
     sqlx::query("UPDATE device SET settings = $2 WHERE id = $1")
         .bind(id)
@@ -261,7 +267,7 @@ async fn save_device(
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn cancel(State(app): State<App>, Path(id): Path<i64>) -> Result<StatusCode> {
+async fn cancel(State(app): State<App>, DeviceId(id): DeviceId) -> Result<StatusCode> {
     // Without a confirmation, a router that has it live already goes back.
     sqlx::query(
         "UPDATE revision SET state = 'cancelled'
@@ -296,13 +302,14 @@ async fn load_revision(app: &App, id: i64, number: i64) -> Result<(Vec<Package>,
             current = packages;
         }
     }
-    let this = this.ok_or_else(|| refuse("This revision does not exist"))?;
+    let this = this.ok_or_else(|| missing("revision"))?;
     Ok((this, current))
 }
 
 async fn revision(
     State(app): State<App>,
-    Path((id, number)): Path<(i64, i64)>,
+    DeviceId(id): DeviceId,
+    Path((_, number)): Path<(i64, i64)>,
 ) -> Result<Proto<RevisionDetail>> {
     let (this, current) = load_revision(&app, id, number).await?;
     Ok(Proto(RevisionDetail {
@@ -312,7 +319,9 @@ async fn revision(
 
 async fn restore(
     State(app): State<App>,
-    Path((id, number)): Path<(i64, i64)>,
+    Extension(access): Extension<Access>,
+    DeviceId(id): DeviceId,
+    Path((_, number)): Path<(i64, i64)>,
 ) -> Result<StatusCode> {
     let (packages, _) = load_revision(&app, id, number).await?;
     let change = Change {
@@ -320,13 +329,13 @@ async fn restore(
         packages,
         overwrite: false,
     };
-    fleet::roll_out(&app, vec![change])
+    fleet::roll_out(&app, vec![change], &access.actor.name)
         .await
         .map_err(Error::Internal)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn update_agent(State(app): State<App>, Path(id): Path<i64>) -> Result<StatusCode> {
+async fn update_agent(State(app): State<App>, DeviceId(id): DeviceId) -> Result<StatusCode> {
     sqlx::query("UPDATE device SET update_requested = true WHERE id = $1 AND approved AND agent_version <> $2")
         .bind(id)
         .bind(crate::updates::LATEST)
@@ -336,17 +345,17 @@ async fn update_agent(State(app): State<App>, Path(id): Path<i64>) -> Result<Sta
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn auto_update_on(app: State<App>, id: Path<i64>) -> Result<StatusCode> {
+async fn auto_update_on(app: State<App>, id: SiteId) -> Result<StatusCode> {
     set_auto_update(app, id, true).await
 }
 
-async fn auto_update_off(app: State<App>, id: Path<i64>) -> Result<StatusCode> {
+async fn auto_update_off(app: State<App>, id: SiteId) -> Result<StatusCode> {
     set_auto_update(app, id, false).await
 }
 
 async fn set_auto_update(
     State(app): State<App>,
-    Path(id): Path<i64>,
+    SiteId(id): SiteId,
     on: bool,
 ) -> Result<StatusCode> {
     sqlx::query("UPDATE site SET auto_update = $2 WHERE id = $1")
@@ -368,7 +377,8 @@ async fn set_auto_update(
 
 async fn metrics(
     State(app): State<App>,
-    Path((id, hours)): Path<(i64, i64)>,
+    DeviceId(id): DeviceId,
+    Path((_, hours)): Path<(i64, i64)>,
 ) -> Result<Proto<Metrics>> {
     Ok(Proto(telemetry::query(&app, id, hours).await?))
 }

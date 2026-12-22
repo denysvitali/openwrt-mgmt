@@ -13,7 +13,7 @@ use openwrt_mgmt_proto::portal::{
     LoginRequest, Metrics, Overview, Preview, RevisionState, SaveSiteRequest, SiteDetail,
 };
 use openwrt_mgmt_proto::settings::{Band, DeviceSettings, Security, SiteSettings, Wifi};
-use openwrt_mgmt_server::{App, MIGRATOR, router};
+use openwrt_mgmt_server::{App, Config, MIGRATOR, router};
 use sqlx::PgPool;
 use std::fs;
 use std::net::{Shutdown, SocketAddr};
@@ -76,14 +76,7 @@ impl Server {
     async fn start(db: PgPool, tls: TlsAcceptor, port: u16) -> Self {
         let listener = TcpListener::bind(("127.0.0.1", port)).await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        let app = App::new(
-            db.clone(),
-            &origin(port),
-            Some(INTERNAL),
-            PASSWORD,
-            Some(&KEY.repeat(32)),
-        )
-        .unwrap();
+        let app = App::new(db.clone(), config(port)).unwrap();
         let router = router(app);
         let service = router.clone();
         let sockets = Sockets::default();
@@ -176,6 +169,16 @@ impl Server {
             assert!(Instant::now() < deadline, "not {what}: {devices:?}");
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
+    }
+}
+
+fn config(port: u16) -> Config {
+    Config {
+        public_url: origin(port),
+        internal_url: Some(INTERNAL.into()),
+        admin_password: Some(PASSWORD.into()),
+        encryption_key: Some(KEY.repeat(32)),
+        ..Default::default()
     }
 }
 
@@ -345,6 +348,11 @@ async fn portal_is_closed_to_strangers(db: PgPool) {
             (Method::POST, "/api/devices/1/update"),
             (Method::GET, "/api/devices/1/metrics/1"),
             (Method::PUT, "/api/sites/1/auto-update"),
+            (Method::GET, "/api/members"),
+            (Method::PUT, "/api/members"),
+            (Method::GET, "/api/keys"),
+            (Method::POST, "/api/keys"),
+            (Method::POST, "/api/orgs"),
         ] {
             let response = server.send(method, path, evil.clone()).await;
             assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{path}");
@@ -515,6 +523,7 @@ async fn settings_reach_the_router(db: PgPool) {
 
     // An older revision can come back, and then differs from the settings.
     let revisions = server.detail(id).await.revisions;
+    assert!(revisions.iter().all(|r| r.author == "admin"));
     let first = revisions.last().unwrap().number;
     let path = format!("/api/devices/{id}/revisions/{first}/restore");
     server.change(Method::POST, &path, ()).await;
@@ -704,7 +713,7 @@ async fn metrics_are_kept_for_a_while(db: PgPool) {
     assert_eq!(find("system.uptime").value.len(), 2);
     assert_eq!(find("system.network.io").value, [1.0]);
 
-    let app = App::new(db.clone(), &origin(server.port), None, PASSWORD, None).unwrap();
+    let app = App::new(db.clone(), config(server.port)).unwrap();
     let cleaner = tokio::spawn(openwrt_mgmt_server::clean_up(app));
     let count = async || -> i64 {
         let query = "SELECT count(*) FROM sample";

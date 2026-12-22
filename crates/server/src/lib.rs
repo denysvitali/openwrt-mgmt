@@ -2,10 +2,14 @@
 //!
 //! Runs as a single instance: which routers are online is kept in memory.
 
+mod auth;
 mod config;
 mod device;
 mod fleet;
+mod google;
+mod http;
 mod metrics;
+mod orgs;
 mod portal;
 pub mod render;
 mod telemetry;
@@ -32,42 +36,66 @@ struct Inner {
     host: String,
     /// A second address that serves the portal to browsers, but not to routers.
     internal_origin: Option<String>,
-    /// Hashes the password and signs session cookies. New on every start, which
-    /// logs everyone out.
+    /// Hashes the password in memory.
     key: hmac::Key,
-    password: hmac::Tag,
+    password: Option<hmac::Tag>,
+    /// Replaces the password.
+    google: Option<Google>,
+    /// Google accounts that may manage all orgs, in lower case.
+    admin_emails: Vec<String>,
+    /// Whether strangers may log in and get an org of their own.
+    sign_ups: bool,
     online: device::Online,
     /// Without it, the portal only shows routers.
     vault: Option<vault::Vault>,
 }
 
+/// How to run the server.
+#[derive(Default)]
+pub struct Config {
+    pub public_url: String,
+    pub internal_url: Option<String>,
+    pub admin_password: Option<String>,
+    pub google: Option<Google>,
+    pub admin_emails: Vec<String>,
+    pub sign_ups: bool,
+    pub encryption_key: Option<String>,
+}
+
 impl App {
-    pub fn new(
-        db: PgPool,
-        public_url: &str,
-        internal_url: Option<&str>,
-        admin_password: &str,
-        encryption_key: Option<&str>,
-    ) -> Result<Self, Box<dyn Error>> {
-        let (origin, host) = parse_url("PUBLIC_URL", public_url)?;
-        let internal_origin = internal_url
+    pub fn new(db: PgPool, config: Config) -> Result<Self, Box<dyn Error>> {
+        let (origin, host) = parse_url("PUBLIC_URL", &config.public_url)?;
+        let internal_origin = (config.internal_url.as_deref())
             .map(|url| parse_url("INTERNAL_URL", url))
             .transpose()?
             .map(|(origin, _)| origin);
-        if admin_password.len() < 16 {
+        if (config.admin_password.as_ref()).is_some_and(|p| p.len() < 16) {
             return Err("ADMIN_PASSWORD needs at least 16 characters".into());
+        }
+        if config.google.is_none() && config.admin_password.is_none() {
+            return Err("nobody could log in: set GOOGLE_CLIENT_ID or ADMIN_PASSWORD".into());
+        }
+        if config.google.is_some() && config.admin_emails.is_empty() {
+            return Err("with Google, ADMIN_EMAILS says who is in charge".into());
         }
         let key = hmac::Key::generate(hmac::HMAC_SHA256, &SystemRandom::new())
             .map_err(|_| "no randomness")?;
+        let password = config.admin_password.as_ref();
+        let admin_emails = config.admin_emails.iter();
         Ok(Self(Arc::new(Inner {
             db,
             origin,
             host,
             internal_origin,
-            password: hmac::sign(&key, admin_password.as_bytes()),
+            password: password.map(|p| hmac::sign(&key, p.as_bytes())),
             key,
+            google: config.google,
+            admin_emails: admin_emails.map(|e| e.trim().to_lowercase()).collect(),
+            sign_ups: config.sign_ups,
             online: Default::default(),
-            vault: encryption_key.map(vault::Vault::new).transpose()?,
+            vault: (config.encryption_key.as_deref())
+                .map(vault::Vault::new)
+                .transpose()?,
         })))
     }
 }
@@ -94,6 +122,7 @@ pub fn router(app: App) -> Router {
         .with_state(app)
 }
 
+pub use google::Google;
 pub use metrics::routes as metrics;
 pub use telemetry::clean_up;
 
@@ -103,4 +132,8 @@ fn random<const N: usize>() -> [u8; N] {
         .fill(&mut bytes)
         .expect("the system has no randomness");
     bytes
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }

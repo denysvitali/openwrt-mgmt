@@ -68,7 +68,7 @@ export function AgentNotice({
       {canStart && (
         <button
           type="button"
-          className="button primary"
+          className="button primary edits"
           aria-disabled={busy}
           onClick={() => run(() => act(() => api.updateAgent(device.id)))}
         >

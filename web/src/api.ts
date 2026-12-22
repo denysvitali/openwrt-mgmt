@@ -7,24 +7,39 @@ import {
 } from "@bufbuild/protobuf";
 import {
   AddSiteRequestSchema,
+  ApiKeysSchema,
   ApplyRequestSchema,
+  CreateApiKeyRequestSchema,
+  CreatedApiKeySchema,
   DeviceDetailSchema,
   EnrollmentTokenSchema,
   LoginRequestSchema,
+  MembersSchema,
   MetricsSchema,
   OverviewSchema,
   PreviewSchema,
   RevisionDetailSchema,
+  type Role,
+  SaveMemberRequestSchema,
+  SaveOrgRequestSchema,
   SaveSiteRequestSchema,
+  SessionSchema,
   SiteDetailSchema,
 } from "../gen/openwrt_mgmt/portal/v1/portal_pb";
 import { DeviceSettingsSchema } from "../gen/openwrt_mgmt/settings/v1/settings_pb";
 
 export class LoggedOut extends Error {}
 
+/** The organization all requests are about. */
+let org = 0n;
+export function chooseOrg(id: bigint) {
+  org = id;
+}
+
 async function send(method: string, path: string, body?: Uint8Array) {
   const response = await fetch(`/api/${path}`, {
     method,
+    headers: org ? { org: String(org) } : {},
     body: body as BodyInit | undefined,
     signal: AbortSignal.timeout(15_000),
   }).catch(() => {
@@ -134,3 +149,51 @@ export const setAutoUpdate = (site: bigint, on: boolean) =>
 
 export const metrics = async (device: bigint, hours: number) =>
   read(MetricsSchema, await send("GET", `devices/${device}/metrics/${hours}`));
+
+export const session = async () =>
+  read(SessionSchema, await send("GET", "session"));
+
+export const logout = () => send("POST", "logout");
+
+export const members = async () =>
+  read(MembersSchema, await send("GET", "members"));
+
+export const saveMember = (email: string, role: Role) =>
+  send(
+    "PUT",
+    "members",
+    toBinary(
+      SaveMemberRequestSchema,
+      create(SaveMemberRequestSchema, { email, role }),
+    ),
+  );
+
+export const removeMember = (id: bigint) => send("DELETE", `members/${id}`);
+
+export const keys = async () => read(ApiKeysSchema, await send("GET", "keys"));
+
+export const addKey = async (
+  name: string,
+  role: Role,
+  expiresInDays: number,
+) => {
+  const request = create(CreateApiKeyRequestSchema, {
+    name,
+    role,
+    expiresInDays,
+  });
+  const body = toBinary(CreateApiKeyRequestSchema, request);
+  return read(CreatedApiKeySchema, await send("POST", "keys", body));
+};
+
+export const removeKey = (id: bigint) => send("DELETE", `keys/${id}`);
+
+const orgBody = (name: string) =>
+  toBinary(SaveOrgRequestSchema, create(SaveOrgRequestSchema, { name }));
+
+export const addOrg = (name: string) => send("POST", "orgs", orgBody(name));
+
+export const renameOrg = (id: bigint, name: string) =>
+  send("PUT", `orgs/${id}`, orgBody(name));
+
+export const removeOrg = (id: bigint) => send("DELETE", `orgs/${id}`);

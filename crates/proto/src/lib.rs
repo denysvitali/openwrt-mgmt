@@ -58,7 +58,10 @@ pub mod otel {
     };
 }
 
-pub use prost::Message;
+pub use prost::{Message, Name};
+
+/// All messages, to convert them to JSON.
+pub static DESCRIPTORS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/descriptors.bin"));
 
 /// 2 added `Report`, without which the server cannot configure a router, and
 /// `Upgrade`.
