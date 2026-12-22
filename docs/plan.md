@@ -151,7 +151,7 @@ Status: not started. Needs a signing key that only the owner holds.
 Done when: a deliberately broken agent release stops at the first device and that device recovers.
 
 **4. Visibility.** Clients, leases, radio stats, alerts for offline and failed applies.
-Status: done. Alerts are left to Prometheus, because the server may not connect to anything but its database.
+Status: done. Alerts are left to Prometheus.
 
 **5. More users.** OIDC, roles per org/site, org UI, backup/restore drill, threat-model review.
 

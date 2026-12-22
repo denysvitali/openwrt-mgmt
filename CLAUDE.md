@@ -14,5 +14,3 @@ Design and phases: `docs/plan.md`. Keep it current when a decision changes. Comm
 - The portal is React in `web/`, included in the server binary. Keep its dependencies few.
 - Tests, e2e included, run natively only. Other architectures are cross-compiled only for a `vX.Y.Z` tag, which must match the version in `Cargo.toml`.
 - Prefer CI over local runs for anything heavy. Every workflow job uses `runs-on: namespace-profile-basic`.
-- The `main` image deploys itself to the k2 cluster. The chart does not: `k2-gitops` holds a reviewed copy, and everything specific to that cluster, such as the tunnel.
-- The server may only connect to its database. If that changes, the firewall in `k2-gitops` has to change first.

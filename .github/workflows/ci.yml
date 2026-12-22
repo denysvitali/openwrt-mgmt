@@ -52,7 +52,7 @@ jobs:
           name: console
           path: target/e2e.log
 
-  # k2 deploys the `main` tag as soon as it changes.
+  # The `main` tag may be deployed as soon as it changes.
   image:
     needs: [check, e2e]
     runs-on: namespace-profile-basic
