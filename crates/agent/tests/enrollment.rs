@@ -23,6 +23,7 @@ use tokio_rustls::server::TlsStream;
 use tower::ServiceExt;
 
 const PASSWORD: &str = "correct horse battery";
+const INTERNAL: &str = "https://internal.example";
 
 /// Second handles to the accepted sockets, to cut them like a dying process.
 type Sockets = Arc<Mutex<Vec<std::net::TcpStream>>>;
@@ -69,7 +70,7 @@ impl Server {
     async fn start(db: PgPool, tls: TlsAcceptor, port: u16) -> Self {
         let listener = TcpListener::bind(("127.0.0.1", port)).await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        let app = App::new(db.clone(), &origin(port), PASSWORD).unwrap();
+        let app = App::new(db.clone(), &origin(port), Some(INTERNAL), PASSWORD).unwrap();
         let router = router(app);
         let service = router.clone();
         let sockets = Sockets::default();
@@ -293,6 +294,20 @@ async fn portal_is_closed_to_strangers(db: PgPool) {
     assert_eq!(
         server.request(foreign).await.status(),
         StatusCode::FORBIDDEN
+    );
+
+    let internal = Request::post("/api/login")
+        .header(header::ORIGIN, INTERNAL)
+        .body(Body::from(
+            LoginRequest {
+                password: PASSWORD.into(),
+            }
+            .encode_to_vec(),
+        ))
+        .unwrap();
+    assert_eq!(
+        server.request(internal).await.status(),
+        StatusCode::NO_CONTENT
     );
 
     let forged = format!("__Host-session=99999999999.{}", "0".repeat(64));

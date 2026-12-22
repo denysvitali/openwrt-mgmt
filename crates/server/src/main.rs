@@ -9,6 +9,7 @@ The server is configured through environment variables:
 
   DATABASE_URL    postgres://...
   PUBLIC_URL      https:// address of the reverse proxy in front of this server
+  INTERNAL_URL    second https:// address for the portal, not for routers [none]
   ADMIN_PASSWORD  portal login, at least 16 characters
   LISTEN          address to listen on, plain HTTP [127.0.0.1:8080]";
 
@@ -29,11 +30,12 @@ async fn main() -> Result<(), Box<dyn Error>> {
             std::process::exit(2);
         }
     };
+    let internal_url = std::env::var("INTERNAL_URL").ok();
     let listen = std::env::var("LISTEN").unwrap_or("127.0.0.1:8080".into());
 
     let db = PgPool::connect(&database).await?;
     MIGRATOR.run(&db).await?;
-    let app = App::new(db, &url, &password)?;
+    let app = App::new(db, &url, internal_url.as_deref(), &password)?;
     let listener = TcpListener::bind(&listen).await?;
     tracing::info!("listening on {listen}");
 

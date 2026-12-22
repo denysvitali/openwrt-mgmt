@@ -48,6 +48,10 @@ spec:
               value: {{ ternary "0.0.0.0" "127.0.0.1" .Values.service.enabled }}:8080
             - name: PUBLIC_URL
               value: https://{{ required "hostname is required" .Values.hostname }}
+            {{- with .Values.internalHostname }}
+            - name: INTERNAL_URL
+              value: https://{{ . }}
+            {{- end }}
             - name: ADMIN_PASSWORD
               valueFrom:
                 secretKeyRef:

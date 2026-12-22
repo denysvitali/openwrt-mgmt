@@ -85,7 +85,10 @@ type Result<T> = std::result::Result<T, Error>;
 /// Refuses changes requested by other websites, and limits what a page may load.
 async fn protect(State(app): State<App>, request: Request, next: Next) -> Response {
     let origin = request.headers().get(header::ORIGIN);
-    let same = origin.is_some_and(|o| o.as_bytes() == app.0.origin.as_bytes());
+    let same = origin.is_some_and(|o| {
+        o.as_bytes() == app.0.origin.as_bytes()
+            || (app.0.internal_origin.as_ref()).is_some_and(|i| o.as_bytes() == i.as_bytes())
+    });
     if request.method() != Method::GET && request.method() != Method::HEAD && !same {
         return (StatusCode::FORBIDDEN, "Open the portal at its PUBLIC_URL").into_response();
     }

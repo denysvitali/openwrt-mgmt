@@ -4,6 +4,9 @@ imagePullSecrets: []
 # Public hostname of the TLS reverse proxy, required.
 hostname: ""
 
+# Optional second hostname that serves the portal, for example on a VPN.
+internalHostname: ""
+
 # Existing Secret with the key `admin-password`, at least 16 characters.
 secretName: openwrt-mgmt
 

@@ -23,6 +23,8 @@ struct Inner {
     /// Scheme and authority that browsers and routers use, such as `https://mgmt.example.com`.
     origin: String,
     host: String,
+    /// A second address that serves the portal to browsers, but not to routers.
+    internal_origin: Option<String>,
     /// Hashes the password and signs session cookies. New on every start, which
     /// logs everyone out.
     key: hmac::Key,
@@ -31,16 +33,17 @@ struct Inner {
 }
 
 impl App {
-    pub fn new(db: PgPool, public_url: &str, admin_password: &str) -> Result<Self, Box<dyn Error>> {
-        let url: Uri = public_url.parse()?;
-        let host = url.host().ok_or("PUBLIC_URL has no host")?;
-        let authority = url.authority().ok_or("PUBLIC_URL has no host")?;
-        if url.scheme_str() != Some("https") {
-            return Err("PUBLIC_URL must start with https://, put a reverse proxy in front".into());
-        }
-        if url.path() != "/" {
-            return Err("PUBLIC_URL must not have a path".into());
-        }
+    pub fn new(
+        db: PgPool,
+        public_url: &str,
+        internal_url: Option<&str>,
+        admin_password: &str,
+    ) -> Result<Self, Box<dyn Error>> {
+        let (origin, host) = parse_url("PUBLIC_URL", public_url)?;
+        let internal_origin = internal_url
+            .map(|url| parse_url("INTERNAL_URL", url))
+            .transpose()?
+            .map(|(origin, _)| origin);
         if admin_password.len() < 16 {
             return Err("ADMIN_PASSWORD needs at least 16 characters".into());
         }
@@ -48,13 +51,29 @@ impl App {
             .map_err(|_| "no randomness")?;
         Ok(Self(Arc::new(Inner {
             db,
-            origin: format!("https://{authority}"),
-            host: host.into(),
+            origin,
+            host,
+            internal_origin,
             password: hmac::sign(&key, admin_password.as_bytes()),
             key,
             online: Default::default(),
         })))
     }
+}
+
+/// Returns the origin and the host of an address.
+fn parse_url(name: &str, url: &str) -> Result<(String, String), Box<dyn Error>> {
+    let url: Uri = url.parse()?;
+    let authority = url.authority().ok_or(format!("{name} has no host"))?;
+    if url.scheme_str() != Some("https") {
+        return Err(
+            format!("{name} must start with https://, put a reverse proxy in front").into(),
+        );
+    }
+    if url.path() != "/" {
+        return Err(format!("{name} must not have a path").into());
+    }
+    Ok((format!("https://{authority}"), authority.host().into()))
 }
 
 pub fn router(app: App) -> Router {
