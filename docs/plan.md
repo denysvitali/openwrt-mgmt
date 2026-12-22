@@ -120,6 +120,7 @@ A compromised server can reconfigure every router, so limit what it can ask for:
 Each phase ends with something usable.
 
 **0. Prove the dangerous part.** Agent on an OpenWrt 25.12 VM and one real MIPS router, no portal.
+Status: works in the VM, with 1.6 MB RSS on x86-64. Left: a real MIPS router.
 Done when: a config that kills WAN reverts by itself, also after power is pulled at each step of the transaction; size and RSS are measured on the router.
 
 **1. Enrollment and inventory.** Protocol, device keys, tokens, approval, online/offline, device list.
