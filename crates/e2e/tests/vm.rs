@@ -52,6 +52,8 @@ fn scenario(arch: &'static str) {
     let mut vm = boot();
     assert!(vm.run("mount").contains("overlayfs:/overlay on / "));
     install(&mut vm, &root, arch, &server);
+    // Until the first boot is finished, OpenWrt discards the overlay on the next one.
+    vm.eventually("[ \"$(readlink /overlay/.fs_state)\" = 2 ]");
     vm.run("poweroff");
     vm.process.wait().unwrap();
 
@@ -309,6 +311,11 @@ impl Vm {
 
 impl Drop for Vm {
     fn drop(&mut self) {
+        if std::thread::panicking() {
+            // Ends up in the console log.
+            let _ = writeln!(self.stdin, "logread -e openwrt-mgmt; ifstatus wan");
+            sleep(Duration::from_secs(5));
+        }
         let _ = self.process.kill();
         let _ = self.process.wait();
     }
