@@ -19,8 +19,17 @@ The ARM and MIPS binaries were built but not run on a router. The real agent wil
 
 - The agent is blocking threads, `rustls` + `ring`, `tungstenite`. No tokio.
 - Skip UPX: squashfs/jffs2 already compress, and UPX costs RAM.
-- MIPS is a tier 3 Rust target with no prebuilt std. Build it with the OpenWrt SDK's Rust, or a pinned nightly with `-Zbuild-std`.
 - Budget, enforced in CI: agent at most 3 MB stripped, 8 MB idle RSS.
+
+### MIPS is a hard requirement
+
+Both 32-bit soft-float variants are release-blocking: `mips_24kc` (big-endian, e.g. ath79) and `mipsel_24kc` (little-endian, e.g. ramips/mt7621).
+Checked 2026-12-22 under QEMU's 24Kc CPU: Ed25519 signing and a TLS 1.3 connection work on both, at about 1.44 MB per binary.
+
+- It is a tier 3 Rust target: no prebuilt std and no upstream guarantee. Pin the toolchain (OpenWrt SDK's Rust, or a nightly with `-Zbuild-std`) and upgrade it deliberately.
+- CI builds both and runs the agent's tests under QEMU on every push. Big-endian bugs will not show up anywhere else.
+- No 64-bit atomics on 32-bit MIPS: no `AtomicU64` in the agent, and check new dependencies for it.
+- Devices with 8 MB flash or 64 MB RAM are out of scope until measured.
 
 ## Supported OpenWrt
 
@@ -102,7 +111,7 @@ A compromised server can reconfigure every router, so limit what it can ask for:
 
 Each phase ends with something usable.
 
-**0. Prove the dangerous part.** Agent on an OpenWrt 25.12 VM and one real router, no portal.
+**0. Prove the dangerous part.** Agent on an OpenWrt 25.12 VM and one real MIPS router, no portal.
 Done when: a config that kills WAN reverts by itself, also after power is pulled at each step of the transaction; size and RSS are measured on the router.
 
 **1. Enrollment and inventory.** Protocol, device keys, tokens, approval, online/offline, device list.
@@ -128,5 +137,5 @@ Done when: a deliberately broken agent release stops at the first device and tha
 
 ## Open questions
 
-- Router models, flash and RAM. Decides whether MIPS is needed at all.
+- Router models, flash and RAM. Decides the test hardware and whether the size budget is tight enough.
 - Number of routers and sites, and whether anyone else will be a tenant.
