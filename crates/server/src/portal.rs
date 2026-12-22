@@ -6,7 +6,7 @@ use crate::http::{self, Body, Proto, Result, refuse};
 use crate::{App, config, fleet, hex, orgs, random, updates};
 use axum::Extension;
 use axum::Router;
-use axum::extract::{Request, State};
+use axum::extract::{DefaultBodyLimit, Request, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -15,6 +15,9 @@ use openwrt_mgmt_proto::portal::{
     AddSiteRequest, ConfigState, Device, EnrollmentToken, Overview, Site,
 };
 use std::collections::HashMap;
+
+/// Of one org. Far more than anyone needs, but tenants share a server.
+const MAX_SITES: i64 = 500;
 
 /// Includes a file that `mise run web` builds.
 macro_rules! asset {
@@ -53,6 +56,9 @@ pub fn routes(app: App) -> Router<App> {
         .route("/app.js", asset!("text/javascript", "app.js"))
         .route("/app.css", asset!("text/css", "app.css"))
         .route("/icon.svg", asset!("image/svg+xml", "icon.svg"))
+        // The largest site needs about half of it. As JSON, it can take 50 times
+        // as much memory.
+        .layer(DefaultBodyLimit::max(256 * 1024))
         .layer(middleware::from_fn_with_state(app, protect))
 }
 
@@ -204,11 +210,15 @@ async fn add_site(
     Extension(access): Extension<Access>,
     Body(request): Body<AddSiteRequest>,
 ) -> Result<StatusCode> {
-    sqlx::query("INSERT INTO site (org_id, name) VALUES ($1, $2) ON CONFLICT DO NOTHING")
-        .bind(access.org)
-        .bind(orgs::check_name(&request.name)?)
-        .execute(&app.0.db)
-        .await?;
+    sqlx::query(
+        "INSERT INTO site (org_id, name) SELECT $1, $2
+         WHERE (SELECT count(*) FROM site WHERE org_id = $1) < $3 ON CONFLICT DO NOTHING",
+    )
+    .bind(access.org)
+    .bind(orgs::check_name(&request.name)?)
+    .bind(MAX_SITES)
+    .execute(&app.0.db)
+    .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

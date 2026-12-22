@@ -8,7 +8,9 @@ use openwrt_mgmt_proto::otel::{
 };
 use openwrt_mgmt_proto::portal::{Metrics, Series, Summary};
 use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use tokio::sync::Semaphore;
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
 
@@ -87,7 +89,9 @@ impl Recorder {
         // The time is ours: routers without a clock battery start in the past.
         sqlx::query(
             "INSERT INTO sample (device_id, series, value) SELECT id, $2, $3 FROM device
-             WHERE id = $1 ON CONFLICT DO NOTHING",
+             WHERE id = $1 AND NOT EXISTS (SELECT FROM sample
+                 WHERE device_id = $1 AND at > now() - interval '20 seconds')
+             ON CONFLICT DO NOTHING",
         )
         .bind(device)
         .bind(series)
@@ -214,6 +218,33 @@ fn summarize(
     }
 }
 
+/// Charts over a month are much work for the database. Everyone shares its
+/// connections, so only a few are drawn at once, and one per org.
+pub struct Limits {
+    all: Semaphore,
+    orgs: Mutex<HashMap<i64, Arc<Semaphore>>>,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            all: Semaphore::new(3),
+            orgs: Default::default(),
+        }
+    }
+}
+
+impl Limits {
+    fn of(&self, org: i64) -> Arc<Semaphore> {
+        let mut orgs = self.orgs.lock().unwrap();
+        // Those nobody waits for.
+        orgs.retain(|_, s| Arc::strong_count(s) > 1);
+        orgs.entry(org)
+            .or_insert_with(|| Arc::new(Semaphore::new(1)))
+            .clone()
+    }
+}
+
 #[derive(sqlx::FromRow)]
 struct Point {
     id: i32,
@@ -226,7 +257,15 @@ struct Point {
 
 /// The last hours of a router in at most a few hundred steps. Counters become
 /// rates per second.
-pub async fn query(app: &App, device: i64, hours: i64) -> Result<Metrics, sqlx::Error> {
+pub async fn query(app: &App, org: i64, device: i64, hours: i64) -> Result<Metrics, Error> {
+    // First in line within the org, then among all.
+    let own = app.0.charts.of(org);
+    let _own = own.acquire().await?;
+    let _any = app.0.charts.all.acquire().await?;
+    let mut tx = app.0.db.begin().await?;
+    sqlx::query("SET LOCAL statement_timeout = '15s'")
+        .execute(&mut *tx)
+        .await?;
     let hours = hours.clamp(1, i64::from(KEEP_DAYS) * 24);
     let step = (hours * 3600 / MAX_POINTS / 60).max(1) * 60;
     let points: Vec<Point> = sqlx::query_as(
@@ -244,7 +283,7 @@ pub async fn query(app: &App, device: i64, hours: i64) -> Result<Metrics, sqlx::
     .bind(device)
     .bind(hours)
     .bind(step)
-    .fetch_all(&app.0.db)
+    .fetch_all(&mut *tx)
     .await?;
     Ok(Metrics {
         step: step as u32,

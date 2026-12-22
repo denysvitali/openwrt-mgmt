@@ -6,6 +6,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import {
+  type Invitation,
   type Membership,
   type Overview,
   Role,
@@ -307,6 +308,13 @@ function Portal({
         tabIndex={-1}
       >
         {stale}
+        {session.invitations.map((invitation) => (
+          <Invited
+            key={invitation.id}
+            invitation={invitation}
+            onAnswered={onSessionChanged}
+          />
+        ))}
         {!overview &&
           (loadError ? (
             <LoadFailed reason={loadError} retry={refresh} />
@@ -326,6 +334,47 @@ function Portal({
         />
       )}
     </>
+  );
+}
+
+function Invited({
+  invitation,
+  onAnswered,
+}: {
+  invitation: Invitation;
+  onAnswered: () => void;
+}) {
+  const { busy, error, run } = useAction();
+  const answer = async (accept: boolean) => {
+    if (await run(() => api.answerInvitation(invitation.id, accept)))
+      onAnswered();
+  };
+  return (
+    <section className="card shell-invitation">
+      <p>
+        You are invited to the organization <strong>{invitation.org}</strong>.
+        Its admins see your name and address if you join.
+      </p>
+      {error && <ErrorNotice>{error}</ErrorNotice>}
+      <div className="dialog-actions">
+        <button
+          type="button"
+          className="button"
+          aria-disabled={busy}
+          onClick={() => answer(false)}
+        >
+          Decline
+        </button>
+        <button
+          type="button"
+          className="button primary"
+          aria-disabled={busy}
+          onClick={() => answer(true)}
+        >
+          Join
+        </button>
+      </div>
+    </section>
   );
 }
 

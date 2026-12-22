@@ -235,6 +235,7 @@ async fn only_invited_people_get_in(db: PgPool) {
     assert_eq!(invited, StatusCode::NO_CONTENT);
     let ann = server.log_in_as("ANN@example.com", "2").await.unwrap();
     assert!(!server.session(&ann).await.operator);
+    // A new owner of the address is someone else.
     assert_eq!(server.log_in_as("ann@example.com", "3").await, refused());
 
     // She may invite others, but cannot leave the org without an admin.
@@ -321,6 +322,10 @@ async fn orgs_cannot_reach_each_other(db: PgPool) {
     server
         .invite(&boss, theirs, "eve@example.com", Role::Admin)
         .await;
+    server.log_in_as("ann@example.com", "2").await.unwrap();
+    server
+        .invite(&boss, ours, "open@example.com", Role::Viewer)
+        .await;
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "INSERT INTO site (org_id, name) VALUES ({ours}, 'Home'), ({theirs}, 'Home');
          INSERT INTO device (org_id, site_id, public_key, approved, protocol_version, hostname)
@@ -341,12 +346,14 @@ async fn orgs_cannot_reach_each_other(db: PgPool) {
     let device = one(&format!("SELECT id FROM device WHERE org_id = {ours}")).await;
     let ann_id = one("SELECT id FROM account WHERE email = 'ann@example.com'").await;
     let key = one("SELECT id FROM api_key").await;
+    let invitation = one("SELECT id FROM invitation WHERE email = 'open@example.com'").await;
     let state = async || -> String {
         sqlx::query_scalar(
             "SELECT concat((SELECT string_agg(s::text, ';' ORDER BY id) FROM site s),
                  (SELECT string_agg(d::text, ';' ORDER BY id) FROM device d),
                  (SELECT string_agg(r::text, ';' ORDER BY device_id, number) FROM revision r),
                  (SELECT string_agg(m::text, ';' ORDER BY account_id, org_id) FROM member m),
+                 (SELECT string_agg(i::text, ';' ORDER BY id) FROM invitation i),
                  (SELECT string_agg(k::text, ';' ORDER BY id) FROM api_key k),
                  (SELECT count(*) FROM enrollment_token))",
         )
@@ -354,9 +361,8 @@ async fn orgs_cannot_reach_each_other(db: PgPool) {
         .await
         .unwrap()
     };
-    let before = state().await;
-
     let eve = server.log_in_as("eve@example.com", "9").await.unwrap();
+    let before = state().await;
     let overview = server
         .send(Method::GET, "/api/overview", &eve, theirs, ())
         .await;
@@ -405,14 +411,18 @@ async fn orgs_cannot_reach_each_other(db: PgPool) {
         .await;
     assert_eq!(apply.status(), StatusCode::BAD_REQUEST);
     // These say nothing about whether the thing exists.
-    for path in [format!("/api/keys/{key}"), format!("/api/members/{ann_id}")] {
+    for path in [
+        format!("/api/keys/{key}"),
+        format!("/api/members/{ann_id}"),
+        format!("/api/invitations/{invitation}"),
+        format!("/api/session/invitations/{invitation}"),
+    ] {
         server.send(Method::DELETE, &path, &eve, theirs, ()).await;
     }
     for (method, path) in [(Method::POST, "/api/orgs"), (Method::DELETE, "/api/orgs/1")] {
         let response = server.send(method, path, &eve, theirs, ()).await;
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
     }
-    // Only her last login changed, which is not part of this.
     assert_eq!(state().await, before);
 
     // The same request works for the owner, so the paths above are right.
@@ -513,4 +523,76 @@ async fn api_keys_do_what_they_may(db: PgPool) {
         .program(&editor, Method::GET, "/api/overview", json!(null))
         .await;
     assert_eq!(expired.0, StatusCode::UNAUTHORIZED);
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn invitations_belong_to_an_address(db: PgPool) {
+    let server = Server::start(db, true).await;
+    let boss = server.log_in_as(BOSS, "1").await.unwrap();
+    let org = server.add_org("Victor Victim").await;
+    let invite = async |email| server.invite(&boss, org, email, Role::Admin).await;
+    let orgs = async |who: &str| -> Vec<String> {
+        let session = server.session(who).await;
+        session.orgs.into_iter().map(|o| o.name).collect()
+    };
+
+    // Nobody lands in a stranger's org that looks like their own.
+    invite("victim@example.com").await;
+    let victim = server.log_in_as("victim@example.com", "2").await.unwrap();
+    assert_eq!(orgs(&victim).await, ["Someone"]);
+    let invitation = server.session(&victim).await.invitations.remove(0);
+    assert_eq!(invitation.org, "Victor Victim");
+    // Nor does the inviting org learn anything about them.
+    let members = server
+        .send(Method::GET, "/api/members", &boss, org, ())
+        .await;
+    let members: Members = decode(members).await;
+    assert_eq!((members.members.len(), members.invitations.len()), (0, 1));
+    let path = format!("/api/session/invitations/{}", invitation.id);
+    server.send(Method::POST, &path, &victim, 0, ()).await;
+    assert_eq!(orgs(&victim).await, ["Someone", "Victor Victim"]);
+
+    // The former owner of an address gets nothing that is meant for the new one.
+    let former = server.log_in_as("ann@example.com", "3").await.unwrap();
+    invite("ann@example.com").await;
+    assert!(server.session(&former).await.invitations.is_empty());
+    let new = server.log_in_as("ann@example.com", "4").await.unwrap();
+    assert_eq!(server.session(&new).await.invitations.len(), 1);
+    assert!(server.session(&former).await.invitations.is_empty());
+    assert_eq!(orgs(&former).await, ["Someone"]);
+
+    // Admins of the server always get in, with a new Google account as well.
+    // The old one is not an admin anymore.
+    invite(BOSS).await;
+    let again = server.log_in_as(BOSS, "5").await.unwrap();
+    assert!(server.session(&again).await.operator);
+    assert!(!server.session(&boss).await.operator);
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn a_new_password_ends_sessions(db: PgPool) {
+    let start = |password: &str| {
+        let config = Config {
+            public_url: ORIGIN.into(),
+            admin_password: Some(password.into()),
+            ..Default::default()
+        };
+        let router = router(App::new(db.clone(), config).unwrap());
+        Server {
+            router,
+            google: FakeGoogle::default(),
+            db: db.clone(),
+        }
+    };
+    let old = start("correct horse battery");
+    let login = openwrt_mgmt_proto::portal::LoginRequest {
+        password: "correct horse battery".into(),
+    };
+    let login = old.send(Method::POST, "/api/login", "", 0, login).await;
+    let session = format!("__Host-session={}", cookies(&login)["__Host-session"]);
+    assert_eq!(old.session(&session).await.user, "admin");
+    let same = start("correct horse battery");
+    assert_eq!(same.session(&session).await.user, "admin");
+    let new = start("staple correct horse");
+    assert_eq!(new.session(&session).await.user, "");
 }

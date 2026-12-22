@@ -1,22 +1,31 @@
 //! Organizations, who belongs to them, and their API keys.
 
 use crate::App;
-use crate::auth::{self, Operator, OrgAdmin};
+use crate::auth::{self, Actor, Operator, OrgAdmin};
+use crate::google::lock_accounts;
 use crate::http::{Body, Proto, Result, missing, refuse};
-use axum::Router;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::routing::{delete, get, post, put};
+use axum::{Extension, Router};
 use openwrt_mgmt_proto::portal::{
-    ApiKey, ApiKeys, CreateApiKeyRequest, CreatedApiKey, Member, Members, Role, SaveMemberRequest,
-    SaveOrgRequest,
+    ApiKey, ApiKeys, CreateApiKeyRequest, CreatedApiKey, Invitation, Member, Members, Role,
+    SaveMemberRequest, SaveOrgRequest,
 };
 
-/// For people who may manage all orgs.
+// Far more than anyone needs, but tenants share a server.
+const MAX_INVITATIONS: i64 = 200;
+const MAX_KEYS: i64 = 100;
+
+/// About no org in particular.
 pub fn routes() -> Router<App> {
     Router::new()
         .route("/api/orgs", post(add_org))
         .route("/api/orgs/{id}", put(rename_org).delete(remove_org))
+        .route(
+            "/api/session/invitations/{id}",
+            post(accept).delete(decline),
+        )
 }
 
 /// About the org of the request.
@@ -24,6 +33,7 @@ pub fn org_routes() -> Router<App> {
     Router::new()
         .route("/api/members", get(members).put(save_member))
         .route("/api/members/{id}", delete(remove_member))
+        .route("/api/invitations/{id}", delete(remove_invitation))
         .route("/api/keys", get(keys).post(add_key))
         .route("/api/keys/{id}", delete(remove_key))
 }
@@ -71,6 +81,7 @@ async fn remove_org(
     Path(id): Path<i64>,
 ) -> Result<StatusCode> {
     let mut tx = app.0.db.begin().await?;
+    lock_accounts(&mut tx).await?;
     let removed = sqlx::query(
         "DELETE FROM org WHERE id = $1 AND NOT EXISTS (SELECT FROM site WHERE org_id = $1)
          AND EXISTS (SELECT FROM org WHERE id <> $1)",
@@ -92,7 +103,7 @@ async fn remove_org(
 /// server do not need one.
 async fn forget_strangers(app: &App, db: &mut sqlx::PgConnection) -> Result<()> {
     sqlx::query(
-        "DELETE FROM account WHERE email <> ALL($1)
+        "DELETE FROM account WHERE (email IS NULL OR email <> ALL($1))
          AND NOT EXISTS (SELECT FROM member WHERE account_id = account.id)",
     )
     .bind(&app.0.admin_emails)
@@ -104,7 +115,7 @@ async fn forget_strangers(app: &App, db: &mut sqlx::PgConnection) -> Result<()> 
 #[derive(sqlx::FromRow)]
 struct MemberRow {
     id: i64,
-    email: String,
+    email: Option<String>,
     name: String,
     role: String,
     last_login: Option<i64>,
@@ -120,13 +131,26 @@ async fn members(State(app): State<App>, OrgAdmin(access): OrgAdmin) -> Result<P
     .await?;
     let member = |row: MemberRow| Member {
         id: row.id,
-        email: row.email,
+        email: row.email.unwrap_or_default(),
         name: row.name,
         role: auth::parse_role(&row.role).into(),
         last_login: row.last_login,
     };
+    let invitations: Vec<(i64, String, String)> =
+        sqlx::query_as("SELECT id, email, role FROM invitation WHERE org_id = $1 ORDER BY email")
+            .bind(access.org)
+            .fetch_all(&app.0.db)
+            .await?;
+    // Nothing about the person, whom the org may not know at all.
+    let invitation = |(id, email, role): (i64, String, String)| Invitation {
+        id,
+        email,
+        role: auth::parse_role(&role).into(),
+        ..Default::default()
+    };
     Ok(Proto(Members {
         members: rows.into_iter().map(member).collect(),
+        invitations: invitations.into_iter().map(invitation).collect(),
     }))
 }
 
@@ -147,19 +171,91 @@ async fn save_member(
     }
     let role = auth::role_name(request.role()).ok_or_else(|| refuse("Choose a role"))?;
     let mut tx = app.0.db.begin().await?;
-    lock_members(&mut tx, access.org).await?;
-    sqlx::query(
-        "WITH account AS (INSERT INTO account (email) VALUES ($2)
-             ON CONFLICT (email) DO UPDATE SET email = $2 RETURNING id)
-         INSERT INTO member (org_id, account_id, role) SELECT $1, id, $3 FROM account
-         ON CONFLICT (org_id, account_id) DO UPDATE SET role = $3",
+    lock_accounts(&mut tx).await?;
+    let changed = sqlx::query(
+        "UPDATE member SET role = $3 FROM account
+         WHERE org_id = $1 AND account_id = id AND email = $2",
     )
     .bind(access.org)
     .bind(&email)
     .bind(role)
     .execute(&mut *tx)
     .await?;
+    if changed.rows_affected() == 0 {
+        let invited = sqlx::query(
+            "INSERT INTO invitation (org_id, email, role) SELECT $1, $2, $3
+             WHERE (SELECT count(*) FROM invitation WHERE org_id = $1) < $4
+             ON CONFLICT (org_id, email) DO UPDATE SET role = $3",
+        )
+        .bind(access.org)
+        .bind(&email)
+        .bind(role)
+        .bind(MAX_INVITATIONS)
+        .execute(&mut *tx)
+        .await?;
+        if invited.rows_affected() == 0 {
+            return Err(refuse("There are too many open invitations"));
+        }
+    }
     keep_an_admin(&mut tx, &access).await?;
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn remove_invitation(
+    State(app): State<App>,
+    OrgAdmin(access): OrgAdmin,
+    Path(id): Path<i64>,
+) -> Result<StatusCode> {
+    sqlx::query("DELETE FROM invitation WHERE id = $1 AND org_id = $2")
+        .bind(id)
+        .bind(access.org)
+        .execute(&app.0.db)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn accept(
+    State(app): State<App>,
+    Extension(actor): Extension<Actor>,
+    Path(id): Path<i64>,
+) -> Result<StatusCode> {
+    answer(&app, &actor, id, true).await
+}
+
+async fn decline(
+    State(app): State<App>,
+    Extension(actor): Extension<Actor>,
+    Path(id): Path<i64>,
+) -> Result<StatusCode> {
+    answer(&app, &actor, id, false).await
+}
+
+async fn answer(app: &App, actor: &Actor, id: i64, join: bool) -> Result<StatusCode> {
+    let mut tx = app.0.db.begin().await?;
+    lock_accounts(&mut tx).await?;
+    // The same condition as for showing it.
+    let used: Option<(i64, String)> = sqlx::query_as(
+        "DELETE FROM invitation USING account WHERE invitation.id = $1 AND account.id = $2
+         AND account.email = invitation.email AND last_login > created_at
+         RETURNING org_id, role",
+    )
+    .bind(id)
+    .bind(actor.account)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let (org, role) = used.ok_or_else(|| missing("invitation"))?;
+    if join {
+        sqlx::query(
+            "INSERT INTO member (org_id, account_id, role) VALUES ($1, $2, $3)
+             ON CONFLICT DO NOTHING",
+        )
+        .bind(org)
+        .bind(actor.account)
+        .bind(role)
+        .execute(&mut *tx)
+        .await?;
+    }
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -170,7 +266,7 @@ async fn remove_member(
     Path(id): Path<i64>,
 ) -> Result<StatusCode> {
     let mut tx = app.0.db.begin().await?;
-    lock_members(&mut tx, access.org).await?;
+    lock_accounts(&mut tx).await?;
     sqlx::query("DELETE FROM member WHERE org_id = $1 AND account_id = $2")
         .bind(access.org)
         .bind(id)
@@ -180,15 +276,6 @@ async fn remove_member(
     forget_strangers(&app, &mut tx).await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
-}
-
-/// Two admins could otherwise remove each other at the same time.
-async fn lock_members(db: &mut sqlx::PgConnection, org: i64) -> Result<()> {
-    sqlx::query("SELECT id FROM org WHERE id = $1 FOR UPDATE")
-        .bind(org)
-        .execute(db)
-        .await?;
-    Ok(())
 }
 
 /// Admins of the server can still get in if there is none, others could not.
@@ -254,9 +341,10 @@ async fn add_key(
         return Err(refuse("A key expires within ten years, or never"));
     }
     let key = auth::new_key();
-    sqlx::query(
+    let added = sqlx::query(
         "INSERT INTO api_key (org_id, sha256, name, role, created_by, expires_at)
-         VALUES ($1, $2, $3, $4, $5, now() + make_interval(days => nullif($6, 0)))",
+         SELECT $1, $2, $3, $4, $5, now() + make_interval(days => nullif($6, 0))
+         WHERE (SELECT count(*) FROM api_key WHERE org_id = $1) < $7",
     )
     .bind(access.org)
     .bind(auth::hash(&key))
@@ -264,8 +352,12 @@ async fn add_key(
     .bind(role)
     .bind(&access.actor.name)
     .bind(request.expires_in_days as i32)
+    .bind(MAX_KEYS)
     .execute(&app.0.db)
     .await?;
+    if added.rows_affected() == 0 {
+        return Err(refuse("There are too many API keys, remove one first"));
+    }
     Ok(Proto(CreatedApiKey { key }))
 }
 

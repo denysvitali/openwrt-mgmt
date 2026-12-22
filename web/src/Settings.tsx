@@ -1,6 +1,7 @@
 import { type ReactNode, type SubmitEvent, useState } from "react";
 import {
   type ApiKey,
+  type Invitation,
   LoginMethod,
   type Member,
   type Membership,
@@ -32,6 +33,7 @@ const day = (seconds: bigint) =>
 type Editing =
   | { kind: "invite" }
   | { kind: "member"; member: Member }
+  | { kind: "withdraw"; invitation: Invitation }
   | { kind: "key" }
   | { kind: "remove-key"; apiKey: ApiKey }
   | { kind: "org"; org?: Membership };
@@ -77,14 +79,14 @@ export function Settings({
         </header>
         <p className="muted">
           {session.method === LoginMethod.GOOGLE
-            ? "They log in with the Google account of that address. Nobody gets an email, so tell them."
+            ? "They log in with the Google account of that address. Nobody gets an email, so tell them. Who is logged in already sees the invitation after logging in again."
             : "Everyone uses the one password now. This list counts once logging in with Google is set up on the server."}
         </p>
         {members.error && <ErrorNotice>{members.error}</ErrorNotice>}
         <ul>
           {members.data?.members.map((member) => (
             <li key={member.id}>
-              <strong>{member.email}</strong>
+              <strong>{member.email || member.name}</strong>
               <div className="site-facts">
                 <span>
                   {member.lastLogin === undefined
@@ -96,10 +98,27 @@ export function Settings({
               <button
                 type="button"
                 className="button"
-                aria-label={`Edit ${member.email}`}
+                aria-label={`Edit ${member.email || member.name}`}
                 onClick={() => setEditing({ kind: "member", member })}
               >
                 Edit
+              </button>
+            </li>
+          ))}
+          {members.data?.invitations.map((invitation) => (
+            <li key={`invited-${invitation.id}`}>
+              <strong>{invitation.email}</strong>
+              <div className="site-facts">
+                <span>Has not joined yet</span>
+                <span className="badge">{roleName(invitation.role)}</span>
+              </div>
+              <button
+                type="button"
+                className="button"
+                aria-label={`Withdraw the invitation of ${invitation.email}`}
+                onClick={() => setEditing({ kind: "withdraw", invitation })}
+              >
+                Withdraw
               </button>
             </li>
           ))}
@@ -200,6 +219,22 @@ export function Settings({
           onClose={close}
           onSaved={saved(members.reload)}
         />
+      )}
+      {editing?.kind === "withdraw" && (
+        <Form
+          title="Withdraw invitation?"
+          save="Withdraw"
+          danger
+          act={act}
+          action={() => api.removeInvitation(editing.invitation.id)}
+          onClose={close}
+          onSaved={saved(members.reload)}
+        >
+          <p>
+            <strong>{editing.invitation.email}</strong> can no longer join{" "}
+            {org.name}.
+          </p>
+        </Form>
       )}
       {editing?.kind === "key" && (
         <KeyForm act={act} onClose={saved(keys.reload)} />
@@ -347,7 +382,7 @@ function MemberForm({
   const [role, setRole] = useState(member?.role ?? Role.EDITOR);
   return (
     <Form
-      title={member ? member.email : "Allow someone"}
+      title={member ? member.email || member.name : "Allow someone"}
       save={member ? "Save" : "Allow"}
       act={act}
       action={() => api.saveMember(email, role)}
@@ -369,6 +404,12 @@ function MemberForm({
         </label>
       )}
       <RoleField role={role} roles={ROLES} onChange={setRole} />
+      {member && (
+        <p className="muted">
+          If you remove them, API keys they created keep working. Remove those
+          separately.
+        </p>
+      )}
     </Form>
   );
 }

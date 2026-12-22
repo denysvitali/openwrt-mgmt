@@ -23,6 +23,7 @@ use ring::rand::{SecureRandom, SystemRandom};
 use sqlx::PgPool;
 use std::error::Error;
 use std::sync::Arc;
+use tokio::sync::Semaphore;
 
 pub static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!();
 
@@ -39,6 +40,11 @@ struct Inner {
     /// Hashes the password in memory.
     key: hmac::Key,
     password: Option<hmac::Tag>,
+    /// Made from the password.
+    session_salt: Option<String>,
+    /// How many requests to Google may run at once.
+    google_requests: Semaphore,
+    charts: telemetry::Limits,
     /// Replaces the password.
     google: Option<Google>,
     /// Google accounts that may manage all orgs, in lower case.
@@ -88,6 +94,9 @@ impl App {
             host,
             internal_origin,
             password: password.map(|p| hmac::sign(&key, p.as_bytes())),
+            session_salt: password.map(|p| hex(&auth::hash(p))),
+            google_requests: Semaphore::new(8),
+            charts: Default::default(),
             key,
             google: config.google,
             admin_emails: admin_emails.map(|e| e.trim().to_lowercase()).collect(),

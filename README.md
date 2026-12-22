@@ -41,6 +41,8 @@ there is one password for everyone. To set it up:
 2. Put your own address in `ADMIN_EMAILS`. These accounts are in charge of the whole server.
 3. The server has to reach `oauth2.googleapis.com` on port 443. It is the only connection it makes besides the database.
 
+Only list addresses you control for good: whoever can log in to Google with them is in charge.
+
 Nobody else gets in until an admin allows their address under Settings. `SIGN_UPS=true` lets in anyone with a Google account,
 each with an organization of their own.
 

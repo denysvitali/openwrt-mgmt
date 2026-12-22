@@ -197,3 +197,9 @@ export const renameOrg = (id: bigint, name: string) =>
   send("PUT", `orgs/${id}`, orgBody(name));
 
 export const removeOrg = (id: bigint) => send("DELETE", `orgs/${id}`);
+
+export const removeInvitation = (id: bigint) =>
+  send("DELETE", `invitations/${id}`);
+
+export const answerInvitation = (id: bigint, accept: boolean) =>
+  send(accept ? "POST" : "DELETE", `session/invitations/${id}`);

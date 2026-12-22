@@ -107,6 +107,10 @@ pub async fn callback(
     if secret.is_empty() || answer.code.is_empty() || answer.state != derive(secret, "state") {
         return Ok(sorry("failed"));
     }
+    // Anyone can get this far, and each request waits for Google.
+    let Ok(_permit) = app.0.google_requests.try_acquire() else {
+        return Ok(sorry("failed"));
+    };
     let verifier = derive(secret, "verifier");
     let redirect_uri = redirect_uri(&app, &headers);
     let client_id = google.client_id.clone();
@@ -205,68 +209,75 @@ fn exchange(
     Ok(serde_json::from_slice(&payload)?)
 }
 
-/// The account of this person, if they are allowed in. Creates it for admins of
-/// the server, and for everyone if sign-ups are on.
+/// The account of this person, if they are allowed in.
 async fn find_account(app: &App, claims: &Claims) -> Result<Option<i64>> {
     let email = claims.email.trim().to_lowercase();
     let name: String = claims.name.chars().take(100).collect();
     let operator = app.0.admin_emails.contains(&email);
     let mut tx = app.0.db.begin().await?;
-    // Two logins at once could otherwise create two orgs.
-    sqlx::query("SELECT pg_advisory_xact_lock(2)")
+    lock_accounts(&mut tx).await?;
+    // The address has a new owner. The old one keeps their orgs, but nothing
+    // that comes with the address.
+    sqlx::query("UPDATE account SET email = NULL WHERE email = $1 AND google_id <> $2")
+        .bind(&email)
+        .bind(&claims.sub)
         .execute(&mut *tx)
         .await?;
-    let known: Vec<(i64, Option<String>)> =
-        sqlx::query_as("SELECT id, google_id FROM account WHERE google_id = $1 OR email = $2")
-            .bind(&claims.sub)
-            .bind(&email)
-            .fetch_all(&mut *tx)
-            .await?;
-    let account = match known.as_slice() {
-        [] if operator || app.0.sign_ups => {
-            sqlx::query_scalar("INSERT INTO account (email) VALUES ($1) RETURNING id")
-                .bind(&email)
-                .fetch_one(&mut *tx)
-                .await?
-        }
-        [(id, google_id)] if google_id.as_ref().is_none_or(|g| *g == claims.sub) => *id,
-        // Not invited, or the address belongs to someone else by now. An admin
-        // can remove the old account and add the address again.
-        _ => return Ok(None),
-    };
-    sqlx::query(
-        "UPDATE account SET google_id = $2, email = $3, name = $4, last_login = now()
-         WHERE id = $1",
+    let account: i64 = sqlx::query_scalar(
+        "INSERT INTO account (google_id, email, name, last_login) VALUES ($1, $2, $3, now())
+         ON CONFLICT (google_id) DO UPDATE SET email = $2, name = $3, last_login = now()
+         RETURNING id",
     )
-    .bind(account)
     .bind(&claims.sub)
     .bind(&email)
     .bind(&name)
-    .execute(&mut *tx)
+    .fetch_one(&mut *tx)
     .await?;
-    let member: bool =
+    let has_org: bool =
         sqlx::query_scalar("SELECT EXISTS (SELECT FROM member WHERE account_id = $1)")
             .bind(account)
             .fetch_one(&mut *tx)
             .await?;
-    if !member && !operator {
-        if !app.0.sign_ups {
+    if !has_org && !operator {
+        let joined = if app.0.sign_ups {
+            // Not the org of an invitation: it could be a stranger's who hopes
+            // that this person takes it for their own.
+            let org = if name.trim().is_empty() {
+                &email
+            } else {
+                &name
+            };
+            sqlx::query(
+                "WITH new AS (INSERT INTO org (name) VALUES ($2) RETURNING id)
+                 INSERT INTO member (org_id, account_id, role) SELECT id, $1, 'admin' FROM new",
+            )
+            .bind(account)
+            .bind(crate::device::clean(org))
+            .execute(&mut *tx)
+            .await?
+        } else {
+            // They are here because of the invitation, so there is no need to ask.
+            sqlx::query(
+                "WITH used AS (DELETE FROM invitation WHERE email = $2 RETURNING org_id, role)
+                 INSERT INTO member (org_id, account_id, role) SELECT org_id, $1, role FROM used",
+            )
+            .bind(account)
+            .bind(&email)
+            .execute(&mut *tx)
+            .await?
+        };
+        if joined.rows_affected() == 0 {
             return Ok(None);
         }
-        let org = if name.trim().is_empty() {
-            &email
-        } else {
-            &name
-        };
-        sqlx::query(
-            "WITH new AS (INSERT INTO org (name) VALUES ($1) RETURNING id)
-             INSERT INTO member (org_id, account_id, role) SELECT id, $2, 'admin' FROM new",
-        )
-        .bind(crate::device::clean(org))
-        .bind(account)
-        .execute(&mut *tx)
-        .await?;
     }
     tx.commit().await?;
     Ok(Some(account))
+}
+
+/// Lets only one change at a time decide who has access to what. These are rare.
+pub async fn lock_accounts(db: &mut sqlx::PgConnection) -> Result<()> {
+    sqlx::query("SELECT pg_advisory_xact_lock(2)")
+        .execute(db)
+        .await?;
+    Ok(())
 }

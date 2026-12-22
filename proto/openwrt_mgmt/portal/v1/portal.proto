@@ -28,6 +28,8 @@ message Session {
   // May manage all organizations.
   bool operator = 3;
   repeated Membership orgs = 4;
+  // POST /api/session/invitations/{id} accepts one, DELETE declines it.
+  repeated Invitation invitations = 5;
 }
 
 enum LoginMethod {
@@ -60,10 +62,22 @@ message SaveOrgRequest {
 // GET /api/members
 message Members {
   repeated Member members = 1;
+  repeated Invitation invitations = 2;
+}
+
+// DELETE /api/invitations/{id}
+message Invitation {
+  int64 id = 1;
+  // Only in Members.
+  string email = 2;
+  Role role = 3;
+  // Only in Session.
+  string org = 4;
 }
 
 message Member {
   int64 id = 1;
+  // Empty if the address belongs to someone else by now.
   string email = 2;
   string name = 3;
   Role role = 4;
@@ -71,7 +85,8 @@ message Member {
   optional int64 last_login = 5;
 }
 
-// PUT /api/members allows an address to log in, or changes its role.
+// PUT /api/members invites an address, or changes the role of a member. People
+// without another organization join with their next login, others are asked.
 // DELETE /api/members/{id}
 message SaveMemberRequest {
   string email = 1;

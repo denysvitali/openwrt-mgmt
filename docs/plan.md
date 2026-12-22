@@ -143,7 +143,9 @@ No router, state or component library so far. People log in with Google, or with
 
 ### Access
 
-- `account` holds the allowed email addresses. The first login ties one to a Google account, so a new owner of the address does not get in.
+- An `invitation` is for an address, an `account` for a person, known by Google's id. Only a login with the address, after it was invited,
+  turns one into a membership. Addresses get new owners, and a stranger's org can look like one's own, so whoever has an org already is asked.
+- With sign-ups on, tenants are strangers who share a database: charts are limited per org, and there are generous limits on how much each can store.
 - Admins of the server come from its settings, not the database, so nobody can make themselves one through the portal.
 - Google's token is not checked for a signature, because the server gets it from Google itself. That avoids fetching and caching keys.
 - API keys belong to an org, not a person, and can never decide who has access. Only their hash is stored.

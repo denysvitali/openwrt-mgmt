@@ -20,6 +20,10 @@ use tokio::sync::mpsc;
 use tokio::time::{MissedTickBehavior, interval, timeout};
 
 const MAX_MESSAGE: usize = 256 * 1024;
+/// Of one org.
+const MAX_DEVICES: i64 = 2000;
+/// Routers send a report every minute, and sometimes one in between.
+const REPORT_INTERVAL: Duration = Duration::from_secs(2);
 const MAX_REVISION: u64 = 1 << 40;
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 /// Agents ping after 30 seconds of silence.
@@ -170,11 +174,13 @@ async fn greet(app: &App, socket: &mut WebSocket) -> Result<Option<(i64, Status)
     let added = sqlx::query(
         "INSERT INTO device (org_id, site_id, public_key, enrollment_token)
          SELECT org_id, site_id, $2, sha256 FROM enrollment_token
-         WHERE sha256 = $1 AND expires_at > now()
+         WHERE sha256 = $1 AND expires_at > now() AND $3 >
+             (SELECT count(*) FROM device WHERE device.org_id = enrollment_token.org_id)
          ON CONFLICT (public_key) DO NOTHING",
     )
     .bind(token.as_ref())
     .bind(&hello.public_key)
+    .bind(MAX_DEVICES)
     .execute(&app.0.db)
     .await?;
     if added.rows_affected() == 0 {
@@ -318,6 +324,7 @@ async fn serve(
     let mut update = false;
     let mut recorder = telemetry::Recorder::default();
     let mut uplink = String::new();
+    let mut reported: Option<tokio::time::Instant> = None;
     loop {
         if std::mem::take(&mut check)
             && let Some(body) = fleet::react(app, device, &status).await?
@@ -342,7 +349,10 @@ async fn serve(
                         busy = false;
                         check = approved;
                     }
-                    Some(agent_message::Body::Report(report)) if approved => {
+                    Some(agent_message::Body::Report(report))
+                        if approved && reported.is_none_or(|t| t.elapsed() > REPORT_INTERVAL) =>
+                    {
+                        reported = Some(heard);
                         let report = sanitize(report);
                         uplink.clone_from(&report.uplink_device);
                         updates::store_failure(app, device, report.upgrade_failure.as_ref())

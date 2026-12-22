@@ -16,7 +16,7 @@ use openwrt_mgmt_proto::portal::{
     RevisionDetail, RevisionState, SaveSiteRequest, SiteDetail,
 };
 use openwrt_mgmt_proto::settings::DeviceSettings;
-use openwrt_mgmt_proto::v1::Package;
+use openwrt_mgmt_proto::v1::{Package, Report};
 use std::collections::HashMap;
 
 pub fn routes() -> Router<App> {
@@ -165,7 +165,7 @@ async fn preview(State(app): State<App>, SiteId(id): SiteId) -> Result<Proto<Pre
                 Ok(_) if !plan.changed && local_changes.is_empty() => return None,
                 Ok(wanted) => {
                     change.diff = diff(&plan.current, wanted);
-                    change.digest = plan.digest();
+                    change.digest = plan.digest(&app);
                     change.local_changes = local_changes;
                 }
             }
@@ -190,7 +190,7 @@ async fn apply(
     for item in request.items {
         // Taken out, so that a router listed twice is refused too.
         let plan = (plans.remove(&item.device_id))
-            .filter(|plan| plan.device.approved && plan.digest() == item.digest)
+            .filter(|plan| plan.device.approved && plan.digest(&app) == item.digest)
             .ok_or_else(|| refuse("The settings changed in the meantime, look at them again"))?;
         changes.push(Change {
             device: item.device_id,
@@ -245,10 +245,15 @@ async fn device(State(app): State<App>, DeviceId(id): DeviceId) -> Result<Proto<
         author: row.author,
         created_at: row.created_at,
     };
-    let stored = || Message::decode(&*inventory.unwrap_or_default()).ok();
+    let stored = || Report::decode(&*inventory.unwrap_or_default()).ok();
+    let mut report = app.0.online.report(id).or_else(stored).unwrap_or_default();
+    // They include passwords, and would allow to guess them.
+    for section in report.radios.iter_mut().chain(&mut report.other_wifi) {
+        section.fingerprint.clear();
+    }
     Ok(Proto(DeviceDetail {
         settings: Some(DeviceSettings::decode(&*settings)?),
-        report: app.0.online.report(id).or_else(stored),
+        report: Some(report),
         revisions: revisions.into_iter().map(revision).collect(),
     }))
 }
@@ -377,8 +382,10 @@ async fn set_auto_update(
 
 async fn metrics(
     State(app): State<App>,
+    Extension(access): Extension<Access>,
     DeviceId(id): DeviceId,
     Path((_, hours)): Path<(i64, i64)>,
 ) -> Result<Proto<Metrics>> {
-    Ok(Proto(telemetry::query(&app, id, hours).await?))
+    let metrics = telemetry::query(&app, access.org, id, hours).await;
+    Ok(Proto(metrics.map_err(Error::Internal)?))
 }

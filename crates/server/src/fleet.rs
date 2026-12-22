@@ -10,7 +10,7 @@ use crate::render;
 use openwrt_mgmt_proto::Message;
 use openwrt_mgmt_proto::settings::{DeviceSettings, SiteSettings};
 use openwrt_mgmt_proto::v1::{Apply, Confirm, Package, Report, Status, server_message::Body};
-use ring::digest::{SHA256, digest};
+use ring::hmac;
 use std::collections::HashMap;
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
@@ -54,18 +54,17 @@ pub struct Plan {
 
 impl Plan {
     /// Ties the approval of an admin to what they looked at.
-    pub fn digest(&self) -> Vec<u8> {
-        let packages = self.wanted.clone().unwrap_or_default();
-        hash(&packages)
+    /// Only this server can compute it, or viewers could use it to guess the
+    /// Wi-Fi passwords in there.
+    pub fn digest(&self, app: &App) -> Vec<u8> {
+        let apply = Apply {
+            packages: self.wanted.clone().unwrap_or_default(),
+            ..Default::default()
+        };
+        hmac::sign(&app.0.key, &apply.encode_to_vec())
+            .as_ref()
+            .into()
     }
-}
-
-fn hash(packages: &[Package]) -> Vec<u8> {
-    let apply = Apply {
-        packages: packages.to_vec(),
-        ..Default::default()
-    };
-    digest(&SHA256, &apply.encode_to_vec()).as_ref().into()
 }
 
 pub fn site_place(site: i64) -> String {

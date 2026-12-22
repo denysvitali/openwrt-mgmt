@@ -13,7 +13,9 @@ use axum::http::request::Parts;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{AppendHeaders, IntoResponse, Response};
-use openwrt_mgmt_proto::portal::{LoginMethod, LoginRequest, Membership, Role, Session};
+use openwrt_mgmt_proto::portal::{
+    Invitation, LoginMethod, LoginRequest, Membership, Role, Session,
+};
 use ring::{digest, hmac};
 use std::time::Duration;
 
@@ -84,21 +86,22 @@ async fn identify(app: &App, headers: &HeaderMap) -> Result<Option<Actor>> {
     let Some(token) = cookie(headers, COOKIE) else {
         return Ok(None);
     };
-    let session: Option<(Option<i64>, Option<String>)> = sqlx::query_as(
-        "SELECT account_id, email FROM session LEFT JOIN account ON account.id = account_id
-         WHERE sha256 = $1 AND expires_at > now()",
+    type Found = Option<(Option<i64>, Option<String>, String)>;
+    let session: Found = sqlx::query_as(
+        "SELECT account_id, email, coalesce(email, name, '') FROM session
+         LEFT JOIN account ON account.id = account_id WHERE sha256 = $1 AND expires_at > now()",
     )
-    .bind(hash(token))
+    .bind(session_hash(app, token))
     .fetch_optional(&app.0.db)
     .await?;
     Ok(match session {
-        Some((Some(account), Some(email))) if app.0.google.is_some() => Some(Actor {
+        Some((Some(account), email, name)) if app.0.google.is_some() => Some(Actor {
             account: Some(account),
-            operator: app.0.admin_emails.contains(&email),
-            name: email,
+            operator: email.is_some_and(|e| app.0.admin_emails.contains(&e)),
+            name,
             key: None,
         }),
-        Some((None, _)) if app.0.google.is_none() => Some(Actor {
+        Some((None, ..)) if app.0.google.is_none() => Some(Actor {
             account: None,
             name: "admin".into(),
             operator: true,
@@ -274,6 +277,14 @@ async fn owned(parts: &mut Parts, app: &App, query: &'static str, what: &str) ->
     found.ok_or_else(|| missing(what))
 }
 
+/// Without Google, sessions end when the password changes.
+fn session_hash(app: &App, token: &str) -> Vec<u8> {
+    match (&app.0.google, &app.0.session_salt) {
+        (None, Some(salt)) => hash(&format!("{token} {salt}")),
+        _ => hash(token),
+    }
+}
+
 /// Creates a session. Returns the header that hands it to the browser.
 pub async fn start_session(app: &App, account: Option<i64>) -> Result<String> {
     let token = hex(&random::<32>());
@@ -281,7 +292,7 @@ pub async fn start_session(app: &App, account: Option<i64>) -> Result<String> {
         "INSERT INTO session (sha256, account_id, expires_at)
          VALUES ($1, $2, now() + make_interval(secs => $3))",
     )
-    .bind(hash(&token))
+    .bind(session_hash(app, &token))
     .bind(account)
     .bind(SESSION.as_secs_f64())
     .execute(&app.0.db)
@@ -317,7 +328,7 @@ pub async fn login(
 pub async fn logout(State(app): State<App>, headers: HeaderMap) -> Result<impl IntoResponse> {
     if let Some(token) = cookie(&headers, COOKIE) {
         sqlx::query("DELETE FROM session WHERE sha256 = $1")
-            .bind(hash(token))
+            .bind(session_hash(&app, token))
             .execute(&app.0.db)
             .await?;
     }
@@ -345,6 +356,22 @@ pub async fn session(State(app): State<App>, headers: HeaderMap) -> Result<Proto
                 id,
                 name,
                 role: role.into(),
+            })
+            .collect();
+        // Only after a login since then, which proves that the address is theirs.
+        let invitations: Vec<(i64, String)> = sqlx::query_as(
+            "SELECT invitation.id, org.name FROM invitation JOIN org ON org.id = org_id
+             JOIN account ON account.email = invitation.email AND last_login > created_at
+             WHERE account.id = $1 ORDER BY org.name",
+        )
+        .bind(actor.account)
+        .fetch_all(&app.0.db)
+        .await?;
+        session.invitations = (invitations.into_iter())
+            .map(|(id, org)| Invitation {
+                id,
+                org,
+                ..Default::default()
             })
             .collect();
         session.user = actor.name;
