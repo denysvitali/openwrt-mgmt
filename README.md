@@ -2,7 +2,7 @@
 
 Self-hosted portal for managing a fleet of OpenWrt routers. The rule above all others: a config push must never strand a remote router.
 
-Status: the portal sets up Wi-Fi, extra networks with their own VLAN, and fixed addresses for the routers of a site. It shows what
+Status: the portal shows how routers are doing, with 30 days of history, and keeps their agents up to date. It sets up Wi-Fi, extra networks with their own VLAN, and fixed addresses for the routers of a site. It shows what
 would change, applies it to one router first, and every router reverts by itself if it loses contact. It has been tested on OpenWrt in
 a VM, but not on real hardware yet: start with a router you can reach. See [the plan](docs/plan.md) for what is missing.
 
@@ -28,7 +28,8 @@ For a database: `docker run -d -p 5432:5432 -e POSTGRES_PASSWORD=postgres postgr
 `cargo run -p openwrt-mgmt-server` prints the settings the server needs. It speaks plain HTTP, so put a reverse proxy
 with TLS and WebSocket support in front, and do not expose it directly.
 
-Pushing a `vX.Y.Z` tag runs the tests, then publishes the agent for all architectures.
+Pushing a `vX.Y.Z` tag runs the tests, then publishes the agent for all architectures. **Routers install it by themselves** once a
+server with that version runs. Release soon after changing the version in `Cargo.toml`: until then they try to get it once an hour.
 
 ## Configuring routers
 
@@ -55,12 +56,14 @@ Every push to `main` that passes CI publishes `ghcr.io/denysvitali/openwrt-mgmt:
 
 ## Installing the agent
 
-Needs OpenWrt 25.12. Copy the package for the architecture in `/etc/apk/arch` from the
-[releases](https://github.com/denysvitali/openwrt-mgmt/releases) to the router's `/tmp`, then:
+Needs OpenWrt 25.12. "Add router" in the portal shows the commands to run. To do it by hand, copy the package for the
+architecture in `/etc/apk/arch` from the [releases](https://github.com/denysvitali/openwrt-mgmt/releases) to the router's `/tmp`, then:
 
 ```sh
 apk add --allow-untrusted /tmp/openwrt-mgmt-agent-*.apk # not signed yet
 ```
 
-The portal shows what to run next under "Add router". The same command upgrades the agent and keeps its settings.
+The same command upgrades the agent and keeps its settings. From 0.2.0 on, agents do that themselves, unless turned off for the
+site: the router downloads the release that fits the server from GitHub, and goes back if the new agent cannot connect. To use
+a mirror, set `openwrt-mgmt.agent.releases` on the router to what replaces `https://github.com/.../releases/download`.
 A firmware upgrade removes the package but keeps the settings and the router's identity, so install it again afterwards.

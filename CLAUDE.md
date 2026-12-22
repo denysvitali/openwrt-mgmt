@@ -10,6 +10,8 @@ Design and phases: `docs/plan.md`. Keep it current when a decision changes. Comm
 - The server never renders `lan` or `wan` sections. Rendered config must stay the same once applied, or every router shows changes forever.
 - What routers send is untrusted: limit and clean it before storing it.
 - Migrations are append-only once released.
+- The version in `Cargo.toml` is what the server tells all routers to install. Change it only together with a release.
+- `proto/opentelemetry` is copied, do not edit it.
 - Changes to `agent.proto` and `settings.proto` (stored in the database) stay wire compatible. `portal.proto` may change freely, both sides ship together.
 - The portal is React in `web/`, included in the server binary. Keep its dependencies few.
 - Tests, e2e included, run natively only. Other architectures are cross-compiled only for a `vX.Y.Z` tag, which must match the version in `Cargo.toml`.

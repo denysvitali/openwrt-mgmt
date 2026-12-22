@@ -172,7 +172,7 @@ function total(series: Series[], label: string): Line[] {
 
 function Chart({
   title,
-  lines,
+  lines: all,
   step,
   hours,
   max = 0,
@@ -189,6 +189,8 @@ function Chart({
   children?: React.ReactNode;
 }) {
   const [hovered, setHovered] = useState<number>();
+  // A counter has no rate until the second measurement.
+  const lines = all.filter((l) => l.points.size > 0);
   const values = lines.flatMap((l) => [...l.points.values()]);
   const top = Math.max(max, ...values) || 1;
   const now = Date.now() / 1000;

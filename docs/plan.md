@@ -105,6 +105,18 @@ Saving settings changes no router. An admin reviews a diff per router and applie
 That creates one revision per router. The first one goes alone, preferably an online one. The others follow once it is confirmed, and
 are cancelled if it fails. The server confirms a revision only if it has sent it and not replaced it since.
 
+### Agent updates
+
+The server asks for its own version, by number only. The agent downloads that release from GitHub, or from a mirror set on the
+router, checks it against the release's checksums and refuses anything older. So a compromised server cannot supply code, and
+whoever can publish releases of this repository can. The work is done by a copy of the old agent as a service of its own:
+
+1. Put the current release on flash as a fallback. Without space for it, there is no upgrade.
+2. Install the new one. Its package restarts the agent.
+3. If it has not reached the server after 3 minutes, install the fallback. After a power cut, the boot script does.
+
+Unless an admin asks for it, one router goes first. The others follow once any router works with the new version, and stay if one had to go back.
+
 ### Data model
 
 `org -> site -> device`. Networks, SSIDs and DHCP reservations belong to a site, with per-device overrides.
@@ -113,7 +125,14 @@ Every table carries `org_id` from the start; org management UI comes later.
 - `site.settings` and `device.settings` are protobuf messages (`settings.proto`), always edited as a whole. That one is stored, so it is additive only.
 - `revision`: immutable rendered config per device, with its state. Doubles as the audit log; the author follows with user accounts.
 - `device`: applied and failed revision, last seen, model, OpenWrt version, and its radios and LAN as last reported.
-- Clients, leases and load are kept in memory for connected routers only. Prometheus keeps the history.
+- Clients and leases are kept in memory for connected routers only.
+- `sample`: one row per router and minute with all its measurements, kept for 30 days, about 20 MB per router. `series` says what they are.
+
+### Measurements
+
+The agent sends OpenTelemetry metrics (OTLP) over its connection, so they need no second login or port. The server uses its own
+clock, as routers may start in the past. Counters are stored as they are and turned into rates when read. Prometheus gets the
+current values for alerts.
 
 ### Portal
 
@@ -128,7 +147,7 @@ A compromised server can reconfigure every router, so limit what it can ask for:
 - No remote shell and no arbitrary exec in the protocol.
 - The agent has its own allowlist of UCI packages **and options**. Some UCI options run scripts (firewall includes, for example), so a package allowlist alone is not enough.
 - Site settings and revisions contain Wi-Fi keys. They are encrypted, with `ENCRYPTION_KEY` held outside the database, and the portal never gets the keys back, not even in diffs.
-- Agent packages are signed with a key the server does not hold.
+- Agents get new versions from this repository's releases, not from the server. Signing the packages would also protect against someone with access to the releases.
 
 ## Phases
 
@@ -146,12 +165,12 @@ Done when: a new router appears after installing one package and entering one to
 Status: works in CI against the real agent, and the rendered networks on the VM. Left: Wi-Fi and VLANs between routers on real hardware.
 Done when: a site-wide SSID change lands on all devices, and a broken one reverts and is reported.
 
-**3. Agent upgrades and staged rollout.** Signed apk feed; one device, then a site, then all; stop on first failure. Needed before relying on this for remote sites.
-Status: not started. Needs a signing key that only the owner holds.
+**3. Agent upgrades and staged rollout.** One device, then all; stop on first failure. Needed before relying on this for remote sites.
+Status: works on the VM, with a wrong release and a power cut. Left: a real MIPS router, and signatures.
 Done when: a deliberately broken agent release stops at the first device and that device recovers.
 
 **4. Visibility.** Clients, leases, radio stats, alerts for offline and failed applies.
-Status: done. Alerts are left to Prometheus.
+Status: done, with charts of the last 30 days. Alerts are left to Prometheus.
 
 **5. More users.** OIDC, roles per org/site, org UI, backup/restore drill, threat-model review.
 

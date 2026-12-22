@@ -78,6 +78,12 @@ impl Source {
         Ok(fsops::rename(&tmp, &self.failure_file())?)
     }
 
+    pub fn cannot_start(&self, version: &str, reason: &str) {
+        if let Err(e) = self.write_failure(version, false, reason) {
+            eprintln!("cannot record that: {e}");
+        }
+    }
+
     /// Runs `run` as a service of its own, from a copy of this program.
     pub fn start(&self, version: &str) -> Result<()> {
         if parse_version(version) <= parse_version(VERSION) {

@@ -98,6 +98,8 @@ impl Agent {
                     eprintln!("upgrading to {}", upgrade.version);
                     if let Err(e) = self.upgrades.start(&upgrade.version) {
                         eprintln!("cannot upgrade: {e}");
+                        self.upgrades.cannot_start(&upgrade.version, &e.to_string());
+                        reported = None;
                     }
                     continue;
                 }
