@@ -261,6 +261,7 @@ async fn remove(State(app): State<App>, Path(id): Path<i64>) -> Result<StatusCod
     .bind(id)
     .execute(&app.0.db)
     .await?;
+    fleet::drop_orphans(&app.0.db).await?;
     app.0.online.disconnect(id);
     Ok(StatusCode::NO_CONTENT)
 }

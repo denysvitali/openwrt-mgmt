@@ -196,6 +196,7 @@ pub fn section(kind: &str, name: &str, options: &[(&str, &str)]) -> Section {
         r#type: kind.into(),
         name: name.into(),
         adopt: false,
+        fingerprint: Vec::new(),
         options: options
             .iter()
             .map(|(name, value)| ConfigOption {

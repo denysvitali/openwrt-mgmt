@@ -17,6 +17,15 @@ pub struct Section {
     pub options: BTreeMap<String, Value>,
 }
 
+impl Section {
+    pub fn fingerprint(&self) -> Vec<u8> {
+        let text = format!("{} {:?}", self.kind, self.options);
+        ring::digest::digest(&ring::digest::SHA256, text.as_bytes())
+            .as_ref()
+            .into()
+    }
+}
+
 #[derive(Debug)]
 struct Entry {
     name: Option<String>,
@@ -86,12 +95,12 @@ impl Document {
         Ok(self.find(name)?.map(|e| &e.section))
     }
 
-    /// All named sections of a type.
+    /// All sections of a type. The name is empty for those without one.
     pub fn of_kind<'a>(&'a self, kind: &'a str) -> impl Iterator<Item = (&'a str, &'a Section)> {
         self.entries
             .iter()
             .filter(move |e| e.section.kind == kind)
-            .filter_map(|e| Some((e.name.as_deref()?, &e.section)))
+            .map(|e| (e.name.as_deref().unwrap_or_default(), &e.section))
     }
 
     fn find(&self, name: &str) -> Result<Option<&Entry>, String> {

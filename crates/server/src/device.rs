@@ -19,6 +19,7 @@ use tokio::sync::mpsc;
 use tokio::time::{MissedTickBehavior, interval, timeout};
 
 const MAX_MESSAGE: usize = 256 * 1024;
+const MAX_REVISION: u64 = 1 << 40;
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 /// Agents ping after 30 seconds of silence.
 const DEAD_AFTER: Duration = Duration::from_secs(90);
@@ -188,6 +189,11 @@ async fn update(app: &App, hello: &Hello) -> Result<Option<i64>, Error> {
 }
 
 async fn store_status(app: &App, device: i64, status: &Status) -> Result<(), Error> {
+    let failed = status.last_failure.as_ref().map_or(0, |f| f.revision);
+    // The next revision gets a higher number, which has to exist.
+    if status.applied_revision.max(failed) > MAX_REVISION {
+        return Err("implausible revision".into());
+    }
     sqlx::query(
         "UPDATE device SET last_seen = now(), agent_version = $2, protocol_version = $3,
          applied_revision = $4, failed_revision = $5 WHERE id = $1",
@@ -196,9 +202,7 @@ async fn store_status(app: &App, device: i64, status: &Status) -> Result<(), Err
     .bind(clean(&status.agent_version))
     .bind(i64::from(status.protocol_version))
     .bind(i64::try_from(status.applied_revision)?)
-    .bind(i64::try_from(
-        status.last_failure.as_ref().map_or(0, |f| f.revision),
-    )?)
+    .bind(i64::try_from(failed)?)
     .execute(&app.0.db)
     .await?;
     Ok(())
@@ -231,7 +235,11 @@ fn sanitize(mut report: Report) -> Report {
     };
     let sections = |sections: &mut Vec<Section>, kind: &str| {
         sections.retain(|s| {
-            s.r#type == kind && word(&s.name) && s.options.iter().all(|o| word(&o.name))
+            let named = word(&s.name) || kind == "wifi-iface" && s.name.is_empty();
+            s.r#type == kind
+                && named
+                && s.fingerprint.len() <= 32
+                && s.options.iter().all(|o| word(&o.name))
         });
         sections.truncate(32);
         for option in sections.iter_mut().flat_map(|s| &mut s.options) {

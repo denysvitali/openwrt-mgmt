@@ -242,7 +242,7 @@ pub fn render(
         }
     }
     for radio in &router.radios {
-        add_radio(&mut out, radio, site, device, router, owned);
+        add_radio(&mut out, radio, site, device, router, owned)?;
     }
     let packages = out.0.into_iter();
     Ok(packages
@@ -273,6 +273,7 @@ impl Output {
             name,
             adopt: false,
             options: options.collect(),
+            fingerprint: Vec::new(),
         });
     }
 
@@ -281,6 +282,7 @@ impl Output {
         self.add(package, &section.r#type, section.name.clone(), options);
         if let Some(added) = self.0.get_mut(package).and_then(|s| s.last_mut()) {
             added.adopt = true;
+            added.fingerprint = section.fingerprint.clone();
         }
     }
 }
@@ -400,12 +402,58 @@ fn add_network(
     Ok(())
 }
 
+/// The first value, if it is a list.
 fn scalar<'a>(section: &'a Section, option: &str) -> &'a str {
     let found = section.options.iter().find(|o| o.name == option);
     match found.and_then(|o| o.value.as_ref()) {
         Some(Value::Scalar(value)) => value,
-        _ => "",
+        Some(Value::List(list)) => list.values.first().map_or("", String::as_str),
+        None => "",
     }
+}
+
+fn is_off(section: &Section) -> bool {
+    ["1", "true", "on", "yes", "enabled"].contains(&scalar(section, "disabled"))
+}
+
+fn is_on_radio(network: &Section, radio: &str) -> bool {
+    let device = network.options.iter().find(|o| o.name == "device");
+    match device.and_then(|o| o.value.as_ref()) {
+        Some(Value::Scalar(value)) => value.split_whitespace().any(|v| v == radio),
+        Some(Value::List(list)) => list.values.iter().any(|v| v == radio),
+        None => false,
+    }
+}
+
+/// Anyone can join, also with encryption such as OWE.
+fn is_open(network: &Section) -> bool {
+    let encryption = scalar(network, "encryption");
+    !["psk", "sae", "wpa"]
+        .iter()
+        .any(|e| encryption.starts_with(e))
+}
+
+/// Combines what the radio can do with a width, such as HE and 80 to HE80.
+fn mode(radio: &Section, band: Band, width: u32) -> Result<String> {
+    let current = scalar(radio, "htmode");
+    let (mode, max) = match current.trim_end_matches(|c: char| !c.is_ascii_alphabetic()) {
+        "EHT" => ("EHT", 320),
+        "HE" => ("HE", 160),
+        "VHT" => ("VHT", 160),
+        _ => ("HT", 40),
+    };
+    let max = match band {
+        Band::Band2g => max.min(40),
+        Band::Band5g => max.min(160),
+        _ => max,
+    };
+    if width > max {
+        return Err(format!(
+            "{} supports a channel width of at most {max} MHz",
+            radio.name
+        ));
+    }
+    Ok(format!("{mode}{width}"))
 }
 
 fn add_radio(
@@ -415,12 +463,12 @@ fn add_radio(
     device: &DeviceSettings,
     router: &Report,
     owned: &[Package],
-) {
+) -> Result<()> {
     let band = match scalar(radio, "band") {
         "2g" => Band::Band2g,
         "5g" => Band::Band5g,
         "6g" => Band::Band6g,
-        _ => return,
+        _ => return Ok(()),
     };
     let none = Radio::default();
     let wanted = device.radios.iter().find(|r| r.name == radio.name);
@@ -430,7 +478,7 @@ fn add_radio(
         .collect();
     let untouched = wanted.channel.is_empty() && wanted.width == 0 && !wanted.disabled;
     if wifi.is_empty() && untouched {
-        return;
+        return Ok(());
     }
 
     let mut options = current_options(radio);
@@ -441,41 +489,49 @@ fn add_radio(
         options.insert("channel", one(&wanted.channel));
     }
     if wanted.width != 0 {
-        // For example HE80: the generation and the width.
-        let mode = scalar(radio, "htmode").trim_end_matches(|c: char| !c.is_ascii_alphabetic());
-        let mode = if mode.is_empty() { "HT" } else { mode };
-        options.insert("htmode", one(format!("{mode}{}", wanted.width)));
+        options.insert("htmode", one(mode(radio, band, wanted.width)?));
     }
-    let was_off = scalar(radio, "disabled") == "1";
-    options.remove("disabled");
     if wanted.disabled {
         options.insert("disabled", one(1));
+    } else if !wifi.is_empty() {
+        options.remove("disabled");
     }
     out.adopt("wireless", radio, options);
-    if wanted.disabled {
-        return;
+    if wanted.disabled || wifi.is_empty() {
+        return Ok(());
     }
 
     // Turning on a radio must not put an open network on the air that was
     // configured but dormant, such as the default "OpenWrt" one.
     for other in &router.other_wifi {
-        let open = ["", "none"].contains(&scalar(other, "encryption"));
-        if scalar(other, "device") == radio.name
-            && open
-            && was_off
-            && scalar(other, "disabled") != "1"
-        {
-            let mut options = current_options(other);
-            options.insert("disabled", one(1));
-            out.adopt("wireless", other, options);
+        if !is_off(radio) || is_off(other) || !is_open(other) || !is_on_radio(other, &radio.name) {
+            continue;
         }
+        if other.name.is_empty() {
+            return Err(format!(
+                "Turning on {} would also turn on the open network \"{}\". \
+                 Remove or secure it on the router first.",
+                radio.name,
+                scalar(other, "ssid")
+            ));
+        }
+        let mut options = current_options(other);
+        options.insert("disabled", one(1));
+        out.adopt("wireless", other, options);
     }
     // Those from last time belong to the server now, so the router no longer
-    // reports them among the others.
-    let taken = (owned.iter().filter(|p| p.name == "wireless"))
-        .flat_map(|p| &p.sections)
-        .filter(|s| s.adopt && s.r#type == "wifi-iface" && scalar(s, "device") == radio.name);
-    out.0.entry("wireless").or_default().extend(taken.cloned());
+    // reports them among the others, except in a report from before that.
+    let wireless = out.0.entry("wireless").or_default();
+    let taken = (owned.iter().filter(|p| p.name == "wireless")).flat_map(|p| &p.sections);
+    for section in taken {
+        if section.adopt
+            && section.r#type == "wifi-iface"
+            && is_on_radio(section, &radio.name)
+            && !wireless.iter().any(|s| s.name == section.name)
+        {
+            wireless.push(section.clone());
+        }
+    }
 
     for w in wifi {
         let network = match w.network {
@@ -508,6 +564,7 @@ fn add_radio(
         let name = format!("mgw{}_{}", w.id, radio.name);
         out.add("wireless", "wifi-iface", name, options);
     }
+    Ok(())
 }
 
 fn current_options(section: &Section) -> BTreeMap<&str, Value> {
@@ -567,6 +624,7 @@ mod tests {
             r#type: kind.into(),
             name: name.into(),
             adopt: false,
+            fingerprint: Vec::new(),
             options: (options.iter())
                 .map(|(k, v)| UciOption {
                     name: k.to_string(),
@@ -693,6 +751,42 @@ mod tests {
         assert_eq!(now.other_wifi.len(), 1);
         let second = render(&site(), &Default::default(), &now, &first, 1).unwrap();
         assert_eq!(diff(&first, &second), []);
+    }
+
+    #[test]
+    fn open_networks_stay_off_the_air() {
+        let render = |router: &Report| render(&site(), &Default::default(), router, &[], 1);
+        let off =
+            |packages: &[Package]| text(packages).contains("wireless.default_radio1.disabled='1'");
+        let mut variant = router();
+        variant.radios[1].options.last_mut().unwrap().value = Some(one("true"));
+        variant.other_wifi[1].options[0].value = Some(many(["radio1"]));
+        variant.other_wifi[1].options[2].value = Some(one("owe"));
+        assert!(off(&render(&variant).unwrap()));
+        // Not ours to judge, it was on the air before.
+        variant.radios[1].options.pop();
+        assert!(!off(&render(&variant).unwrap()));
+
+        let mut unnamed = router();
+        unnamed.other_wifi[1].name.clear();
+        assert!(render(&unnamed).unwrap_err().contains("OpenWrt"));
+    }
+
+    #[test]
+    fn a_channel_does_not_turn_on_a_radio() {
+        let device = |width| DeviceSettings {
+            without_wifi: true,
+            radios: vec![Radio {
+                name: "radio1".into(),
+                channel: "100".into(),
+                width,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let render = |width| render(&site(), &device(width), &router(), &[], 1);
+        assert!(text(&render(160).unwrap()).contains("wireless.radio1.disabled='1'"));
+        assert!(render(320).unwrap_err().contains("160 MHz"));
     }
 
     #[test]

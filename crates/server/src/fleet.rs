@@ -172,7 +172,10 @@ fn plan(
         render::render(site, &settings, inventory, &current, gateways)
     })();
     let live = live.ok().flatten().unwrap_or_default();
-    let changed = unknown_leftovers || wanted.as_ref().is_ok_and(|w| *w != live);
+    let changed = unknown_leftovers
+        || wanted
+            .as_ref()
+            .is_ok_and(|w| !render::diff(&live, w).is_empty());
     Plan {
         wanted,
         current,
@@ -258,10 +261,24 @@ pub async fn roll_out(app: &App, mut changes: Vec<Change>) -> Result<(), Error> 
         .execute(&mut *tx)
         .await?;
     }
+    drop_orphans(&mut *tx).await?;
     tx.commit().await?;
     for change in &changes {
         app.0.online.send(change.device, Event::Config);
     }
+    Ok(())
+}
+
+/// Cancels what waits for a first router that will not come through anymore,
+/// because its revision failed or was cancelled, replaced or removed.
+pub async fn drop_orphans(db: impl sqlx::PgExecutor<'_>) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE revision r SET state = 'cancelled', reason = 'The first router did not get it'
+         WHERE state = 'queued' AND NOT EXISTS (SELECT FROM revision f
+             WHERE f.rollout = r.rollout AND f.first AND f.state IN ('queued', 'sent', 'applied'))",
+    )
+    .execute(db)
+    .await?;
     Ok(())
 }
 
@@ -271,8 +288,9 @@ pub async fn react(app: &App, device: i64, status: &Status) -> Result<Option<Bod
     let db = &app.0.db;
     let applied = i64::try_from(status.applied_revision)?;
     let rollout: Option<i64> = sqlx::query_scalar(
-        "UPDATE revision SET state = 'applied' WHERE device_id = $1 AND number = $2
-         AND state = 'sent' RETURNING rollout",
+        // It may have been cancelled while the confirmation was on its way.
+        "UPDATE revision SET state = 'applied', reason = '' WHERE device_id = $1 AND number = $2
+         AND state IN ('sent', 'cancelled') RETURNING rollout",
     )
     .bind(device)
     .bind(applied)
@@ -292,6 +310,7 @@ pub async fn react(app: &App, device: i64, status: &Status) -> Result<Option<Bod
 
     let failure = status.last_failure.clone().unwrap_or_default();
     let failed = i64::try_from(failure.revision)?;
+    let mut tx = db.begin().await?;
     let rollout: Option<i64> = sqlx::query_scalar(
         "UPDATE revision SET state = 'failed', reason = $3 WHERE device_id = $1 AND number = $2
          AND state = 'sent' RETURNING rollout",
@@ -299,17 +318,20 @@ pub async fn react(app: &App, device: i64, status: &Status) -> Result<Option<Bod
     .bind(device)
     .bind(failed)
     .bind(crate::device::clean(&failure.reason))
-    .fetch_optional(db)
+    .fetch_optional(&mut *tx)
     .await?;
     if let Some(rollout) = rollout {
+        // Those sent may not have arrived. A router that has it live already
+        // gets no confirmation and goes back.
         sqlx::query(
             "UPDATE revision SET state = 'cancelled', reason = 'It failed on another router'
-             WHERE rollout = $1 AND state = 'queued'",
+             WHERE rollout = $1 AND state IN ('queued', 'sent')",
         )
         .bind(rollout)
-        .execute(db)
+        .execute(&mut *tx)
         .await?;
     }
+    tx.commit().await?;
 
     if let Some(pending) = status.pending_revision {
         // Anything else goes back to what it had.
@@ -330,13 +352,11 @@ pub async fn react(app: &App, device: i64, status: &Status) -> Result<Option<Bod
 /// had received it, it would be applied, failed or pending.
 async fn next(app: &App, device: i64, seen: i64) -> Result<Option<Body>, Error> {
     let found: Option<(i64, bool, Vec<u8>)> = sqlx::query_as(
-        "UPDATE revision SET state = 'sent' WHERE device_id = $1 AND number = (
-             SELECT number FROM revision r WHERE device_id = $1 AND number > $2
-             AND state IN ('queued', 'sent')
-             AND (state = 'sent' OR first OR EXISTS (SELECT FROM revision f
-                 WHERE f.rollout = r.rollout AND f.first AND f.state = 'applied'))
-             ORDER BY number DESC LIMIT 1)
-         RETURNING number, overwrite, config",
+        "SELECT number, overwrite, config FROM revision r WHERE device_id = $1 AND number > $2
+         AND state IN ('queued', 'sent')
+         AND (first OR EXISTS (SELECT FROM revision f
+             WHERE f.rollout = r.rollout AND f.first AND f.state = 'applied'))
+         ORDER BY number DESC LIMIT 1",
     )
     .bind(device)
     .bind(seen)
@@ -345,19 +365,42 @@ async fn next(app: &App, device: i64, seen: i64) -> Result<Option<Body>, Error> 
     let Some((number, overwrite, config)) = found else {
         return Ok(None);
     };
+    let packages = match open_revision(app, device, number, &config) {
+        Ok(packages) => packages,
+        Err(e) => {
+            // The router stays connected, and the portal shows the reason.
+            tracing::error!(device, revision = number, "cannot send config: {e}");
+            return Ok(None);
+        }
+    };
+    let mut tx = app.0.db.begin().await?;
+    // It may have been cancelled or replaced since.
+    let sent = sqlx::query(
+        "UPDATE revision SET state = 'sent'
+         WHERE device_id = $1 AND number = $2 AND state IN ('queued', 'sent')",
+    )
+    .bind(device)
+    .bind(number)
+    .execute(&mut *tx)
+    .await?;
+    if sent.rows_affected() == 0 {
+        return Ok(None);
+    }
     sqlx::query(
         "UPDATE revision SET state = 'superseded'
          WHERE device_id = $1 AND number < $2 AND state IN ('queued', 'sent')",
     )
     .bind(device)
     .bind(number)
-    .execute(&app.0.db)
+    .execute(&mut *tx)
     .await?;
+    drop_orphans(&mut *tx).await?;
+    tx.commit().await?;
     tracing::info!(device, revision = number, "sending config");
     Ok(Some(Body::Apply(Apply {
         revision: number.try_into()?,
         overwrite_local_changes: overwrite,
-        packages: open_revision(app, device, number, &config)?,
+        packages,
         ..Default::default()
     })))
 }

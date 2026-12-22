@@ -221,15 +221,35 @@ impl Store {
             }
         }
         for (name, section) in wanted {
-            let exists = doc.get(name).map_err(reject)?.is_some();
-            if exists && !section.adopt && !owned.contains_key(name) {
-                return Err(reject(format!("section '{name}' exists and is not ours")));
+            if let Some(current) = doc.get(name).map_err(reject)?
+                && !owned.contains_key(name)
+            {
+                if !section.adopt {
+                    return Err(reject(format!("section '{name}' exists and is not ours")));
+                }
+                let expected = &section.fingerprint;
+                if !overwrite && !expected.is_empty() && *expected != current.fingerprint() {
+                    let reason = format!("section '{name}' was changed on the router");
+                    return Err((FailureKind::LocalChanges, reason));
+                }
             }
             doc.set(name, Some(&to_uci(section))).map_err(reject)?;
         }
         for (name, section) in owned {
             if !wanted.contains_key(name) && !section.adopt {
                 doc.set(name, None).map_err(reject)?;
+            }
+        }
+        // dnsmasq refuses to start with these, which takes down DNS and DHCP.
+        let mut addresses = BTreeMap::new();
+        for (name, host) in doc.of_kind("host") {
+            let Some(Value::Scalar(ip)) = host.options.get("ip") else {
+                continue;
+            };
+            if let Some(other) = addresses.insert(ip, name)
+                && (wanted.contains_key(name) || wanted.contains_key(other))
+            {
+                return Err(reject(format!("{ip} already has a fixed address entry")));
             }
         }
         // Never install a file that does not read back as intended.
@@ -419,6 +439,7 @@ mod tests {
             r#type: kind.into(),
             name: name.into(),
             adopt: false,
+            fingerprint: Vec::new(),
             options: vec![PbOption {
                 name: option.0.into(),
                 value: Some(option::Value::Scalar(option.1.into())),
@@ -582,5 +603,34 @@ mod tests {
             }
         }
         assert!(outcomes[0] > 50 && outcomes[1] > 5, "{outcomes:?}");
+    }
+
+    #[test]
+    fn refuses_two_entries_for_one_address() {
+        let router = Router(scratch());
+        let config = router.0.path().join("config");
+        fs::create_dir_all(&config).unwrap();
+        // Unnamed, as LuCI creates them.
+        let dhcp = "config host\n\toption ip '10.0.0.2'\n";
+        fs::write(config.join("dhcp"), dhcp).unwrap();
+        let (mut store, _) = Store::open(&router.0.path().join("state"), &config).unwrap();
+        let mut apply = |revision, ip| {
+            let sections = vec![section("host", "tv", ("ip", ip))];
+            let name = "dhcp".into();
+            let packages = vec![Package { name, sections }];
+            let apply = Apply {
+                revision,
+                packages,
+                ..Default::default()
+            };
+            store.begin(&apply).unwrap()
+        };
+        assert!(
+            apply(1, "10.0.0.2")
+                .unwrap_err()
+                .reason
+                .contains("10.0.0.2")
+        );
+        assert_eq!(apply(2, "10.0.0.3"), Ok(()));
     }
 }

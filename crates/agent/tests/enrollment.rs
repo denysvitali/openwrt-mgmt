@@ -566,3 +566,106 @@ async fn a_failure_stops_the_rollout(db: PgPool) {
     bad.stop();
     good.stop();
 }
+
+/// Edits a file of a router that is not connected.
+fn edit(dir: &TempDir, name: &str, from: &str, to: &str) -> String {
+    let path = dir.path().join("config").join(name);
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(text.contains(from), "{text}");
+    fs::write(&path, text.replace(from, to)).unwrap();
+    text.replace(from, to)
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn a_queued_config_does_not_undo_later_edits(db: PgPool) {
+    let (server, ca) = setup(db.clone()).await;
+    let (agent, id) = server.enroll(router_dir(&ca, WIRELESS)).await;
+    server.save_wifi("Home", "first password").await;
+    server.wait_for_config(id, ConfigState::Changed).await;
+    let dir = agent.stop();
+    server.wait_for_device("offline", false, true).await;
+    server.apply(false).await;
+    server.wait_for_config(id, ConfigState::Queued).await;
+    let edited = edit(
+        &dir,
+        "wireless",
+        "option channel '36'",
+        "option channel '100'",
+    );
+
+    // Without the right key, the router stays online but gets nothing.
+    sqlx::query("UPDATE revision SET config = 'garbage that is long enough'")
+        .execute(&db)
+        .await
+        .unwrap();
+    let agent = Agent::start(dir, server.port, "");
+    server.wait_for_device("online", true, true).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    server.wait_for_device("still online", true, true).await;
+    server
+        .change(Method::POST, &format!("/api/devices/{id}/cancel"), ())
+        .await;
+    server.wait_for_config(id, ConfigState::Changed).await;
+
+    let dir = agent.stop();
+    server.wait_for_device("offline", false, true).await;
+    server.apply(false).await;
+    let edited = edited.replace("'100'", "'104'");
+    edit(&dir, "wireless", "'100'", "'104'");
+    let agent = Agent::start(dir, server.port, "");
+    let failed = server.wait_for_config(id, ConfigState::Failed).await;
+    assert!(failed.config_message.contains("changed on the router"));
+    assert_eq!(agent.config("wireless"), edited);
+
+    // Looking at it again takes the edit into account.
+    server.apply(false).await;
+    server.wait_for_config(id, ConfigState::Unspecified).await;
+    assert!(agent.config("wireless").contains("option channel '104'"));
+    agent.stop();
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn a_stopped_rollout_reaches_nobody(db: PgPool) {
+    let (server, ca) = setup(db.clone()).await;
+    let (first, first_id) = server.enroll(router_dir(&ca, WIRELESS)).await;
+    let (late, late_id) = server.enroll(router_dir(&ca, WIRELESS)).await;
+    server.save_wifi("Home", "first password").await;
+    server
+        .wait(|all| all.iter().all(|d| d.config() == ConfigState::Changed))
+        .await;
+    let late = late.stop();
+    server
+        .wait(|all| all.iter().any(|d| d.id == late_id && !d.online))
+        .await;
+    server.apply(false).await;
+    server
+        .wait_for_config(first_id, ConfigState::Unspecified)
+        .await;
+    server.wait_for_config(late_id, ConfigState::Queued).await;
+
+    // As if it had been sent over a dead connection, and then cancelled.
+    sqlx::query("UPDATE revision SET state = 'sent' WHERE state = 'queued'")
+        .execute(&db)
+        .await
+        .unwrap();
+    server
+        .change(Method::POST, &format!("/api/devices/{late_id}/cancel"), ())
+        .await;
+    let late = Agent::start(late, server.port, "");
+    server.wait(|all| all.iter().all(|d| d.online)).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(late.config("wireless"), WIRELESS);
+
+    // Nobody waits for a first router that is gone.
+    let first = first.stop();
+    let late = late.stop();
+    server.wait(|all| all.iter().all(|d| !d.online)).await;
+    server.save_wifi("Home 2", "").await;
+    server.apply(false).await;
+    server.wait_for_config(late_id, ConfigState::Queued).await;
+    server
+        .change(Method::DELETE, &format!("/api/devices/{first_id}"), ())
+        .await;
+    server.wait_for_config(late_id, ConfigState::Changed).await;
+    drop((first, late));
+}

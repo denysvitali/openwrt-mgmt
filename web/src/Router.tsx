@@ -72,7 +72,7 @@ export function Router({
                 ? "Managed settings were edited on the router."
                 : EXPLANATIONS[device.config])}
           </p>
-          {device.config === ConfigState.QUEUED && (
+          {[ConfigState.QUEUED, ConfigState.SENT].includes(device.config) && (
             <button
               type="button"
               className="button"

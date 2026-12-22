@@ -255,14 +255,15 @@ async fn save_device(
 }
 
 async fn cancel(State(app): State<App>, Path(id): Path<i64>) -> Result<StatusCode> {
+    // Without a confirmation, a router that has it live already goes back.
     sqlx::query(
-        "UPDATE revision SET state = 'cancelled' WHERE state = 'queued' AND (device_id = $1
-         OR rollout IN (SELECT rollout FROM revision
-             WHERE device_id = $1 AND first AND state = 'queued'))",
+        "UPDATE revision SET state = 'cancelled'
+         WHERE device_id = $1 AND state IN ('queued', 'sent')",
     )
     .bind(id)
     .execute(&app.0.db)
     .await?;
+    fleet::drop_orphans(&app.0.db).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

@@ -154,7 +154,7 @@ enum RevisionState {
 }
 
 // PUT /api/devices/{id}/settings takes DeviceSettings.
-// POST /api/devices/{id}/cancel drops a revision that was not sent yet, and
+// POST /api/devices/{id}/cancel drops a revision that is not applied yet, and
 // everything that waits for it.
 // POST /api/devices/{id}/revisions/{number}/restore applies it again.
 

@@ -8,11 +8,14 @@ use openwrt_mgmt_proto::v1::{
 };
 use std::fs;
 use std::io::Read;
-use std::process::{Command, Stdio};
-use std::sync::mpsc;
-use std::time::Duration;
+use std::process::{Child, Command, Stdio};
+use std::sync::{Mutex, mpsc};
+use std::time::{Duration, Instant};
 
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
+const EXIT_TIMEOUT: Duration = Duration::from_secs(1);
+/// A command that did not even react to being killed, as a broken driver can cause.
+static STUCK: Mutex<Option<Child>> = Mutex::new(None);
 /// The server refuses messages that are too large.
 const MAX_ENTRIES: usize = 500;
 const MAX_OUTPUT: u64 = 512 * 1024;
@@ -36,6 +39,7 @@ pub fn collect(store: &Store) -> Report {
     }
     if let Ok(wireless) = store.read("wireless") {
         report.radios = (wireless.of_kind("wifi-device"))
+            .filter(|(name, _)| !name.is_empty())
             .map(|(name, section)| to_pb(name, section))
             .collect();
         report.other_wifi = (wireless.of_kind("wifi-iface"))
@@ -104,6 +108,7 @@ fn to_pb(name: &str, section: &Section) -> PbSection {
         r#type: section.kind.clone(),
         name: name.into(),
         adopt: false,
+        fingerprint: section.fingerprint(),
         options: (section.options.iter())
             .map(|(name, v)| PbOption {
                 name: name.clone(),
@@ -199,6 +204,13 @@ fn parse_stations(text: &str) -> Vec<Station> {
 
 /// The output of a command, or nothing if it fails or hangs.
 fn run(command: &str, args: &[&str]) -> String {
+    let mut stuck = STUCK.lock().unwrap();
+    if let Some(child) = &mut *stuck {
+        match child.try_wait() {
+            Ok(None) => return String::new(),
+            _ => *stuck = None,
+        }
+    }
     let child = Command::new(command)
         .args(args)
         .stdin(Stdio::null())
@@ -220,7 +232,14 @@ fn run(command: &str, args: &[&str]) -> String {
     let text = receiver.recv_timeout(COMMAND_TIMEOUT).unwrap_or_default();
     // It has closed its output, or is stuck.
     let _ = child.kill();
-    let _ = child.wait();
+    let deadline = Instant::now() + EXIT_TIMEOUT;
+    while let Ok(None) = child.try_wait() {
+        if Instant::now() > deadline {
+            *stuck = Some(child);
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
     text
 }
 

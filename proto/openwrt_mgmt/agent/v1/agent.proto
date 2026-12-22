@@ -73,7 +73,8 @@ message Status {
 message Report {
   // The complete wifi-device sections, because taking one over replaces it.
   repeated Section radios = 1;
-  // Wi-Fi networks the server did not create, without their passwords.
+  // Wi-Fi networks the server did not create, without their passwords. The name
+  // is empty for sections without one, which cannot be adopted.
   repeated Section other_wifi = 2;
   // The device of the interface "lan", for example br-lan.
   string lan_device = 3;
@@ -160,6 +161,9 @@ message Section {
   // Take over a section the server did not create. Without this, a name clash is rejected.
   bool adopt = 3;
   repeated Option options = 4;
+  // Identifies the exact content, including what a report leaves out. A section
+  // is only adopted if it still has the content the server knows about.
+  bytes fingerprint = 5;
 }
 
 message Option {
