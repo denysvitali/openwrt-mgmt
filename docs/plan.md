@@ -1,0 +1,132 @@
+# Plan
+
+Manage OpenWrt routers across sites from one portal: Wi-Fi, networks, DHCP, health.
+The rule above all others: **a config push must never strand a remote router.**
+
+## Language: Rust, for agent and server
+
+Same toy agent in both languages (mTLS + WebSocket + JSON), size-optimised and stripped, no UPX. Measured 2026-12-22.
+
+| | Rust | Go 1.27 |
+|---|---|---|
+| aarch64 binary | 1.35 MB | 6.0 MB |
+| aarch64, `xz -9e` (approximates flash use) | 0.64 MB | 1.84 MB |
+| mipsel soft-float binary | 1.59 MB | 7.3 MB |
+| mipsel, `xz -9e` | 0.49 MB | 1.85 MB |
+| Idle RSS, connected (x86_64) | 3.3 MB | 7.6 MB |
+
+The ARM and MIPS binaries were built but not run on a router. The real agent will be larger.
+
+- The agent is blocking threads, `rustls` + `ring`, `tungstenite`. No tokio.
+- Skip UPX: squashfs/jffs2 already compress, and UPX costs RAM.
+- MIPS is a tier 3 Rust target with no prebuilt std. Build it with the OpenWrt SDK's Rust, or a pinned nightly with `-Zbuild-std`.
+- Budget, enforced in CI: agent at most 3 MB stripped, 8 MB idle RSS.
+
+## Supported OpenWrt
+
+**25.12 only, apk only.** 24.10 was announced as unsupported after September 2026, so an ipk pipeline would be new work for a dead branch.
+The portal flags anything below 25.12.7, which fixes an unauthenticated root RCE in uhttpd's `/ubus`
+([GHSA-788h-w5m4-j5xv](https://github.com/openwrt/uhttpd/security/advisories/GHSA-788h-w5m4-j5xv)).
+
+## Architecture
+
+```
+router: agent (procd) --outbound WSS--> server (axum) --> Postgres
+          | ubus (local socket), UCI       | HTMX portal
+```
+
+    crates/proto    wire messages only
+    crates/agent    router daemon
+    crates/server   device endpoint, portal, renderer, migrations
+    openwrt/        apk packaging, init scripts
+
+### The server renders, the agent stays dumb
+
+The server turns org/site/device settings into UCI sections. The agent only knows how to apply sections, report state and roll back.
+New portal features then need no agent upgrade, which matters because agents in the field always lag the server.
+Protocol changes are additive, unknown fields are ignored, and `Hello` carries protocol version and capabilities.
+
+### Identity: device keys, not mTLS
+
+1. The agent generates an Ed25519 key on first start. The private key never leaves the router.
+2. Enrollment sends the public key with a short-lived, single-site token. An admin approves the device.
+3. On each connect the agent signs a server nonce plus the server hostname.
+
+mTLS would add a CA, CSRs, renewal and expiry on devices that may be offline for months, and TLS passthrough at every proxy.
+Here, revoking a device is one database update. The server is authenticated by normal TLS, with an optional custom CA.
+Routers often have no RTC, so the agent keeps retrying until NTP has fixed the clock.
+
+### Applying config
+
+rpcd's `uci apply` with rollback is not enough. It commits to flash immediately but keeps the snapshot and timer in RAM,
+so a power cut before confirmation leaves the bad config in place. The agent runs its own transaction:
+
+1. Refuse if owned sections changed locally since the last apply; report drift instead.
+2. Save the affected `/etc/config` files and a pending marker to flash, and fsync.
+3. Write UCI, reload services.
+4. Open a **new** connection to the server. An existing one can survive a config that blocks new ones.
+5. Server confirms the revision: delete the marker. Deadline passes (default 120 s): restore, reload, report failure.
+6. Marker found at boot: restore before the network starts.
+
+A failed revision is never retried automatically. Applies are serialised per device.
+
+### Ownership
+
+The agent touches only sections it created or that an admin explicitly adopted. Everything else stays under LuCI/SSH control.
+Drift is computed on owned sections only. Local edits are shown in the portal, never silently overwritten.
+
+### Data model
+
+`org -> site -> device`. Networks, SSIDs and DHCP reservations belong to a site, with per-device overrides.
+Every table carries `org_id` from the start; org management UI comes later.
+
+- `revision`: immutable rendered config per device, with author and diff. Doubles as the audit log.
+- `device`: desired revision, reported revision, last seen, board, OpenWrt version.
+- Metrics: a short rolling window in Postgres, plus a Prometheus endpoint for history.
+
+### Portal
+
+Server-rendered HTML with HTMX, shipped in the server binary. It is mostly forms and tables, so no Node build and no separate JSON API.
+Login through OIDC.
+
+## Security
+
+A compromised server can reconfigure every router, so limit what it can ask for:
+
+- No remote shell and no arbitrary exec in the protocol.
+- The agent has its own allowlist of UCI packages **and options**. Some UCI options run scripts (firewall includes, for example), so a package allowlist alone is not enough.
+- Wi-Fi keys are encrypted at rest, with the key held outside the database, and redacted in diffs and logs.
+- Agent packages are signed with a key the server does not hold.
+
+## Phases
+
+Each phase ends with something usable.
+
+**0. Prove the dangerous part.** Agent on an OpenWrt 25.12 VM and one real router, no portal.
+Done when: a config that kills WAN reverts by itself, also after power is pulled at each step of the transaction; size and RSS are measured on the router.
+
+**1. Enrollment and inventory.** Protocol, device keys, tokens, approval, online/offline, device list.
+Done when: a new router appears after installing one package and entering one token, and reconnects after server and router restarts.
+
+**2. Config.** SSIDs and radios first, then DHCP reservations, then networks/VLANs (the riskiest, so last). Diff preview, revisions, drift, revert.
+Done when: a site-wide SSID change lands on all devices, and a broken one reverts and is reported.
+
+**3. Agent upgrades and staged rollout.** Signed apk feed; one device, then a site, then all; stop on first failure. Needed before relying on this for remote sites.
+Done when: a deliberately broken agent release stops at the first device and that device recovers.
+
+**4. Visibility.** Clients, leases, radio stats, alerts for offline and failed applies.
+
+**5. More users.** Roles per org/site, org UI, backup/restore drill, threat-model review.
+
+**Not now:** firmware upgrades (later through `owut`), WireGuard mesh, RADIUS, captive portal, topology map, OpenWISP import.
+
+## Testing
+
+- Renderer: golden files, settings in and UCI out.
+- Transaction: fault injection at every step, in CI against an OpenWrt VM.
+- Wi-Fi drivers: real hardware only. A VM will not catch these failures.
+
+## Open questions
+
+- Router models, flash and RAM. Decides whether MIPS is needed at all.
+- Number of routers and sites, and whether anyone else will be a tenant.
