@@ -24,8 +24,8 @@ export "CARGO_TARGET_${key^^}_LINKER=$linker" "CARGO_TARGET_${key^^}_RUSTFLAGS=$
 # A target directory per arch lets the builds run in parallel.
 args+=(--locked -p openwrt-mgmt-agent --target "$target" --target-dir "$root/target/$arch")
 
-cargo build --release "${args[@]}"
-bin=$root/target/$arch/$target/release/openwrt-mgmt-agent
+cargo build --profile agent "${args[@]}"
+bin=$root/target/$arch/$target/agent/openwrt-mgmt-agent
 size=$(stat -c %s "$bin")
 echo "$arch: $size bytes"
 ((size <= 3 * 1024 * 1024)) || { echo "over the 3 MiB budget" >&2; exit 1; }

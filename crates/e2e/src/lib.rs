@@ -2,8 +2,8 @@
 
 use openwrt_mgmt_proto::Message as _;
 use openwrt_mgmt_proto::v1::{
-    AgentMessage, Apply, Confirm, Option as ConfigOption, Section, ServerMessage, Status,
-    agent_message, option::Value, server_message::Body,
+    AgentMessage, Apply, Challenge, Confirm, Option as ConfigOption, Section, ServerMessage,
+    Status, agent_message, option::Value, server_message::Body,
 };
 use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
 use rustls::pki_types::PrivatePkcs8KeyDer;
@@ -13,7 +13,7 @@ use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 use std::thread::{sleep, spawn};
 use std::time::{Duration, Instant};
-use tungstenite::Message;
+use tungstenite::{Message, WebSocket};
 
 #[derive(Default)]
 struct State {
@@ -33,32 +33,11 @@ pub struct FakeServer {
 impl FakeServer {
     /// `name` is what the agent connects to: an IP address or host name.
     pub fn start(name: &str) -> Self {
-        let ca_key = KeyPair::generate().unwrap();
-        let mut ca = CertificateParams::default();
-        ca.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
-        let ca_cert = ca.self_signed(&ca_key).unwrap();
-        let issuer = Issuer::new(ca, ca_key);
-        let key = KeyPair::generate().unwrap();
-        let cert = CertificateParams::new([name.to_string()])
-            .unwrap()
-            .signed_by(&key, &issuer)
-            .unwrap();
-        #[expect(deprecated, reason = "the same provider as the agent")]
-        let provider = rustls::crypto::ring::default_provider();
-        let tls = ServerConfig::builder_with_provider(Arc::new(provider))
-            .with_safe_default_protocol_versions()
-            .unwrap()
-            .with_no_client_auth()
-            .with_single_cert(
-                vec![cert.der().clone()],
-                PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
-            )
-            .unwrap();
-
+        let (tls, ca_pem) = tls_config(name);
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let server = Self {
             port: listener.local_addr().unwrap().port(),
-            ca_pem: ca_cert.pem(),
+            ca_pem,
             state: Arc::default(),
         };
         let (tls, state) = (Arc::new(tls), server.state.clone());
@@ -99,6 +78,32 @@ impl FakeServer {
     }
 }
 
+/// A certificate for `name` and the CA to trust it with, as PEM.
+pub fn tls_config(name: &str) -> (ServerConfig, String) {
+    let ca_key = KeyPair::generate().unwrap();
+    let mut ca = CertificateParams::default();
+    ca.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    let ca_cert = ca.self_signed(&ca_key).unwrap();
+    let issuer = Issuer::new(ca, ca_key);
+    let key = KeyPair::generate().unwrap();
+    let cert = CertificateParams::new([name.to_string()])
+        .unwrap()
+        .signed_by(&key, &issuer)
+        .unwrap();
+    #[expect(deprecated, reason = "the same provider as the agent")]
+    let provider = rustls::crypto::ring::default_provider();
+    let tls = ServerConfig::builder_with_provider(Arc::new(provider))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![cert.der().clone()],
+            PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
+        )
+        .unwrap();
+    (tls, ca_cert.pem())
+}
+
 fn serve(
     tcp: TcpStream,
     tls: Arc<ServerConfig>,
@@ -109,14 +114,18 @@ fn serve(
     ws.get_ref()
         .sock
         .set_read_timeout(Some(Duration::from_millis(100)))?;
+    // Who the agent is does not matter here. The real server checks that.
+    let challenge = Body::Challenge(Challenge { nonce: vec![0; 32] });
+    send(&mut ws, challenge)?;
     let mut latest: Option<Status> = None;
     let mut sent = 0;
     loop {
         match ws.read() {
             Ok(Message::Binary(bytes)) => {
-                let Some(agent_message::Body::Status(status)) = AgentMessage::decode(bytes)?.body
-                else {
-                    continue;
+                let status = match AgentMessage::decode(bytes)?.body {
+                    Some(agent_message::Body::Hello(hello)) => hello.status.unwrap_or_default(),
+                    Some(agent_message::Body::Status(status)) => status,
+                    None => continue,
                 };
                 state.lock().unwrap().statuses.push(status.clone());
                 latest = Some(status);
@@ -151,9 +160,16 @@ fn serve(
             .desired
             .as_ref()
             .map_or(0, |d| d.revision);
-        let message = ServerMessage { body: Some(body) };
-        ws.send(Message::binary(message.encode_to_vec()))?;
+        send(&mut ws, body)?;
     }
+}
+
+fn send(
+    ws: &mut WebSocket<StreamOwned<ServerConnection, TcpStream>>,
+    body: Body,
+) -> tungstenite::Result<()> {
+    let message = ServerMessage { body: Some(body) };
+    ws.send(Message::binary(message.encode_to_vec()))
 }
 
 pub fn section(kind: &str, name: &str, options: &[(&str, &str)]) -> Section {

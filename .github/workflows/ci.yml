@@ -17,6 +17,15 @@ concurrency:
 jobs:
   check:
     runs-on: namespace-profile-basic
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 2s --health-retries 30
+    env:
+      DATABASE_URL: postgres://postgres:postgres@localhost/postgres
     steps:
       - uses: actions/checkout@v7
       - uses: jdx/mise-action@v5

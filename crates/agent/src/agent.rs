@@ -1,6 +1,7 @@
 //! Connects to the server and applies what it sends.
 
 use crate::conn::{Connection, Endpoint};
+use crate::identity::Identity;
 use crate::store::Store;
 use openwrt_mgmt_proto::PROTOCOL_VERSION;
 use openwrt_mgmt_proto::v1::{Apply, Status, server_message::Body};
@@ -17,6 +18,7 @@ const RELOAD_TIMEOUT: Duration = Duration::from_secs(30);
 pub struct Agent {
     pub store: Store,
     pub endpoint: Endpoint,
+    pub identity: Identity,
     pub reload: PathBuf,
     /// Services reload in the background. Connecting before they are done would
     /// test the old config, so wait this long first.
@@ -28,13 +30,12 @@ impl Agent {
         let mut backoff = Duration::from_secs(1);
         let mut connection = None;
         loop {
+            let started = Instant::now();
             let live = match connection.take() {
                 Some(live) => Ok(live),
-                None => self.endpoint.connect(CONNECT_TIMEOUT).and_then(|mut c| {
-                    c.send(self.status(None))?;
-                    eprintln!("connected");
-                    Ok(c)
-                }),
+                None => self
+                    .endpoint
+                    .connect(CONNECT_TIMEOUT, &self.identity, self.status(None)),
             };
             match live.and_then(|c| self.serve(c)) {
                 Ok(next) => {
@@ -43,6 +44,9 @@ impl Agent {
                 }
                 Err(e) => {
                     eprintln!("no connection: {e}");
+                    if started.elapsed() > MAX_BACKOFF {
+                        backoff = Duration::from_secs(1);
+                    }
                     sleep(jitter(backoff));
                     backoff = (backoff * 2).min(MAX_BACKOFF);
                 }
@@ -57,8 +61,20 @@ impl Agent {
         mut connection: Connection,
     ) -> Result<Option<Connection>, Box<dyn std::error::Error>> {
         loop {
-            let Some(Body::Apply(apply)) = connection.poll()? else {
-                continue;
+            let apply = match connection.poll()? {
+                Some(Body::Apply(apply)) => apply,
+                Some(Body::Welcome(w)) => {
+                    eprintln!(
+                        "connected{}",
+                        if w.approved {
+                            ""
+                        } else {
+                            ", waiting for approval"
+                        }
+                    );
+                    continue;
+                }
+                _ => continue,
             };
             eprintln!("applying revision {}", apply.revision);
             match settled(self.store.begin(&apply)) {
@@ -114,8 +130,8 @@ impl Agent {
         timeout: Duration,
         deadline: Instant,
     ) -> Result<Connection, Box<dyn std::error::Error>> {
-        let mut connection = self.endpoint.connect(timeout)?;
-        connection.send(self.status(Some(revision)))?;
+        let status = self.status(Some(revision));
+        let mut connection = self.endpoint.connect(timeout, &self.identity, status)?;
         while left(deadline).is_some() {
             match connection.poll()? {
                 Some(Body::Confirm(c)) if c.revision == revision => return Ok(connection),

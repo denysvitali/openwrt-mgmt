@@ -1,0 +1,48 @@
+use openwrt_mgmt_server::{App, MIGRATOR, router};
+use sqlx::PgPool;
+use std::error::Error;
+use tokio::net::TcpListener;
+use tokio::signal::unix::{SignalKind, signal};
+
+const USAGE: &str = "\
+The server is configured through environment variables:
+
+  DATABASE_URL    postgres://...
+  PUBLIC_URL      https:// address of the reverse proxy in front of this server
+  ADMIN_PASSWORD  portal login, at least 16 characters
+  LISTEN          address to listen on, plain HTTP [127.0.0.1:8080]";
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn Error>> {
+    tracing_subscriber::fmt().init();
+    let var = |name| std::env::var(name).map_err(|_| format!("{name} is not set\n\n{USAGE}"));
+    let (database, url, password) = match (|| {
+        Ok::<_, String>((
+            var("DATABASE_URL")?,
+            var("PUBLIC_URL")?,
+            var("ADMIN_PASSWORD")?,
+        ))
+    })() {
+        Ok(vars) => vars,
+        Err(e) => {
+            eprintln!("{e}");
+            std::process::exit(2);
+        }
+    };
+    let listen = std::env::var("LISTEN").unwrap_or("127.0.0.1:8080".into());
+
+    let db = PgPool::connect(&database).await?;
+    MIGRATOR.run(&db).await?;
+    let app = App::new(db, &url, &password)?;
+    let listener = TcpListener::bind(&listen).await?;
+    tracing::info!("listening on {listen}");
+
+    // Routers reconnect by themselves, so there is nothing to drain on exit.
+    let mut terminate = signal(SignalKind::terminate())?;
+    tokio::select! {
+        result = async { axum::serve(listener, router(app)).await } => result?,
+        _ = terminate.recv() => {}
+        _ = tokio::signal::ctrl_c() => {}
+    }
+    Ok(())
+}

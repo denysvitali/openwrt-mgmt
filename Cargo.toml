@@ -11,10 +11,13 @@ publish = false
 openwrt-mgmt-proto = { path = "crates/proto" }
 prost = { version = "0.14", default-features = false, features = ["derive", "std"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+ring = "0.17"
+sqlx = { version = "0.9", default-features = false }
 tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 
-# The agent lives on small flash.
-[profile.release]
+# The agent lives on small flash. Aborting restarts it, and it reverts on start.
+[profile.agent]
+inherits = "release"
 opt-level = "z"
 lto = "fat"
 codegen-units = 1

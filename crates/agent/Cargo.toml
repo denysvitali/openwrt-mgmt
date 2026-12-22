@@ -6,9 +6,17 @@ publish.workspace = true
 
 [dependencies]
 openwrt-mgmt-proto.workspace = true
+ring.workspace = true
 rustls.workspace = true
 tungstenite.workspace = true
 
 [dev-dependencies]
 openwrt-mgmt-e2e = { path = "../e2e" }
+openwrt-mgmt-server = { path = "../server" }
+axum = "0.8"
+http-body-util = "0.1"
+sqlx = { workspace = true, features = ["macros", "migrate", "postgres", "runtime-tokio"] }
 tempfile = "3"
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "time"] }
+tokio-rustls = { version = "0.26", default-features = false }
+tower = { version = "0.5", features = ["util"] }

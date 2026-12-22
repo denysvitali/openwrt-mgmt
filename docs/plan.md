@@ -42,7 +42,7 @@ The portal flags anything below 25.12.7, which fixes an unauthenticated root RCE
 
 ```
 router: agent (procd) --outbound WSS--> server (axum) --> Postgres
-          | ubus (local socket), UCI       | HTMX portal
+          | UCI                            | portal
 ```
 
     proto/          protobuf messages, one per binary WebSocket frame
@@ -63,7 +63,9 @@ Changes are additive. The agent reports its protocol version, and the server mus
 
 1. The agent generates an Ed25519 key on first start. The private key never leaves the router.
 2. Enrollment sends the public key with a short-lived, single-site token. An admin approves the device.
-3. On each connect the agent signs a server nonce plus the server hostname.
+3. On each connect the agent signs a server nonce plus the server hostname, so another server cannot pass the answer on.
+
+The server runs behind a reverse proxy that terminates TLS. It runs as one instance, because it keeps the live connections in memory.
 
 mTLS would add a CA, CSRs, renewal and expiry on devices that may be offline for months, and TLS passthrough at every proxy.
 Here, revoking a device is one database update. The server is authenticated by normal TLS, with an optional custom CA.
@@ -103,8 +105,8 @@ Every table carries `org_id` from the start; org management UI comes later.
 
 ### Portal
 
-Server-rendered HTML with HTMX, shipped in the server binary. It is mostly forms and tables, so no Node build and no separate JSON API.
-Login through OIDC.
+Server-rendered HTML with a few lines of plain JavaScript, shipped in the server binary. It is mostly forms and tables, so no Node build and no separate JSON API.
+Add HTMX only if the config pages need it. Login is one admin password until there are more users; then OIDC.
 
 ## Security
 
@@ -124,6 +126,7 @@ Status: works in the VM, with 1.6 MB RSS on x86-64. Left: a real MIPS router.
 Done when: a config that kills WAN reverts by itself, also after power is pulled at each step of the transaction; size and RSS are measured on the router.
 
 **1. Enrollment and inventory.** Protocol, device keys, tokens, approval, online/offline, device list.
+Status: built and tested with the real agent. Left: the apk package, so far the agent is unpacked from an archive.
 Done when: a new router appears after installing one package and entering one token, and reconnects after server and router restarts.
 
 **2. Config.** SSIDs and radios first, then DHCP reservations, then networks/VLANs (the riskiest, so last). Diff preview, revisions, drift, revert.
@@ -134,7 +137,7 @@ Done when: a deliberately broken agent release stops at the first device and tha
 
 **4. Visibility.** Clients, leases, radio stats, alerts for offline and failed applies.
 
-**5. More users.** Roles per org/site, org UI, backup/restore drill, threat-model review.
+**5. More users.** OIDC, roles per org/site, org UI, backup/restore drill, threat-model review.
 
 **Not now:** firmware upgrades (later through `owut`), WireGuard mesh, RADIUS, captive portal, topology map, OpenWISP import.
 

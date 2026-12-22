@@ -1,12 +1,14 @@
 mod agent;
 mod conn;
 mod fsops;
+mod identity;
 mod policy;
 mod store;
 mod uci;
 
 use agent::Agent;
 use conn::Endpoint;
+use identity::Identity;
 use std::error::Error;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -26,7 +28,10 @@ options:
   --state-dir DIR    [/etc/openwrt-mgmt]
   --config-dir DIR   must be on the same filesystem as the state [/etc/config]
   --reload-cmd FILE  [/sbin/reload_config]
-  --settle-secs N    wait after a reload before testing the connection [15]";
+  --settle-secs N    wait after a reload before testing the connection [15]
+
+environment:
+  ENROLLMENT_TOKEN   lets the server accept a router it does not know yet";
 
 fn main() -> ExitCode {
     match start() {
@@ -74,8 +79,11 @@ fn start() -> Result<(), Box<dyn Error>> {
                 agent::reload(&reload);
             }
             let endpoint = Endpoint::new(&url, &ca)?;
+            let token = std::env::var("ENROLLMENT_TOKEN").unwrap_or_default();
+            let identity = Identity::open(&state, token)?;
             Agent {
                 store,
+                identity,
                 endpoint,
                 reload,
                 settle,

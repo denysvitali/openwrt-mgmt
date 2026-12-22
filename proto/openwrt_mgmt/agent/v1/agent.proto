@@ -8,6 +8,7 @@ package openwrt_mgmt.agent.v1;
 message AgentMessage {
   oneof body {
     Status status = 1;
+    Hello hello = 2;
   }
 }
 
@@ -15,10 +16,46 @@ message ServerMessage {
   oneof body {
     Apply apply = 1;
     Confirm confirm = 2;
+    Challenge challenge = 3;
+    Welcome welcome = 4;
   }
 }
 
-// Sent on connect and whenever any of it changes.
+// First message on every connection.
+message Challenge {
+  bytes nonce = 1;
+}
+
+// Answers the challenge and proves who the router is.
+message Hello {
+  // Ed25519, raw.
+  bytes public_key = 1;
+  // Over "openwrt-mgmt agent v1", the server host name in lower case and the
+  // nonce, separated by zero bytes. The host name keeps one server from passing
+  // a router's answer on to another.
+  bytes signature = 2;
+  // Lets an unknown router join the site the token belongs to. Ignored for
+  // known routers.
+  string enrollment_token = 3;
+  DeviceInfo device = 4;
+  Status status = 5;
+}
+
+message DeviceInfo {
+  string hostname = 1;
+  string model = 2;
+  string openwrt_release = 3;
+  // For example ath79/generic.
+  string openwrt_target = 4;
+}
+
+// The router is known. Sent after Hello, and again when it gets approved.
+message Welcome {
+  // The server sends config only after an admin approved the router.
+  bool approved = 1;
+}
+
+// Part of Hello, and sent whenever any of it changes.
 message Status {
   uint32 protocol_version = 1;
   string agent_version = 2;

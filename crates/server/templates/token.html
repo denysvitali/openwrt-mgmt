@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block title %}Add router{% endblock %}
+{% block content %}
+<main>
+  <h1>Add a router to {{ site }}</h1>
+  <p>Install the agent on the router, then run this there. The token works for one hour and is shown only once.</p>
+  <pre>uci set openwrt-mgmt.agent.url='wss://{{ host }}/agent'
+uci set openwrt-mgmt.agent.token='{{ token }}'
+uci set openwrt-mgmt.agent.enabled='1'
+uci commit openwrt-mgmt
+/etc/init.d/openwrt-mgmt-recover enable
+/etc/init.d/openwrt-mgmt enable
+/etc/init.d/openwrt-mgmt restart</pre>
+  <p>The router then shows up in the <a href="/">list</a>, where you approve it.</p>
+</main>
+{% endblock %}

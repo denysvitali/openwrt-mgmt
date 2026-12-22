@@ -7,6 +7,8 @@ Design and phases: `docs/plan.md`. Keep it current when a decision changes. Comm
 - File operations in a transaction go through `fsops`, so the power-loss test covers them.
 - New UCI options the server may set go into `policy.rs`. Leave out anything that runs scripts or loads files.
 - Agent budget: 3 MiB stripped, 8 MB idle RSS.
+- What routers send is untrusted: limit and clean it before storing it.
+- Migrations are append-only once released.
 - Protobuf changes stay wire compatible.
 - Tests, e2e included, run natively only. Other architectures are cross-compiled only for a `vX.Y.Z` tag, which must match the version in `Cargo.toml`.
 - Prefer CI over local runs for anything heavy. Every workflow job uses `runs-on: namespace-profile-basic`.

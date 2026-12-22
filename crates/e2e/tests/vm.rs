@@ -131,7 +131,7 @@ fn apply(revision: u64, cut_wan: bool) -> Apply {
 
 fn install(vm: &mut Vm, root: &Path, server: &FakeServer) {
     let files = root.join("openwrt/files");
-    let binary = "target/x86_64/x86_64-unknown-linux-musl/release/openwrt-mgmt-agent";
+    let binary = "target/x86_64/x86_64-unknown-linux-musl/agent/openwrt-mgmt-agent";
     let mut content = vec![
         (
             "/usr/sbin/openwrt-mgmt-agent",

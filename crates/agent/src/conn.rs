@@ -1,5 +1,6 @@
 //! Blocking WebSocket over TLS, carrying one protobuf message per frame.
 
+use crate::identity::Identity;
 use openwrt_mgmt_proto::Message as _;
 use openwrt_mgmt_proto::v1::{AgentMessage, ServerMessage, Status, agent_message, server_message};
 use rustls::pki_types::{CertificateDer, ServerName, pem::PemObject};
@@ -50,7 +51,26 @@ impl Endpoint {
         })
     }
 
-    pub fn connect(&self, timeout: Duration) -> Result<Connection> {
+    /// Connects and says hello.
+    pub fn connect(
+        &self,
+        timeout: Duration,
+        identity: &Identity,
+        status: Status,
+    ) -> Result<Connection> {
+        let mut connection = self.open(timeout)?;
+        let deadline = Instant::now() + timeout;
+        while Instant::now() < deadline {
+            if let Some(server_message::Body::Challenge(challenge)) = connection.poll()? {
+                let hello = identity.hello(&self.host, &challenge.nonce, status);
+                connection.send_body(agent_message::Body::Hello(hello))?;
+                return Ok(connection);
+            }
+        }
+        Err("the server sent no challenge".into())
+    }
+
+    fn open(&self, timeout: Duration) -> Result<Connection> {
         let host = self.host.trim_matches(['[', ']']);
         let mut last: Box<dyn Error> = "the server name has no addresses".into();
         for addr in (host, self.port).to_socket_addrs()? {
@@ -101,9 +121,11 @@ pub struct Connection {
 
 impl Connection {
     pub fn send(&mut self, status: Status) -> Result<()> {
-        let message = AgentMessage {
-            body: Some(agent_message::Body::Status(status)),
-        };
+        self.send_body(agent_message::Body::Status(status))
+    }
+
+    fn send_body(&mut self, body: agent_message::Body) -> Result<()> {
+        let message = AgentMessage { body: Some(body) };
         Ok(self.ws.send(Message::binary(message.encode_to_vec()))?)
     }
 
@@ -115,7 +137,10 @@ impl Connection {
                 match message {
                     // An unknown body comes from a newer server and is skipped.
                     Message::Binary(bytes) => Ok(ServerMessage::decode(bytes)?.body),
-                    Message::Close(_) => Err("closed by the server".into()),
+                    Message::Close(Some(frame)) => {
+                        Err(format!("closed by the server: {}", frame.reason).into())
+                    }
+                    Message::Close(None) => Err("closed by the server".into()),
                     _ => Ok(None),
                 }
             }
