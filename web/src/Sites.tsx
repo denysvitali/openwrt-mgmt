@@ -1,74 +1,178 @@
-import { type SubmitEvent, useState } from "react";
-import type {
-  EnrollmentToken,
-  Site,
-} from "../gen/openwrt_mgmt/portal/v1/portal_pb";
+import { type SubmitEvent, useId, useRef, useState } from "react";
+import type { Device, Site } from "../gen/openwrt_mgmt/portal/v1/portal_pb";
 import type { Act } from "./App";
 import * as api from "./api";
+import "./Sites.css";
+import { Icon, useAction } from "./ui";
 
-export function Sites({ sites, act }: { sites: Site[]; act: Act }) {
-  const [name, setName] = useState("");
-  const [added, setAdded] = useState<{
-    site: string;
-    token: EnrollmentToken;
-  }>();
+const focus = (element: HTMLElement | null) => element?.focus();
 
-  async function addSite(event: SubmitEvent) {
-    event.preventDefault();
-    if (await act(() => api.addSite(name))) setName("");
-  }
+export function Sites({
+  sites,
+  devices,
+  act,
+  onAddRouter,
+}: {
+  sites: Site[];
+  devices: Device[];
+  act: Act;
+  onAddRouter: (site: Site) => void;
+}) {
+  const [startedEmpty] = useState(sites.length === 0);
 
-  function addRouter(site: Site) {
-    act(async () =>
-      setAdded({ site: site.name, token: await api.addToken(site.id) }),
+  if (sites.length === 0)
+    return (
+      <div className="sites">
+        <h1>Sites</h1>
+        <div className="card empty">
+          <Icon name="site" />
+          <h2>Add your first site</h2>
+          <p>
+            A site is a place with routers, such as a home or an office. Once
+            you have one, you can add routers to it.
+          </p>
+          <AddSite sites={sites} act={act} />
+        </div>
+      </div>
     );
-  }
 
   return (
-    <>
-      <h2>Sites</h2>
-      {sites.length === 0 && <p>Add a site first. Routers belong to a site.</p>}
-      {sites.map((site) => (
-        <div key={site.id} className="row">
-          <span>{site.name}</span>
-          <button type="button" onClick={() => addRouter(site)}>
-            Add router
-          </button>
+    <div className="sites">
+      <div className="sites-head">
+        <div>
+          <h1>Sites</h1>
+          <p className="muted">Places with routers, such as a home.</p>
         </div>
-      ))}
-      <form className="row" onSubmit={addSite}>
-        <input
-          placeholder="New site"
-          aria-label="New site"
-          maxLength={64}
-          required
-          value={name}
-          onChange={(e) => setName(e.target.value)}
-        />
-        <button type="submit">Add site</button>
-      </form>
-      {added && (
-        <section>
-          <h2>Add a router to {added.site}</h2>
-          <p>
-            Install the agent package on the router, then run this there. The
-            token works for one hour and is shown only once. The router then
-            shows up in the list above, where you approve it.
-          </p>
-          <pre>{commands(added.token)}</pre>
-          <button type="button" onClick={() => setAdded(undefined)}>
-            Done
-          </button>
-        </section>
-      )}
-    </>
+        <AddSite sites={sites} act={act} />
+      </div>
+      <ul className="card sites-list">
+        {sites.map((site) => (
+          <Row
+            key={site.id}
+            site={site}
+            devices={devices.filter((d) => d.site === site.name)}
+            // The form that had the focus is gone, and this is the next step.
+            focused={startedEmpty && sites.length === 1}
+            onAddRouter={onAddRouter}
+          />
+        ))}
+      </ul>
+    </div>
   );
 }
 
-function commands({ url, token }: EnrollmentToken) {
-  return `uci set openwrt-mgmt.agent.url='${url}'
-uci set openwrt-mgmt.agent.token='${token}'
-uci set openwrt-mgmt.agent.enabled='1'
-uci commit openwrt-mgmt
-/etc/init.d/openwrt-mgmt restart`;
+function Row({
+  site,
+  devices,
+  focused,
+  onAddRouter,
+}: {
+  site: Site;
+  devices: Device[];
+  focused: boolean;
+  onAddRouter: (site: Site) => void;
+}) {
+  const approved = devices.filter((d) => d.approved);
+  const total = approved.length;
+  const online = approved.filter((d) => d.online).length;
+  const pending = devices.length - total;
+  return (
+    <li>
+      <div className="sites-name">
+        <Icon name="site" />
+        <div>
+          <h2>{site.name}</h2>
+          <p className="muted">
+            {devices.length === 0
+              ? "No routers yet"
+              : `${total} ${total === 1 ? "router" : "routers"}`}
+          </p>
+        </div>
+      </div>
+      <div className="sites-counts">
+        {pending > 0 && (
+          <span className="badge warn">{pending} to approve</span>
+        )}
+        {total > online && (
+          <span className="badge bad dot">{total - online} offline</span>
+        )}
+        {online > 0 && <span className="badge good dot">{online} online</span>}
+      </div>
+      <button
+        type="button"
+        className="button"
+        ref={focused ? focus : undefined}
+        aria-label={`Add router to ${site.name}`}
+        onClick={() => onAddRouter(site)}
+      >
+        <Icon name="plus" />
+        <span>
+          Add<span className="sites-wide"> router</span>
+        </span>
+      </button>
+    </li>
+  );
+}
+
+function AddSite({ sites, act }: { sites: Site[]; act: Act }) {
+  const [name, setName] = useState("");
+  const [invalid, setInvalid] = useState("");
+  const [added, setAdded] = useState("");
+  const { busy, error, run } = useAction();
+  const input = useRef<HTMLInputElement>(null);
+  const id = useId();
+  const problem = invalid || error;
+
+  async function submit(event: SubmitEvent) {
+    event.preventDefault();
+    if (busy) return;
+    const trimmed = name.trim();
+    setAdded("");
+    // The server ignores a name it already has, without an error.
+    const wrong = !trimmed
+      ? "Enter a name"
+      : sites.some((s) => s.name === trimmed)
+        ? "You already have a site with this name"
+        : "";
+    setInvalid(wrong);
+    if (!wrong && (await run(() => act(() => api.addSite(trimmed))))) {
+      // Keeps what was typed in the meantime.
+      setName((now) => (now === name ? "" : now));
+      setAdded(trimmed);
+    }
+    input.current?.focus();
+  }
+
+  return (
+    <form className="sites-form" onSubmit={submit}>
+      <label htmlFor={id}>New site</label>
+      <div className="sites-input">
+        <input
+          id={id}
+          ref={input}
+          className="input"
+          placeholder="Name, such as Office"
+          maxLength={64}
+          autoComplete="off"
+          aria-invalid={problem !== ""}
+          aria-describedby={`${id}-message`}
+          value={name}
+          onChange={(e) => {
+            setName(e.target.value);
+            setInvalid("");
+          }}
+        />
+        <button type="submit" className="button primary" aria-disabled={busy}>
+          Add site
+        </button>
+      </div>
+      <div
+        id={`${id}-message`}
+        role="status"
+        className={problem ? "sites-message bad" : "sites-message muted"}
+      >
+        {problem || (added && `Added ${added}`)}
+      </div>
+    </form>
+  );
 }

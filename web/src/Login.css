@@ -1,0 +1,67 @@
+.login {
+  min-height: 100dvh;
+  /* Fixed to the top, so an error does not move the field. */
+  padding: max(1rem, 45dvh - 12rem) 1rem 1rem;
+}
+.login-card {
+  position: relative;
+  display: grid;
+  gap: 1rem;
+  max-width: 23rem;
+  margin: 0 auto;
+  padding: 2rem 1.5rem 1.5rem;
+}
+.login-card > header {
+  display: grid;
+  justify-items: center;
+  margin-bottom: 0.5rem;
+  text-align: center;
+}
+.login-card > header > img {
+  margin-bottom: 0.75rem;
+}
+.login-password {
+  position: relative;
+}
+.login-password > .input {
+  min-height: 2.5rem;
+  padding-right: 4.25rem;
+}
+.login-password > .input[aria-invalid="true"] {
+  border-color: var(--bad);
+}
+/* Edge adds its own toggle. */
+.login-password > .input::-ms-reveal {
+  display: none;
+}
+.login-password > .button {
+  position: absolute;
+  top: 0.25rem;
+  right: 0.25rem;
+  min-height: 2rem;
+  padding: 0 0.625rem;
+}
+.login-card > .button {
+  min-height: 2.5rem;
+}
+/* The spinner shows that it is busy, and its text must stay readable. */
+.login-card > .button:disabled {
+  opacity: 1;
+}
+.login-spinner {
+  width: 1rem;
+  height: 1rem;
+  border: 2px solid;
+  border-right-color: transparent;
+  border-radius: 50%;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .login-spinner {
+    animation: login-spin 0.8s linear infinite;
+  }
+}
+@keyframes login-spin {
+  to {
+    rotate: 1turn;
+  }
+}

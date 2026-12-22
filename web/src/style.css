@@ -1,61 +1,293 @@
+/* Design tokens and shared elements. Each view keeps its own styles next to it. */
 :root {
   color-scheme: light dark;
-  font:
-    16px / 1.5 system-ui,
-    sans-serif;
+  --bg: light-dark(#f6f7f9, #0e1116);
+  --surface: light-dark(#ffffff, #161a21);
+  --sunken: light-dark(#eef0f3, #0a0d11);
+  --border: light-dark(#dfe3e8, #282e38);
+  --border-strong: light-dark(#7d8693, #687385);
+  --text: light-dark(#171b21, #e8ebf0);
+  --muted: light-dark(#59626f, #9aa4b2);
+  --accent: light-dark(#0b66c3, #6cb2ff);
+  --accent-hover: light-dark(#09549f, #8cc3ff);
+  --on-accent: light-dark(#ffffff, #0a1420);
+  --accent-soft: light-dark(#e5f0fc, #16283d);
+  --good: light-dark(#17692e, #6fd58a);
+  --good-soft: light-dark(#e3f4e8, #13291a);
+  --warn: light-dark(#855100, #f2be63);
+  --warn-soft: light-dark(#fdf1da, #2f2410);
+  --bad: light-dark(#a8201a, #ff8f87);
+  --bad-soft: light-dark(#fdeae8, #351816);
+  --radius: 0.5rem;
+  --radius-large: 0.75rem;
+  --shadow: 0 1px 2px light-dark(#0f172a14, #0006);
+  --shadow-large: 0 1rem 3rem light-dark(#0f172a40, #000a);
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  color: var(--text);
+  background: var(--bg);
+}
+
+*,
+::before,
+::after {
+  box-sizing: border-box;
 }
 body {
+  font:
+    0.9375rem / 1.5 Inter,
+    system-ui,
+    sans-serif;
+}
+body,
+h1,
+h2,
+h3,
+p,
+ul,
+ol,
+dl,
+dd,
+pre {
   margin: 0;
 }
-main {
-  max-width: 70rem;
-  margin: 2rem auto;
-  padding: 0 1rem;
+h1 {
+  font-size: 1.375rem;
+  line-height: 2.25rem;
+  letter-spacing: -0.01em;
 }
-main.narrow {
-  max-width: 20rem;
+h2 {
+  font-size: 1.0625rem;
+  line-height: 1.4;
 }
-table {
+code,
+pre {
+  font-family: var(--mono);
+  font-size: 0.8125rem;
+}
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.muted {
+  color: var(--muted);
+}
+.card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-large);
+  box-shadow: var(--shadow);
+}
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.icon {
+  flex: none;
+  width: 1.125rem;
+  height: 1.125rem;
+}
+
+.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.375rem;
+  min-height: 2.25rem;
+  padding: 0 0.875rem;
+  font: inherit;
+  font-weight: 550;
+  white-space: nowrap;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  cursor: pointer;
+}
+.button:hover {
+  background: var(--sunken);
+}
+.button.primary {
+  color: var(--on-accent);
+  background: var(--accent);
+  border-color: transparent;
+}
+.button.primary:hover {
+  background: var(--accent-hover);
+}
+.button.danger {
+  color: light-dark(#fff, #2b0b09);
+  background: var(--bad);
+  border-color: transparent;
+}
+.button.danger:hover {
+  filter: brightness(0.92);
+}
+.button.ghost {
+  color: var(--muted);
+  background: none;
+  border-color: transparent;
+}
+.button.ghost:hover {
+  color: var(--text);
+  background: var(--sunken);
+}
+.button.square {
+  width: 2.25rem;
+  padding: 0;
+}
+.button:is(:disabled, [aria-disabled="true"]) {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.input {
   width: 100%;
-  border-collapse: collapse;
+  min-height: 2.25rem;
+  padding: 0 0.75rem;
+  font: inherit;
+  font-weight: 400;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
 }
-th,
-td {
-  padding: 0.5rem;
-  text-align: left;
-  vertical-align: top;
-  border-bottom: 1px solid #8884;
+/* iOS zooms into fields with smaller text. */
+@media (pointer: coarse) {
+  .input {
+    font-size: max(16px, 1rem);
+  }
 }
-small {
-  display: block;
-  opacity: 0.75;
+.input::placeholder {
+  color: var(--muted);
+  opacity: 1;
 }
-.good {
-  color: light-dark(#17692e, #6fd58a);
+.field {
+  display: grid;
+  gap: 0.375rem;
+  font-weight: 550;
 }
-.bad {
-  color: light-dark(#a8201a, #ff8f87);
+
+.key span {
+  display: inline-block;
 }
-.row {
+.key span + span {
+  margin-left: 0.4em;
+}
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  padding: 0.0625rem 0.5rem;
+  font-size: 0.8125rem;
+  font-weight: 550;
+  white-space: nowrap;
+  color: var(--muted);
+  background: var(--sunken);
+  border-radius: 99rem;
+}
+.badge.good {
+  color: var(--good);
+  background: var(--good-soft);
+}
+.badge.warn {
+  color: var(--warn);
+  background: var(--warn-soft);
+}
+.badge.bad {
+  color: var(--bad);
+  background: var(--bad-soft);
+}
+.badge.dot::before {
+  content: "";
+  width: 0.4375rem;
+  height: 0.4375rem;
+  background: currentColor;
+  border-radius: 50%;
+}
+
+.notice {
   display: flex;
   gap: 0.5rem;
+  align-items: flex-start;
+  padding: 0.625rem 0.75rem;
+  color: var(--bad);
+  background: var(--bad-soft);
+  border-radius: var(--radius);
+}
+.notice .icon {
+  margin-top: 0.125rem;
+}
+
+.empty {
+  display: grid;
+  justify-items: center;
+  gap: 0.5rem;
+  padding: 3rem 1.5rem;
+  text-align: center;
+}
+.empty > .icon {
+  width: 2.25rem;
+  height: 2.25rem;
+  color: var(--muted);
+}
+.empty > p {
+  max-width: 28rem;
+  color: var(--muted);
+}
+.empty > .button {
+  margin-top: 0.5rem;
+}
+
+.dialog {
+  width: min(32rem, calc(100vw - 2rem));
+  max-height: calc(100dvh - 2rem);
+  padding: 0;
+  overflow-y: auto;
+  scroll-padding-top: 4rem;
+  color: inherit;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-large);
+  box-shadow: var(--shadow-large);
+}
+.dialog.wide {
+  width: min(42rem, calc(100vw - 2rem));
+}
+.dialog::backdrop {
+  background: #0008;
+}
+.dialog:focus {
+  outline: none;
+}
+.dialog > header {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
   align-items: center;
-  margin: 0.5rem 0;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.75rem 0.75rem 0.5rem 1.25rem;
+  background: var(--surface);
 }
-button {
-  padding: 0.3rem 0.8rem;
+.dialog-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1rem;
+  padding: 0.25rem 1.25rem 1.25rem;
 }
-.quiet {
-  opacity: 0.75;
+.dialog-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.5rem;
 }
-pre {
-  padding: 1rem;
-  overflow-x: auto;
-  background: #8882;
-}
-.scroll {
-  overflow-x: auto;
-}
-label input {
-  margin: 0 0.5rem;
+.dialog-actions .button {
+  white-space: normal;
 }

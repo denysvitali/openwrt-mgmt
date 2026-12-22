@@ -11,7 +11,7 @@ helm = "4.3.1"
 [tasks.web]
 description = "Build the portal, which the server includes when it is compiled"
 dir = "web"
-sources = ["src/**", "index.html", "*.json", "*.ts", "*.yaml", "../proto/**/*.proto"]
+sources = ["src/**", "public/**", "index.html", "*.json", "*.ts", "*.yaml", "../proto/**/*.proto"]
 outputs = ["dist/*"]
 run = ["npm ci --no-fund --no-audit", "buf generate", "npx tsc", "npx vite build"]
 
