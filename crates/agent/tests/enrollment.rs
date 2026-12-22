@@ -3,9 +3,11 @@
 
 use axum::Router;
 use axum::body::Body;
-use axum::http::{Request, Response, StatusCode, header};
+use axum::http::{Method, Request, Response, StatusCode, header};
 use http_body_util::BodyExt;
 use openwrt_mgmt_e2e::tls_config;
+use openwrt_mgmt_proto::Message;
+use openwrt_mgmt_proto::portal::{AddSiteRequest, EnrollmentToken, LoginRequest, Overview};
 use openwrt_mgmt_server::{App, MIGRATOR, router};
 use sqlx::PgPool;
 use std::fs;
@@ -86,13 +88,8 @@ impl Server {
             task,
             sockets,
         };
-        let login = server
-            .post(
-                "/login",
-                &format!("password={}", PASSWORD.replace(' ', "+")),
-            )
-            .await;
-        assert_eq!(login.status(), StatusCode::SEE_OTHER);
+        let login = server.login(PASSWORD).await;
+        assert_eq!(login.status(), StatusCode::NO_CONTENT);
         let cookie = login.headers()[header::SET_COOKIE].to_str().unwrap();
         server.cookie = cookie.split(';').next().unwrap().into();
         server
@@ -115,48 +112,54 @@ impl Server {
         self.router.clone().oneshot(request).await.unwrap()
     }
 
-    async fn post(&self, path: &str, form: &str) -> Response<Body> {
-        let request = Request::post(path)
+    async fn send(&self, method: Method, path: &str, message: impl Message) -> Response<Body> {
+        let request = Request::builder()
+            .method(method)
+            .uri(path)
             .header(header::ORIGIN, origin(self.port))
             .header(header::COOKIE, &self.cookie)
-            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-            .body(Body::from(form.to_string()))
+            .body(Body::from(message.encode_to_vec()))
             .unwrap();
         self.request(request).await
     }
 
-    async fn get(&self, path: &str) -> String {
-        let request = Request::get(path)
-            .header(header::COOKIE, &self.cookie)
-            .body(Body::empty())
-            .unwrap();
-        text(self.request(request).await).await
+    async fn login(&self, password: &str) -> Response<Body> {
+        let password = password.into();
+        self.send(Method::POST, "/api/login", LoginRequest { password })
+            .await
+    }
+
+    async fn overview(&self) -> Overview {
+        decode(self.send(Method::GET, "/api/overview", ()).await).await
+    }
+
+    async fn has_no_devices(&self) -> bool {
+        self.overview().await.devices.is_empty()
     }
 
     async fn add_site_and_token(&self) -> String {
-        self.post("/sites", "name=Home").await;
-        let site: i64 = sqlx::query_scalar("SELECT id FROM site")
-            .fetch_one(&self.db)
-            .await
-            .unwrap();
-        let page = text(self.post(&format!("/sites/{site}/token"), "").await).await;
-        let after = page.split("agent.token=").nth(1).unwrap();
-        // The template escapes the quotes around the token.
-        after
-            .split(|c: char| !c.is_ascii_hexdigit())
-            .find(|word| word.len() == 40)
-            .unwrap()
-            .into()
+        let name = "Home".into();
+        self.send(Method::POST, "/api/sites", AddSiteRequest { name })
+            .await;
+        let site = self.overview().await.sites[0].id;
+        let path = format!("/api/sites/{site}/token");
+        let added: EnrollmentToken = decode(self.send(Method::POST, &path, ()).await).await;
+        assert_eq!(added.url, format!("wss://localhost:{}/agent", self.port));
+        added.token
     }
 
-    async fn wait_for_devices(&self, what: &str, matches: impl Fn(&str) -> bool) {
+    /// Waits until the only router is in this state, and returns its id.
+    async fn wait_for_device(&self, what: &str, online: bool, approved: bool) -> i64 {
         let deadline = Instant::now() + Duration::from_secs(30);
         loop {
-            let page = self.get("/devices").await;
-            if matches(&page) {
-                return;
+            let devices = self.overview().await.devices;
+            if let [device] = devices.as_slice()
+                && device.online == online
+                && device.approved == approved
+            {
+                return device.id;
             }
-            assert!(Instant::now() < deadline, "not {what}:\n{page}");
+            assert!(Instant::now() < deadline, "not {what}: {devices:?}");
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     }
@@ -166,9 +169,9 @@ fn origin(port: u16) -> String {
     format!("https://localhost:{port}")
 }
 
-async fn text(response: Response<Body>) -> String {
-    let bytes = response.into_body().collect().await.unwrap().to_bytes();
-    String::from_utf8(bytes.to_vec()).unwrap()
+async fn decode<T: Message + Default>(response: Response<Body>) -> T {
+    assert_eq!(response.status(), StatusCode::OK);
+    T::decode(response.into_body().collect().await.unwrap().to_bytes()).unwrap()
 }
 
 struct Agent {
@@ -221,83 +224,71 @@ async fn setup(db: PgPool) -> (Server, TempDir) {
     (server, dir)
 }
 
-fn online(page: &str) -> bool {
-    page.contains(">Online<")
-}
-
-fn pending(page: &str) -> bool {
-    page.contains("Waiting for approval")
-}
-
 #[sqlx::test(migrator = "MIGRATOR")]
 async fn router_enrolls_and_reconnects(db: PgPool) {
-    let (server, dir) = setup(db.clone()).await;
+    let (server, dir) = setup(db).await;
     let token = server.add_site_and_token().await;
     let agent = Agent::start(dir, server.port, &token);
-    server
-        .wait_for_devices("pending", |p| online(p) && pending(p))
-        .await;
-
-    let id: i64 = sqlx::query_scalar("SELECT id FROM device")
-        .fetch_one(&db)
-        .await
-        .unwrap();
-    server.post(&format!("/devices/{id}/approve"), "").await;
-    let approved = |p: &str| online(p) && !pending(p);
-    server.wait_for_devices("approved", approved).await;
+    let id = server.wait_for_device("pending", true, false).await;
+    let path = format!("/api/devices/{id}/approve");
+    server.send(Method::POST, &path, ()).await;
+    server.wait_for_device("approved", true, true).await;
 
     let server = server.restart().await;
     server
-        .wait_for_devices("back after a server restart", approved)
+        .wait_for_device("back after a server restart", true, true)
         .await;
 
     // Without the token: the key is enough from now on.
     let dir = agent.stop();
-    server.wait_for_devices("offline", |p| !online(p)).await;
+    server.wait_for_device("offline", false, true).await;
     let agent = Agent::start(dir, server.port, "");
     server
-        .wait_for_devices("back after a router restart", approved)
+        .wait_for_device("back after a router restart", true, true)
         .await;
 
-    server.post(&format!("/devices/{id}/remove"), "").await;
+    let path = format!("/api/devices/{id}");
+    server.send(Method::DELETE, &path, ()).await;
     tokio::time::sleep(Duration::from_secs(3)).await;
-    assert!(server.get("/devices").await.contains("No routers yet"));
+    assert!(server.has_no_devices().await);
     agent.stop();
 }
 
 #[sqlx::test(migrator = "MIGRATOR")]
 async fn invalid_tokens_do_not_enroll(db: PgPool) {
-    let (server, dir) = setup(db.clone()).await;
+    let (server, mut dir) = setup(db.clone()).await;
     let token = server.add_site_and_token().await;
     sqlx::query("UPDATE enrollment_token SET expires_at = now()")
         .execute(&db)
         .await
         .unwrap();
-    let mut dir = dir;
     for token in [token.as_str(), "wrong", ""] {
         let agent = Agent::start(dir, server.port, token);
         tokio::time::sleep(Duration::from_secs(2)).await;
-        assert!(server.get("/devices").await.contains("No routers yet"));
+        assert!(server.has_no_devices().await);
         dir = agent.stop();
     }
     // The router itself is fine: it only lacked a valid token.
     let token = server.add_site_and_token().await;
     let agent = Agent::start(dir, server.port, &token);
-    server.wait_for_devices("pending", pending).await;
+    server.wait_for_device("pending", true, false).await;
     agent.stop();
 }
 
 #[sqlx::test(migrator = "MIGRATOR")]
 async fn portal_is_closed_to_strangers(db: PgPool) {
-    let (mut server, _dir) = setup(db.clone()).await;
-    let wrong = server.post("/login", "password=guess").await;
+    let (mut server, _dir) = setup(db).await;
+    let wrong = server.login("guess").await;
     assert_eq!(wrong.status(), StatusCode::UNAUTHORIZED);
+    assert!(!wrong.headers().contains_key(header::SET_COOKIE));
 
-    let foreign = Request::post("/sites")
+    let evil = AddSiteRequest {
+        name: "Evil".into(),
+    };
+    let foreign = Request::post("/api/sites")
         .header(header::ORIGIN, "https://evil.example")
         .header(header::COOKIE, &server.cookie)
-        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-        .body(Body::from("name=Evil"))
+        .body(Body::from(evil.encode_to_vec()))
         .unwrap();
     assert_eq!(
         server.request(foreign).await.status(),
@@ -305,17 +296,20 @@ async fn portal_is_closed_to_strangers(db: PgPool) {
     );
 
     let forged = format!("__Host-session=99999999999.{}", "0".repeat(64));
+    let valid = server.cookie.clone();
     for cookie in [String::new(), forged] {
         server.cookie = cookie;
-        for path in ["/sites", "/sites/1/token", "/devices/1/approve"] {
-            let response = server.post(path, "name=Evil").await;
-            assert_eq!(response.headers()[header::LOCATION], "/login", "{path}");
+        for (method, path) in [
+            (Method::GET, "/api/overview"),
+            (Method::POST, "/api/sites"),
+            (Method::POST, "/api/sites/1/token"),
+            (Method::POST, "/api/devices/1/approve"),
+            (Method::DELETE, "/api/devices/1"),
+        ] {
+            let response = server.send(method, path, evil.clone()).await;
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{path}");
         }
-        assert_eq!(server.get("/devices").await, "");
     }
-    let sites: i64 = sqlx::query_scalar("SELECT count(*) FROM site")
-        .fetch_one(&db)
-        .await
-        .unwrap();
-    assert_eq!(sites, 0);
+    server.cookie = valid;
+    assert!(server.overview().await.sites.is_empty());
 }

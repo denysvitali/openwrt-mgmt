@@ -1,2 +1,5 @@
 /target
 /.cache
+/web/node_modules
+/web/gen
+/web/dist

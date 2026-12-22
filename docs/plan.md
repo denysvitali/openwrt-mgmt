@@ -45,10 +45,11 @@ router: agent (procd) --outbound WSS--> server (axum) --> Postgres
           | UCI                            | portal
 ```
 
-    proto/          protobuf messages, one per binary WebSocket frame
+    proto/          protobuf messages: agent protocol and portal API
     crates/proto    Rust types generated from them
     crates/agent    router daemon
-    crates/server   device endpoint, portal, renderer, migrations
+    crates/server   device endpoint, portal API, renderer, migrations
+    web/            portal, a React app
     crates/e2e      fake server, OpenWrt VM test
     openwrt/        files installed on the router
 
@@ -105,8 +106,9 @@ Every table carries `org_id` from the start; org management UI comes later.
 
 ### Portal
 
-Server-rendered HTML with a few lines of plain JavaScript, shipped in the server binary. It is mostly forms and tables, so no Node build and no separate JSON API.
-Add HTMX only if the config pages need it. Login is one admin password until there are more users; then OIDC.
+A React app in TypeScript, built with Vite and included in the server binary, so there is still one thing to deploy.
+Its API is protobuf over plain HTTP: one schema gives both sides their types. The page polls every few seconds.
+No router, state or component library until the config pages need one. Login is one admin password until there are more users; then OIDC.
 
 ## Security
 
@@ -143,6 +145,7 @@ Done when: a deliberately broken agent release stops at the first device and tha
 
 ## Testing
 
+- Portal: type checks and API tests in CI. No browser test yet; add one with the config pages.
 - Renderer: golden files, settings in and UCI out.
 - Transaction: fault injection at every step, in CI against an OpenWrt VM.
 - Wi-Fi drivers: real hardware only. A VM will not catch these failures.

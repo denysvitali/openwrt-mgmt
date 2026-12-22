@@ -1,0 +1,61 @@
+:root {
+  color-scheme: light dark;
+  font:
+    16px / 1.5 system-ui,
+    sans-serif;
+}
+body {
+  margin: 0;
+}
+main {
+  max-width: 70rem;
+  margin: 2rem auto;
+  padding: 0 1rem;
+}
+main.narrow {
+  max-width: 20rem;
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+}
+th,
+td {
+  padding: 0.5rem;
+  text-align: left;
+  vertical-align: top;
+  border-bottom: 1px solid #8884;
+}
+small {
+  display: block;
+  opacity: 0.75;
+}
+.good {
+  color: light-dark(#17692e, #6fd58a);
+}
+.bad {
+  color: light-dark(#a8201a, #ff8f87);
+}
+.row {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  margin: 0.5rem 0;
+}
+button {
+  padding: 0.3rem 0.8rem;
+}
+.quiet {
+  opacity: 0.75;
+}
+pre {
+  padding: 1rem;
+  overflow-x: auto;
+  background: #8882;
+}
+.scroll {
+  overflow-x: auto;
+}
+label input {
+  margin: 0 0.5rem;
+}

@@ -4,20 +4,38 @@ min_version = "2026.10.0"
 rust = { version = "1.100.1", profile = "minimal", components = "rustfmt,clippy,rust-src", targets = "aarch64-unknown-linux-musl,x86_64-unknown-linux-musl" }
 zig = "0.17.1"
 buf = "1.76.0"
+node = "24.24.0"
+
+[tasks.web]
+description = "Build the portal, which the server includes when it is compiled"
+dir = "web"
+sources = ["src/**", "index.html", "*.json", "*.ts", "*.yaml", "../proto/**/*.proto"]
+outputs = ["dist/*"]
+run = ["npm ci --no-fund --no-audit", "buf generate", "npx tsc", "npx vite build"]
+
+[tasks.web-dev]
+description = "Serve the portal with live reload, against a server on port 8080"
+dir = "web"
+depends = ["web"]
+run = "npx vite"
 
 [tasks.fmt]
-description = "Format Rust and protobuf"
-run = ["cargo fmt --all", "buf format -w proto"]
+description = "Format everything"
+depends = ["web"]
+run = ["cargo fmt --all", "buf format -w proto", "cd web && npx biome check --write"]
 
 [tasks.lint]
-description = "Check formatting, clippy and protobuf"
+description = "Check formatting and lints"
+depends = ["web"]
 run = [
   "cargo fmt --all --check",
   "cargo clippy --workspace --all-targets --locked -- -D warnings",
   "buf format --diff --exit-code proto",
   "buf lint proto",
+  "cd web && npx biome ci",
 ]
 
 [tasks.test]
 description = "Run the tests on this machine"
+depends = ["web"]
 run = "cargo test --workspace --locked"

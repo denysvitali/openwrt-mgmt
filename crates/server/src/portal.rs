@@ -1,44 +1,60 @@
-//! Pages for the admin.
+//! The portal's files and the API behind it.
 
 use crate::device::Event;
 use crate::{App, random};
-use askama::Template;
 use axum::Router;
-use axum::extract::{Form, Path, Request, State};
+use axum::body::Bytes;
+use axum::extract::{Path, Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
-use axum::response::{Html, IntoResponse, Redirect, Response};
-use axum::routing::{get, post};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{delete, get, post};
+use openwrt_mgmt_proto::Message;
+use openwrt_mgmt_proto::portal::{
+    AddSiteRequest, Device, EnrollmentToken, LoginRequest, Overview, Site,
+};
 use ring::{digest, hmac};
-use serde::Deserialize;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const COOKIE: &str = "__Host-session";
 const SESSION: Duration = Duration::from_secs(12 * 60 * 60);
 
+/// Includes a file that `mise run web` builds.
+macro_rules! asset {
+    ($kind:literal, $name:literal) => {
+        get(|| async {
+            let content = include_str!(concat!("../../../web/dist/", $name));
+            ([(header::CONTENT_TYPE, $kind)], content)
+        })
+    };
+}
+
 pub fn routes(app: App) -> Router<App> {
     Router::new()
-        .route("/", get(index))
-        .route("/devices", get(devices))
-        .route("/devices/{id}/approve", post(approve))
-        .route("/devices/{id}/remove", post(remove))
-        .route("/sites", post(add_site))
-        .route("/sites/{id}/token", post(add_token))
+        .route("/api/overview", get(overview))
+        .route("/api/devices/{id}", delete(remove))
+        .route("/api/devices/{id}/approve", post(approve))
+        .route("/api/sites", post(add_site))
+        .route("/api/sites/{id}/token", post(add_token))
         .layer(middleware::from_fn_with_state(app.clone(), require_login))
-        .route("/login", get(login_page).post(login))
-        .route(
-            "/app.js",
-            get(|| asset("text/javascript", include_str!("../assets/app.js"))),
-        )
-        .route(
-            "/style.css",
-            get(|| asset("text/css", include_str!("../assets/style.css"))),
-        )
+        .route("/api/login", post(login))
+        .route("/", asset!("text/html; charset=utf-8", "index.html"))
+        .route("/app.js", asset!("text/javascript", "app.js"))
+        .route("/app.css", asset!("text/css", "app.css"))
         .layer(middleware::from_fn_with_state(app, protect))
 }
 
-async fn asset(kind: &'static str, content: &'static str) -> Response {
-    ([(header::CONTENT_TYPE, kind)], content).into_response()
+struct Proto<T>(T);
+
+impl<T: Message> IntoResponse for Proto<T> {
+    fn into_response(self) -> Response {
+        let kind = [(header::CONTENT_TYPE, "application/protobuf")];
+        (kind, self.0.encode_to_vec()).into_response()
+    }
+}
+
+fn decode<T: Message + Default>(body: Bytes) -> Result<T> {
+    T::decode(body).map_err(|_| Error::BadRequest("Reload the page, the server was updated"))
 }
 
 enum Error {
@@ -92,7 +108,7 @@ async fn require_login(State(app): State<App>, request: Request, next: Next) -> 
     if logged_in(&app, request.headers()) {
         next.run(request).await
     } else {
-        Redirect::to("/login").into_response()
+        (StatusCode::UNAUTHORIZED, "Log in first").into_response()
     }
 }
 
@@ -130,38 +146,32 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-#[derive(Template)]
-#[template(path = "login.html")]
-struct LoginPage {
-    failed: bool,
-}
-
-async fn login_page() -> Result<Html<String>> {
-    Ok(Html(LoginPage { failed: false }.render()?))
-}
-
-#[derive(Deserialize)]
-struct Login {
-    password: String,
-}
-
-async fn login(State(app): State<App>, Form(form): Form<Login>) -> Result<Response> {
-    let password = form.password.as_bytes();
+async fn login(State(app): State<App>, body: Bytes) -> Result<Response> {
+    let request: LoginRequest = decode(body)?;
+    let password = request.password.as_bytes();
     if hmac::verify(&app.0.key, password, app.0.password.as_ref()).is_err() {
         tokio::time::sleep(Duration::from_secs(1)).await;
-        let page = Html(LoginPage { failed: true }.render()?);
-        return Ok((StatusCode::UNAUTHORIZED, page).into_response());
+        return Ok((StatusCode::UNAUTHORIZED, "Wrong password").into_response());
     }
     let cookie = format!(
         "{COOKIE}={}; Path=/; Max-Age={}; Secure; HttpOnly; SameSite=Strict",
         session(&app, now() + SESSION.as_secs()),
         SESSION.as_secs()
     );
-    Ok(([(header::SET_COOKIE, cookie)], Redirect::to("/")).into_response())
+    Ok((StatusCode::NO_CONTENT, [(header::SET_COOKIE, cookie)]).into_response())
+}
+
+/// Older releases let anyone who reaches the web interface become root
+/// (GHSA-788h-w5m4-j5xv).
+fn vulnerable(release: &str) -> bool {
+    const FIXED: [u32; 3] = [25, 12, 7];
+    let parts: Option<Vec<u32>> = release.split('.').map(|p| p.parse().ok()).collect();
+    // Snapshots and release candidates do not parse, and we cannot tell.
+    parts.is_some_and(|p| p.as_slice() < FIXED.as_slice())
 }
 
 #[derive(sqlx::FromRow)]
-struct Device {
+struct DeviceRow {
     id: i64,
     site: String,
     approved: bool,
@@ -172,36 +182,13 @@ struct Device {
     agent_version: String,
     fingerprint: String,
     silent_secs: i64,
-    #[sqlx(skip)]
-    online: bool,
 }
 
-impl Device {
-    fn last_seen(&self) -> String {
-        match self.silent_secs {
-            ..120 => "just now".into(),
-            s @ ..7200 => format!("{} minutes ago", s / 60),
-            s @ ..172_800 => format!("{} hours ago", s / 3600),
-            s => format!("{} days ago", s / 86400),
-        }
-    }
-
-    /// Older releases let anyone who reaches the web interface become root
-    /// (GHSA-788h-w5m4-j5xv).
-    fn vulnerable(&self) -> bool {
-        const FIXED: [u32; 3] = [25, 12, 7];
-        let parts: Option<Vec<u32>> = self
-            .openwrt_release
-            .split('.')
-            .map(|p| p.parse().ok())
-            .collect();
-        // Snapshots and release candidates do not parse, and we cannot tell.
-        parts.is_some_and(|p| p.as_slice() < FIXED.as_slice())
-    }
-}
-
-async fn load_devices(app: &App) -> Result<Vec<Device>> {
-    let mut devices: Vec<Device> = sqlx::query_as(
+async fn overview(State(app): State<App>) -> Result<Proto<Overview>> {
+    let sites: Vec<(i64, String)> = sqlx::query_as("SELECT id, name FROM site ORDER BY name")
+        .fetch_all(&app.0.db)
+        .await?;
+    let devices: Vec<DeviceRow> = sqlx::query_as(
         "SELECT device.id, site.name AS site, approved, hostname, model, openwrt_release,
          openwrt_target, agent_version,
          left(encode(sha256(public_key), 'hex'), 16) AS fingerprint,
@@ -211,64 +198,51 @@ async fn load_devices(app: &App) -> Result<Vec<Device>> {
     )
     .fetch_all(&app.0.db)
     .await?;
-    for device in &mut devices {
-        device.online = app.0.online.contains(device.id);
-    }
-    Ok(devices)
+    let device = |row: DeviceRow| Device {
+        id: row.id,
+        site: row.site,
+        approved: row.approved,
+        online: app.0.online.contains(row.id),
+        seconds_since_seen: row.silent_secs.clamp(0, u32::MAX.into()) as u32,
+        fingerprint: row.fingerprint,
+        hostname: row.hostname,
+        model: row.model,
+        vulnerable: vulnerable(&row.openwrt_release),
+        openwrt_release: row.openwrt_release,
+        openwrt_target: row.openwrt_target,
+        agent_version: row.agent_version,
+    };
+    Ok(Proto(Overview {
+        devices: devices.into_iter().map(device).collect(),
+        sites: sites
+            .into_iter()
+            .map(|(id, name)| Site { id, name })
+            .collect(),
+    }))
 }
 
-#[derive(Template)]
-#[template(path = "devices.html")]
-struct DevicesFragment {
-    devices: Vec<Device>,
-}
-
-async fn devices(State(app): State<App>) -> Result<Html<String>> {
-    let devices = load_devices(&app).await?;
-    Ok(Html(DevicesFragment { devices }.render()?))
-}
-
-#[derive(Template)]
-#[template(path = "index.html")]
-struct IndexPage {
-    devices: Vec<Device>,
-    sites: Vec<(i64, String)>,
-}
-
-async fn index(State(app): State<App>) -> Result<Html<String>> {
-    let sites = sqlx::query_as("SELECT id, name FROM site ORDER BY name")
-        .fetch_all(&app.0.db)
-        .await?;
-    let devices = load_devices(&app).await?;
-    Ok(Html(IndexPage { devices, sites }.render()?))
-}
-
-async fn approve(State(app): State<App>, Path(id): Path<i64>) -> Result<Redirect> {
+async fn approve(State(app): State<App>, Path(id): Path<i64>) -> Result<StatusCode> {
     sqlx::query("UPDATE device SET approved = true WHERE id = $1")
         .bind(id)
         .execute(&app.0.db)
         .await?;
     app.0.online.send(id, Event::Approved);
-    Ok(Redirect::to("/"))
+    Ok(StatusCode::NO_CONTENT)
 }
 
-async fn remove(State(app): State<App>, Path(id): Path<i64>) -> Result<Redirect> {
+async fn remove(State(app): State<App>, Path(id): Path<i64>) -> Result<StatusCode> {
     sqlx::query("DELETE FROM device WHERE id = $1")
         .bind(id)
         .execute(&app.0.db)
         .await?;
     app.0.online.disconnect(id);
-    Ok(Redirect::to("/"))
+    Ok(StatusCode::NO_CONTENT)
 }
 
-#[derive(Deserialize)]
-struct NewSite {
-    name: String,
-}
-
-async fn add_site(State(app): State<App>, Form(form): Form<NewSite>) -> Result<Redirect> {
-    let name = form.name.trim();
-    if name.is_empty() || name.len() > 64 || name.chars().any(char::is_control) {
+async fn add_site(State(app): State<App>, body: Bytes) -> Result<StatusCode> {
+    let request: AddSiteRequest = decode(body)?;
+    let name = request.name.trim();
+    if name.is_empty() || name.chars().count() > 64 || name.chars().any(char::is_control) {
         return Err(Error::BadRequest("A site name has 1 to 64 characters"));
     }
     // There is one org until org management exists.
@@ -276,41 +250,34 @@ async fn add_site(State(app): State<App>, Form(form): Form<NewSite>) -> Result<R
         .bind(name)
         .execute(&app.0.db)
         .await?;
-    Ok(Redirect::to("/"))
+    Ok(StatusCode::NO_CONTENT)
 }
 
-#[derive(Template)]
-#[template(path = "token.html")]
-struct TokenPage {
-    site: String,
-    token: String,
-    host: String,
-}
-
-async fn add_token(State(app): State<App>, Path(site): Path<i64>) -> Result<Html<String>> {
+async fn add_token(
+    State(app): State<App>,
+    Path(site): Path<i64>,
+) -> Result<Proto<EnrollmentToken>> {
     let token = hex(&random::<20>());
     let hash = digest::digest(&digest::SHA256, token.as_bytes());
     sqlx::query("DELETE FROM enrollment_token WHERE expires_at < now()")
         .execute(&app.0.db)
         .await?;
-    let name: Option<String> = sqlx::query_scalar(
-        "WITH added AS (
-             INSERT INTO enrollment_token (sha256, org_id, site_id, expires_at)
-             SELECT $1, org_id, id, now() + interval '1 hour' FROM site WHERE id = $2
-             RETURNING site_id
-         )
-         SELECT name FROM site JOIN added ON added.site_id = site.id",
+    let added = sqlx::query(
+        "INSERT INTO enrollment_token (sha256, org_id, site_id, expires_at)
+         SELECT $1, org_id, id, now() + interval '1 hour' FROM site WHERE id = $2",
     )
     .bind(hash.as_ref())
     .bind(site)
-    .fetch_optional(&app.0.db)
+    .execute(&app.0.db)
     .await?;
-    let page = TokenPage {
-        site: name.ok_or(Error::BadRequest("This site does not exist"))?,
+    if added.rows_affected() == 0 {
+        return Err(Error::BadRequest("This site does not exist"));
+    }
+    let host = app.0.origin.trim_start_matches("https://");
+    Ok(Proto(EnrollmentToken {
         token,
-        host: app.0.origin.trim_start_matches("https://").into(),
-    };
-    Ok(Html(page.render()?))
+        url: format!("wss://{host}/agent"),
+    }))
 }
 
 #[cfg(test)]
@@ -319,22 +286,6 @@ mod tests {
 
     #[test]
     fn flags_releases_with_the_uhttpd_hole() {
-        let vulnerable = |release: &str| {
-            let device = Device {
-                id: 0,
-                site: String::new(),
-                approved: true,
-                hostname: String::new(),
-                model: String::new(),
-                openwrt_release: release.into(),
-                openwrt_target: String::new(),
-                agent_version: String::new(),
-                fingerprint: String::new(),
-                silent_secs: 0,
-                online: false,
-            };
-            device.vulnerable()
-        };
         assert!(vulnerable("24.10.8") && vulnerable("25.12.6"));
         assert!(!vulnerable("25.12.7") && !vulnerable("26.1.0"));
         assert!(!vulnerable("SNAPSHOT") && !vulnerable(""));

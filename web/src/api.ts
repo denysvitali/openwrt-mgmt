@@ -1,0 +1,64 @@
+import {
+  create,
+  type DescMessage,
+  fromBinary,
+  type MessageShape,
+  toBinary,
+} from "@bufbuild/protobuf";
+import {
+  AddSiteRequestSchema,
+  EnrollmentTokenSchema,
+  LoginRequestSchema,
+  OverviewSchema,
+} from "../gen/openwrt_mgmt/portal/v1/portal_pb";
+
+export class LoggedOut extends Error {}
+
+async function send(method: string, path: string, body?: Uint8Array) {
+  const response = await fetch(`/api/${path}`, {
+    method,
+    body: body as BodyInit | undefined,
+    signal: AbortSignal.timeout(15_000),
+  }).catch(() => {
+    throw new Error("Cannot reach the server");
+  });
+  if (response.ok) return response;
+  // A reverse proxy answers with a whole page.
+  const isText = response.headers.get("content-type")?.startsWith("text/plain");
+  const text = isText
+    ? await response.text()
+    : `The server answered with error ${response.status}`;
+  throw response.status === 401 ? new LoggedOut(text) : new Error(text);
+}
+
+async function read<S extends DescMessage>(
+  schema: S,
+  response: Response,
+): Promise<MessageShape<S>> {
+  return fromBinary(schema, new Uint8Array(await response.arrayBuffer()));
+}
+
+export const login = (password: string) =>
+  send(
+    "POST",
+    "login",
+    toBinary(LoginRequestSchema, create(LoginRequestSchema, { password })),
+  );
+
+export const overview = async () =>
+  read(OverviewSchema, await send("GET", "overview"));
+
+export const approve = (device: bigint) =>
+  send("POST", `devices/${device}/approve`);
+
+export const remove = (device: bigint) => send("DELETE", `devices/${device}`);
+
+export const addSite = (name: string) =>
+  send(
+    "POST",
+    "sites",
+    toBinary(AddSiteRequestSchema, create(AddSiteRequestSchema, { name })),
+  );
+
+export const addToken = async (site: bigint) =>
+  read(EnrollmentTokenSchema, await send("POST", `sites/${site}/token`));

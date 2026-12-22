@@ -1,0 +1,50 @@
+syntax = "proto3";
+
+// Bodies of the HTTP API between the portal in the browser and the server.
+// Both ship in one binary, so this may change freely.
+package openwrt_mgmt.portal.v1;
+
+// POST /api/login
+message LoginRequest {
+  string password = 1;
+}
+
+// GET /api/overview
+message Overview {
+  repeated Device devices = 1;
+  repeated Site sites = 2;
+}
+
+message Site {
+  int64 id = 1;
+  string name = 2;
+}
+
+message Device {
+  int64 id = 1;
+  string site = 2;
+  bool approved = 3;
+  bool online = 4;
+  uint32 seconds_since_seen = 5;
+  // Start of the SHA-256 of the public key.
+  string fingerprint = 6;
+  string hostname = 7;
+  string model = 8;
+  string openwrt_release = 9;
+  string openwrt_target = 10;
+  string agent_version = 11;
+  // The release has a known hole in the web interface.
+  bool vulnerable = 12;
+}
+
+// POST /api/sites
+message AddSiteRequest {
+  string name = 1;
+}
+
+// Response of POST /api/sites/{id}/token
+message EnrollmentToken {
+  string token = 1;
+  // What the agent connects to.
+  string url = 2;
+}
