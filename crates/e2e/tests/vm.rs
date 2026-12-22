@@ -91,9 +91,13 @@ fn router_survives_bad_config_and_power_loss() {
             .contains("recovery: RolledBack")
     );
 
-    // Exactly the original file plus our section.
-    let now = vm.run("sed '/guest/,$d' /etc/config/network");
-    assert_eq!(now.trim(), network.trim());
+    // The original file is untouched, with our section after it.
+    let original = network.strip_suffix("exit=0").unwrap();
+    let now = vm.run("cat /etc/config/network");
+    let added = now
+        .strip_prefix(original)
+        .unwrap_or_else(|| panic!("{now}"));
+    assert!(added.trim_start().starts_with("config interface 'guest'"));
 }
 
 /// Adds a guest network and optionally cuts the uplink.
