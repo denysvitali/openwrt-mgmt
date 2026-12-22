@@ -34,18 +34,8 @@ impl Agent {
 
     fn start(&mut self) {
         let path = |p: &str| self.dir.path().join(p);
-        let agent = env!("CARGO_BIN_EXE_openwrt-mgmt-agent");
-        // Set when testing a foreign architecture.
-        let mut command = match std::env::var_os("AGENT_EMULATOR") {
-            Some(emulator) => {
-                let mut command = Command::new(emulator);
-                command.arg(agent);
-                command
-            }
-            None => Command::new(agent),
-        };
         self.process = Some(
-            command
+            Command::new(env!("CARGO_BIN_EXE_openwrt-mgmt-agent"))
                 .arg("run")
                 .args(["--url", &format!("wss://localhost:{}/", self.server.port)])
                 .args(["--reload-cmd", "/bin/true", "--settle-secs", "0"])

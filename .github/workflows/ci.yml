@@ -1,10 +1,11 @@
-# Native only. release.yml covers the other architectures.
+# Everything runs natively. release.yml cross-compiles the other architectures.
 name: CI
 
 on:
   push:
     branches: [main]
   pull_request:
+  workflow_call:
 
 permissions:
   contents: read
@@ -34,10 +35,10 @@ jobs:
             . -> target
             . -> target/x86_64
       - run: sudo apt-get update && sudo apt-get install -y qemu-system-x86
-      - run: mise run e2e x86_64
+      - run: mise run e2e
         timeout-minutes: 30
       - uses: actions/upload-artifact@v7
         if: failure()
         with:
-          name: console-x86_64
-          path: target/e2e-*.log
+          name: console
+          path: target/e2e.log

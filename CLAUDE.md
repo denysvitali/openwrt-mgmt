@@ -2,11 +2,11 @@
 
 Design and phases: `docs/plan.md`. Keep it current when a decision changes. Commands: `README.md`.
 
-- Never strand a router. Changes to `crates/agent/src/store.rs`, `agent.rs` or the init scripts need the e2e jobs to pass.
+- Never strand a router. Changes to `crates/agent/src/store.rs`, `agent.rs` or the init scripts need the e2e job to pass.
 - MIPS big- and little-endian are release-blocking. No `AtomicU64`, and check new agent dependencies for it.
 - File operations in a transaction go through `fsops`, so the power-loss test covers them.
 - New UCI options the server may set go into `policy.rs`. Leave out anything that runs scripts or loads files.
 - Agent budget: 3 MiB stripped, 8 MB idle RSS.
 - Protobuf changes stay wire compatible.
-- CI is native (x86_64) on pushes; all architectures build only for a `vX.Y.Z` tag, which must match the version in `Cargo.toml`.
+- Tests, e2e included, run natively only. Other architectures are cross-compiled only for a `vX.Y.Z` tag, which must match the version in `Cargo.toml`.
 - Prefer CI over local runs for anything heavy. Every workflow job uses `runs-on: namespace-profile-basic`.

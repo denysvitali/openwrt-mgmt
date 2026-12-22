@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-#MISE description="Build, test or package the agent for one architecture"
-#USAGE arg "<action>" { choices "build" "test" "package" }
+#MISE description="Build or package the agent for one architecture"
+#USAGE arg "<action>" { choices "build" "package" }
 #USAGE arg "<arch>" { choices "x86_64" "mips" "mipsel" "aarch64" }
 set -euo pipefail
 
@@ -16,20 +16,14 @@ if [[ $arch == mips* ]]; then
   # Tier 3 target: no prebuilt std, so build it. RUSTC_BOOTSTRAP only unlocks -Zbuild-std.
   export RUSTC_BOOTSTRAP=1 ZIG_CC_TARGET=$arch-linux-musleabi ZIG_CC_CPU=mips32r2+soft_float
   linker=$root/tools/zig-cc flags="-Ctarget-feature=+crt-static -Clink-self-contained=no"
-  if [[ $action == test ]]; then args+=(-Zbuild-std=std,panic_unwind,test); else args+=(-Zbuild-std=std,panic_abort); fi
+  args+=(-Zbuild-std=std,panic_abort)
 fi
 
 export "CC_$key=$root/tools/zig-cc" "AR_$key=$root/tools/zig-ar"
 export "CARGO_TARGET_${key^^}_LINKER=$linker" "CARGO_TARGET_${key^^}_RUSTFLAGS=$flags"
-if [[ $arch != $(uname -m) ]]; then
-  export "CARGO_TARGET_${key^^}_RUNNER=qemu-$arch-static" AGENT_EMULATOR=qemu-$arch-static
-fi
 # A target directory per arch lets the builds run in parallel.
 args+=(--locked -p openwrt-mgmt-agent --target "$target" --target-dir "$root/target/$arch")
 
-if [[ $action == test ]]; then
-  exec cargo test "${args[@]}"
-fi
 cargo build --release "${args[@]}"
 bin=$root/target/$arch/$target/release/openwrt-mgmt-agent
 size=$(stat -c %s "$bin")

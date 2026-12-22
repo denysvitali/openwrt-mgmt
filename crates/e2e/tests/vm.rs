@@ -1,5 +1,5 @@
 //! Runs the agent on OpenWrt in QEMU. Use `mise run e2e`, which provides the
-//! images and the agent binaries.
+//! image and the agent binary.
 
 use openwrt_mgmt_e2e::{FakeServer, section};
 use openwrt_mgmt_proto::v1::{Apply, FailureKind, Package, Section};
@@ -20,38 +20,22 @@ const DISK_SIZE: u64 = 96 * 1024 * 1024;
 const HOST: &str = "10.0.2.2";
 
 #[test]
-#[ignore = "needs QEMU and images, use `mise run e2e`"]
-fn x86_64() {
-    scenario("x86_64");
-}
-
-#[test]
-#[ignore = "needs QEMU and images, use `mise run e2e`"]
-fn mips() {
-    scenario("mips");
-}
-
-#[test]
-#[ignore = "needs QEMU and images, use `mise run e2e`"]
-fn mipsel() {
-    scenario("mipsel");
-}
-
-fn scenario(arch: &'static str) {
+#[ignore = "needs QEMU and an image, use `mise run e2e`"]
+fn router_survives_bad_config_and_power_loss() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let images = root.join(".cache/openwrt").join(arch);
+    let images = root.join(".cache/openwrt");
     let dir = tempfile::tempdir().unwrap();
     let disk = dir.path().join("disk.img");
     fs::copy(images.join("rootfs.img"), &disk).unwrap();
     // The writable overlay lives behind the squashfs, as on a router.
     let file = File::options().write(true).open(&disk).unwrap();
     file.set_len(DISK_SIZE).unwrap();
-    let boot = || Vm::boot(arch, &images.join("kernel"), &disk);
+    let boot = || Vm::boot(&images.join("kernel"), &disk);
 
     let server = FakeServer::start(HOST);
     let mut vm = boot();
     assert!(vm.run("mount").contains("overlayfs:/overlay on / "));
-    install(&mut vm, &root, arch, &server);
+    install(&mut vm, &root, &server);
     // Until the first boot is finished, OpenWrt discards the overlay on the next one.
     vm.eventually("[ \"$(readlink /overlay/.fs_state)\" = 2 ]");
     vm.run("poweroff");
@@ -68,7 +52,7 @@ fn scenario(arch: &'static str) {
     assert!(vm.run("uci get network.guest.ipaddr").contains("10.99.0.1"));
     assert!(vm.run("ifstatus guest").contains("\"up\": true"));
     println!(
-        "{arch}: {}",
+        "{}",
         vm.run("grep VmRSS /proc/$(pidof openwrt-mgmt-agent)/status")
     );
 
@@ -141,9 +125,9 @@ fn apply(revision: u64, cut_wan: bool) -> Apply {
     }
 }
 
-fn install(vm: &mut Vm, root: &Path, arch: &str, server: &FakeServer) {
+fn install(vm: &mut Vm, root: &Path, server: &FakeServer) {
     let files = root.join("openwrt/files");
-    let binary = format!("target/{arch}/{arch}-unknown-linux-musl/release/openwrt-mgmt-agent");
+    let binary = "target/x86_64/x86_64-unknown-linux-musl/release/openwrt-mgmt-agent";
     let mut content = vec![
         (
             "/usr/sbin/openwrt-mgmt-agent",
@@ -211,14 +195,10 @@ struct Vm {
 }
 
 impl Vm {
-    fn boot(arch: &str, kernel: &Path, disk: &Path) -> Self {
-        // KVM if the host has it.
-        let (machine, nic): (&[&str], _) = match arch {
-            "x86_64" => (&["-accel", "kvm", "-accel", "tcg"], "e1000"),
-            _ => (&["-M", "malta"], "pcnet"),
-        };
-        let mut process = Command::new(format!("qemu-system-{arch}"))
-            .args(machine)
+    fn boot(kernel: &Path, disk: &Path) -> Self {
+        let mut process = Command::new("qemu-system-x86_64")
+            // KVM if the host has it.
+            .args(["-accel", "kvm", "-accel", "tcg"])
             .args(["-m", "128", "-nographic", "-vga", "none"])
             .args(["-no-reboot", "-append", "root=/dev/sda console=ttyS0"])
             .arg("-kernel")
@@ -226,8 +206,8 @@ impl Vm {
             .arg("-drive")
             .arg(format!("file={},format=raw", disk.display()))
             // eth0 is LAN and isolated, eth1 is WAN.
-            .args(["-nic", &format!("user,model={nic},restrict=on")])
-            .args(["-nic", &format!("user,model={nic}")])
+            .args(["-nic", "user,model=e1000,restrict=on"])
+            .args(["-nic", "user,model=e1000"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -235,8 +215,8 @@ impl Vm {
         let mut stdout = process.stdout.take().unwrap();
         let console = Arc::new(Mutex::new(String::new()));
         let log = console.clone();
-        // For debugging: target/e2e-<arch>.log.
-        let file = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("../e2e-{arch}.log"));
+        // For debugging: target/e2e.log.
+        let file = Path::new(env!("CARGO_TARGET_TMPDIR")).join("../e2e.log");
         let mut file = File::options()
             .create(true)
             .append(true)

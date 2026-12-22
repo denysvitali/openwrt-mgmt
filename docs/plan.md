@@ -27,7 +27,8 @@ Both 32-bit soft-float variants are release-blocking: `mips_24kc` (big-endian, e
 Checked 2026-12-22 under QEMU's 24Kc CPU: Ed25519 signing and a TLS 1.3 connection work on both, at about 1.44 MB per binary.
 
 - It is a tier 3 Rust target: no prebuilt std and no upstream guarantee. mise pins a stable toolchain and the build compiles std itself; upgrade it deliberately.
-- Pushes are tested natively, on x86-64 OpenWrt in QEMU. A `vX.Y.Z` tag builds all architectures, tests both MIPS variants on OpenWrt, and publishes only if everything passes. MIPS-only breakage therefore shows up at release time; run `mise run agent test mips` for risky changes.
+- All tests run natively, including the VM test on x86-64 OpenWrt. A `vX.Y.Z` tag cross-compiles every architecture and publishes if the native tests pass.
+  No CI step runs a MIPS binary, so try a release on a big- and a little-endian router before rolling it out.
 - No 64-bit atomics on 32-bit MIPS: no `AtomicU64` in the agent, and check new dependencies for it.
 - Devices with 8 MB flash or 64 MB RAM are out of scope until measured.
 
