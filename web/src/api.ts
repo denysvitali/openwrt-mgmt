@@ -7,10 +7,17 @@ import {
 } from "@bufbuild/protobuf";
 import {
   AddSiteRequestSchema,
+  ApplyRequestSchema,
+  DeviceDetailSchema,
   EnrollmentTokenSchema,
   LoginRequestSchema,
   OverviewSchema,
+  PreviewSchema,
+  RevisionDetailSchema,
+  SaveSiteRequestSchema,
+  SiteDetailSchema,
 } from "../gen/openwrt_mgmt/portal/v1/portal_pb";
+import { DeviceSettingsSchema } from "../gen/openwrt_mgmt/settings/v1/settings_pb";
 
 export class LoggedOut extends Error {}
 
@@ -62,3 +69,58 @@ export const addSite = (name: string) =>
 
 export const addToken = async (site: bigint) =>
   read(EnrollmentTokenSchema, await send("POST", `sites/${site}/token`));
+
+export const site = async (id: bigint) =>
+  read(SiteDetailSchema, await send("GET", `sites/${id}`));
+
+export const saveSite = (
+  id: bigint,
+  { name, settings, version }: MessageShape<typeof SiteDetailSchema>,
+) =>
+  send(
+    "PUT",
+    `sites/${id}`,
+    toBinary(
+      SaveSiteRequestSchema,
+      create(SaveSiteRequestSchema, { name, settings, version }),
+    ),
+  );
+
+export const removeSite = (id: bigint) => send("DELETE", `sites/${id}`);
+
+export const preview = async (site: bigint) =>
+  read(PreviewSchema, await send("GET", `sites/${site}/preview`));
+
+export const apply = (
+  items: { deviceId: bigint; digest: Uint8Array; overwrite: boolean }[],
+) =>
+  send(
+    "POST",
+    "apply",
+    toBinary(ApplyRequestSchema, create(ApplyRequestSchema, { items })),
+  );
+
+export const device = async (id: bigint) =>
+  read(DeviceDetailSchema, await send("GET", `devices/${id}`));
+
+export const saveDevice = (
+  id: bigint,
+  settings: MessageShape<typeof DeviceSettingsSchema>,
+) =>
+  send(
+    "PUT",
+    `devices/${id}/settings`,
+    toBinary(DeviceSettingsSchema, settings),
+  );
+
+export const cancel = (device: bigint) =>
+  send("POST", `devices/${device}/cancel`);
+
+export const revision = async (device: bigint, number: bigint) =>
+  read(
+    RevisionDetailSchema,
+    await send("GET", `devices/${device}/revisions/${number}`),
+  );
+
+export const restore = (device: bigint, number: bigint) =>
+  send("POST", `devices/${device}/revisions/${number}/restore`);

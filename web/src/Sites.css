@@ -107,3 +107,6 @@
     padding-left: 0;
   }
 }
+.sites-name a {
+  color: inherit;
+}

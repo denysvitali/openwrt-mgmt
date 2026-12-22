@@ -2,6 +2,7 @@ import { type SubmitEvent, useId, useRef, useState } from "react";
 import type { Device, Site } from "../gen/openwrt_mgmt/portal/v1/portal_pb";
 import type { Act } from "./App";
 import * as api from "./api";
+import { needsReview } from "./Review";
 import "./Sites.css";
 import { Icon, useAction } from "./ui";
 
@@ -41,7 +42,7 @@ export function Sites({
       <div className="sites-head">
         <div>
           <h1>Sites</h1>
-          <p className="muted">Places with routers, such as a home.</p>
+          <p className="muted">Open a site to set up its Wi-Fi and networks.</p>
         </div>
         <AddSite sites={sites} act={act} />
       </div>
@@ -76,12 +77,15 @@ function Row({
   const total = approved.length;
   const online = approved.filter((d) => d.online).length;
   const pending = devices.length - total;
+  const review = approved.filter(needsReview).length;
   return (
     <li>
       <div className="sites-name">
         <Icon name="site" />
         <div>
-          <h2>{site.name}</h2>
+          <h2>
+            <a href={`#sites/${site.id}`}>{site.name}</a>
+          </h2>
           <p className="muted">
             {devices.length === 0
               ? "No routers yet"
@@ -90,6 +94,7 @@ function Row({
         </div>
       </div>
       <div className="sites-counts">
+        {review > 0 && <span className="badge warn">{review} to review</span>}
         {pending > 0 && (
           <span className="badge warn">{pending} to approve</span>
         )}

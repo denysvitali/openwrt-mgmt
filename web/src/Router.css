@@ -1,0 +1,65 @@
+.router-facts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 1rem;
+  color: var(--muted);
+}
+.router-health {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr));
+  gap: 0.75rem 1rem;
+  padding: 1rem;
+}
+.router-health dt {
+  font-size: 0.8125rem;
+  color: var(--muted);
+}
+.router-health dd {
+  font-size: 1.25rem;
+  font-weight: 600;
+}
+.router-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1rem;
+  padding: 0 1rem 1rem;
+}
+.router-form > .field > .input {
+  max-width: 18rem;
+}
+.router-radio {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0.75rem 1rem;
+  min-width: 0;
+  margin: 0;
+  padding: 0.75rem 0 0;
+  border: 0;
+  border-top: 1px solid var(--border);
+}
+.router-radio legend {
+  float: left;
+  width: 100%;
+  padding: 0;
+  font-weight: 600;
+}
+.router-radio .field {
+  flex: 0 1 11rem;
+}
+.router-radio .check {
+  min-height: 2.25rem;
+}
+.router-client {
+  display: grid;
+  flex: 3 1 24rem;
+  grid-template-columns: repeat(auto-fit, minmax(min(7.5rem, 100%), 1fr));
+  gap: 0.125rem 1rem;
+  min-width: 0;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.router-more {
+  margin: 0.25rem;
+}

@@ -3,6 +3,7 @@ import type { Device, Site } from "../gen/openwrt_mgmt/portal/v1/portal_pb";
 import type { Act } from "./App";
 import * as api from "./api";
 import "./Devices.css";
+import { ConfigBadge } from "./Review";
 import { Dialog, ErrorNotice, Icon, Key, nameOf, useAction } from "./ui";
 
 const ALL = { label: "All", tone: "", test: (_: Device) => true };
@@ -294,16 +295,19 @@ function Row({ device, onRemove }: { device: Device; onRemove: () => void }) {
   return (
     <tr className={device.online ? undefined : "devices-offline"}>
       <td>
-        <strong>{nameOf(device)}</strong>
+        <a href={`#routers/${device.id}`}>{nameOf(device)}</a>
         <small>{device.model || "Unknown model"}</small>
       </td>
       <td>
         <span className={`badge dot ${device.online ? "good" : "bad"}`}>
           {device.online ? "Online" : "Offline"}
         </span>
+        <ConfigBadge device={device} />
         {!device.online && <small>Seen {ago(device.secondsSinceSeen)}</small>}
       </td>
-      <td data-label="Site">{device.site}</td>
+      <td data-label="Site">
+        <a href={`#sites/${device.siteId}`}>{device.site}</a>
+      </td>
       <td data-label="OpenWrt">
         {device.openwrtRelease || "Unknown"}
         <small>{device.openwrtTarget}</small>
@@ -359,8 +363,8 @@ function Remove({
         <Key value={device.fingerprint} />
       </div>
       <p>
-        To manage it here again, you have to enroll it again. If its enrollment
-        token is still valid, it will come back by itself and wait for approval.
+        The router keeps its current config. To manage it here again, you have
+        to add it with a new token.
       </p>
       {error && <ErrorNotice>{error}</ErrorNotice>}
       <div className="dialog-actions">

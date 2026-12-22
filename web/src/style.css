@@ -291,3 +291,20 @@ pre {
 .dialog-actions .button {
   white-space: normal;
 }
+.check {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.5rem;
+}
+.check input {
+  width: 1.125rem;
+  height: 1.125rem;
+  margin: 0;
+  accent-color: var(--accent);
+}
+.field > small {
+  font-size: 0.8125rem;
+  font-weight: 400;
+  color: var(--muted);
+}

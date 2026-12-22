@@ -181,3 +181,27 @@ export function useFocusRescue() {
     };
   }, []);
 }
+
+/**
+ * Loads something now, when `deps` change and on demand. The last answer stays
+ * while the next one is on its way, unless it is about something else.
+ */
+export function useLoad<T>(load: () => Promise<T>, deps: unknown[]) {
+  const [state, setState] = useState<{ data?: T; error: string }>({
+    error: "",
+  });
+  const [again, setAgain] = useState(0);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the caller names what matters
+  useEffect(() => {
+    let current = true;
+    load().then(
+      (data) => current && setState({ data, error: "" }),
+      (e: Error) =>
+        current && setState((old) => ({ data: old.data, error: e.message })),
+    );
+    return () => {
+      current = false;
+    };
+  }, [...deps, again]);
+  return { ...state, reload: () => setAgain((n) => n + 1) };
+}

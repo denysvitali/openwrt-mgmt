@@ -11,6 +11,8 @@ import { type Adding, AddRouter } from "./AddRouter";
 import * as api from "./api";
 import { Devices } from "./Devices";
 import { Login } from "./Login";
+import { Router } from "./Router";
+import { Site as SitePage } from "./Site";
 import { Sites } from "./Sites";
 import { ErrorNotice, Icon, useAction, useFocusRescue } from "./ui";
 
@@ -91,7 +93,7 @@ function Portal({
 
   const pending = overview?.devices.filter((d) => !d.approved).length ?? 0;
   const count = pending ? `(${pending}) ` : "";
-  const title = `${count}${view === "sites" ? "Sites" : "Routers"} · ${NAME}`;
+  const title = `${count}${view.page === "sites" ? "Sites" : "Routers"} · ${NAME}`;
   useEffect(() => {
     document.title = title;
     return () => {
@@ -103,7 +105,7 @@ function Portal({
   useEffect(() => {
     // Newer browsers return a promise here, which must not become the cleanup.
     scrollTo(0, 0);
-  }, [view]);
+  }, [view.page, view.id]);
 
   const act: Act = async (change) => {
     try {
@@ -114,6 +116,45 @@ function Portal({
     }
     await refresh();
   };
+
+  function content({ sites, devices }: Overview) {
+    if (view.id !== undefined) {
+      const device = devices.find((d) => d.id === view.id && d.approved);
+      if (view.page === "routers" && device)
+        return (
+          <Router
+            key={device.id}
+            device={device}
+            loadedAt={loadedAt}
+            act={act}
+          />
+        );
+      if (view.page === "sites" && sites.some((s) => s.id === view.id))
+        return (
+          <SitePage
+            key={view.id}
+            id={view.id}
+            devices={devices.filter((d) => d.siteId === view.id)}
+            act={act}
+          />
+        );
+    }
+    return view.page === "sites" ? (
+      <Sites
+        sites={sites}
+        devices={devices}
+        act={act}
+        onAddRouter={(site) => setAdding({ site })}
+      />
+    ) : (
+      <Devices
+        devices={devices}
+        sites={sites}
+        act={act}
+        onAddRouter={() => setAdding({})}
+      />
+    );
+  }
 
   const stale = loadedAt && loadError && (
     <ErrorNotice>
@@ -137,7 +178,7 @@ function Portal({
           <nav className="shell-nav" aria-label="Main">
             <a
               href="#routers"
-              aria-current={view === "routers" ? "page" : undefined}
+              aria-current={view.page === "routers" ? "page" : undefined}
             >
               Routers
               {pending > 0 && (
@@ -149,7 +190,7 @@ function Portal({
             </a>
             <a
               href="#sites"
-              aria-current={view === "sites" ? "page" : undefined}
+              aria-current={view.page === "sites" ? "page" : undefined}
             >
               Sites
             </a>
@@ -165,22 +206,7 @@ function Portal({
           ) : (
             <Skeleton />
           ))}
-        {overview &&
-          (view === "sites" ? (
-            <Sites
-              sites={overview.sites}
-              devices={overview.devices}
-              act={act}
-              onAddRouter={(site) => setAdding({ site })}
-            />
-          ) : (
-            <Devices
-              devices={overview.devices}
-              sites={overview.sites}
-              act={act}
-              onAddRouter={() => setAdding({})}
-            />
-          ))}
+        {overview && content(overview)}
       </main>
       {overview && adding && (
         <AddRouter
@@ -259,5 +285,9 @@ function useView() {
     },
     () => location.hash,
   );
-  return hash === "#sites" ? "sites" : "routers";
+  const [, page, id] = /^#(sites|routers)(?:\/(\d+))?$/.exec(hash) ?? [];
+  return {
+    page: page === "sites" ? "sites" : "routers",
+    id: id ? BigInt(id) : undefined,
+  };
 }

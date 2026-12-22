@@ -356,3 +356,12 @@
     border-color: Highlight;
   }
 }
+.devices-table a {
+  color: inherit;
+}
+.devices-table td:first-child a {
+  font-weight: 600;
+}
+.devices-table .badge {
+  margin: 0 0.25rem 0.125rem 0;
+}
