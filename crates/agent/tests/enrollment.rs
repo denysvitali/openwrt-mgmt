@@ -741,7 +741,7 @@ async fn agents_update_one_after_the_other(db: PgPool) {
         server.change(Method::PUT, &auto, ()).await;
         tokio::time::sleep(Duration::from_secs(1)).await;
     };
-    use AgentUpdate::{Available, Failed, Manual, Running, Unspecified as Latest};
+    use AgentUpdate::{Available, Failed, Manual, Unspecified as Latest};
     assert_eq!(states().await, [Latest, Latest]);
     server.change(Method::DELETE, &auto, ()).await;
     set("agent_version = '0.0.1', protocol_version = 1").await;
@@ -749,41 +749,43 @@ async fn agents_update_one_after_the_other(db: PgPool) {
     set("protocol_version = 2").await;
     assert_eq!(states().await, [Available, Available]);
 
+    // They fail at once here, so look at who was told instead.
+    let told = async || -> Vec<i64> {
+        let query = "SELECT id FROM device WHERE update_sent <> '' ORDER BY id";
+        sqlx::query_scalar(query).fetch_all(&db).await.unwrap()
+    };
+
     // One goes first, and the other waits for it.
     turn_on().await;
-    let mut first = states().await;
-    let first_id = if first[0] == Running { a_id } else { b_id };
-    first.sort();
-    assert_eq!(first, [Available, Running]);
+    let first = told().await;
+    assert_eq!(first.len(), 1);
     turn_on().await;
-    let mut still = states().await;
-    still.sort();
-    assert_eq!(still, first);
+    assert_eq!(told().await, first);
+    let states_now = states().await;
+    assert!(states_now.contains(&Available) && states_now.contains(&Failed));
 
-    // It did not work, so the other one keeps what it has unless asked to.
+    // It had to go back, so the other one keeps what it has unless asked to.
     let latest = server.overview().await.latest_agent;
-    let failed =
-        format!("update_failed = '{latest}', update_error = 'no luck' WHERE id = {first_id}");
-    set(&failed).await;
+    let first = first[0];
+    // Long ago, so that only the failure holds up the other one.
+    let undone = "update_sent_at = now() - interval '2 hours', update_error = 'no luck'";
+    set(&format!(
+        "update_failed = '{latest}', {undone} WHERE id = {first}"
+    ))
+    .await;
     turn_on().await;
-    let mut stopped = states().await;
-    stopped.sort();
-    assert_eq!(stopped, [Available, Failed]);
-    let other = if first_id == a_id { b_id } else { a_id };
+    assert_eq!(told().await, [first]);
+    let other = if first == a_id { b_id } else { a_id };
     let path = format!("/api/devices/{other}/update");
     server.change(Method::POST, &path, ()).await;
     tokio::time::sleep(Duration::from_secs(1)).await;
-    let mut asked = states().await;
-    asked.sort();
-    assert_eq!(asked, [Running, Failed]);
+    assert_eq!(told().await, [a_id, b_id]);
 
     // Once it works on one, everyone gets it.
     set("update_failed = '', update_error = '', update_sent = ''").await;
-    set(&format!("agent_version = '{latest}' WHERE id = {first_id}")).await;
+    set(&format!("agent_version = '{latest}' WHERE id = {first}")).await;
     turn_on().await;
-    let mut proven = states().await;
-    proven.sort();
-    assert_eq!(proven, [Latest, Running]);
+    assert_eq!(told().await, [other]);
     a.stop();
     b.stop();
 }
