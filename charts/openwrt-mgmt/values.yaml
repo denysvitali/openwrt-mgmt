@@ -1,12 +1,10 @@
 image: ghcr.io/denysvitali/openwrt-mgmt:main
 imagePullSecrets: []
 
-# Public hostname of the tunnel, required. Routers verify it, so changing it
-# later disconnects them.
+# Public hostname of the TLS reverse proxy, required.
 hostname: ""
 
-# Existing Secret with the keys `admin-password` (at least 16 characters) and
-# `tunnel-token`.
+# Existing Secret with the key `admin-password`, at least 16 characters.
 secretName: openwrt-mgmt
 
 resources:
@@ -16,18 +14,17 @@ resources:
   limits:
     memory: 256Mi
 
-cloudflared:
-  image: cloudflare/cloudflared:2026.12.2@sha256:1984c699f48667554b8249e4f4953bf3d217ec20a9f6974a3770fb79712087e4
-  resources:
-    requests:
-      cpu: 10m
-      memory: 64Mi
-    limits:
-      memory: 256Mi
+# The server speaks plain HTTP. Without the Service it listens on loopback only,
+# for a proxy in `sidecars`.
+service:
+  enabled: true
 
-firewall:
-  # Any image with nft.
-  image: registry.k8s.io/kube-proxy:v1.34.1@sha256:913cc83ca0b5588a81d86ce8eedeb3ed1e9c1326e81852a1ea4f622b74ff749a
+# Added to the server's pod.
+initContainers: []
+sidecars: []
+volumes: []
+dnsPolicy: ""
+dnsConfig: {}
 
 postgres:
   image: ghcr.io/cloudnative-pg/postgresql:18@sha256:899d3ed526b659d77935dde0e6bf2d69dbbf17d3d8c6486ca8cfd04bd3c18533

@@ -14,7 +14,7 @@ mise run lint
 mise run web                # build the portal, needed before a plain `cargo build`
 mise run test               # needs Postgres in DATABASE_URL, with a role that may create databases
 mise run agent build x86_64 # or mips, mipsel, aarch64
-mise run image              # build the server image and test the chart's firewall, needs Docker
+mise run image              # build the server image and check that it starts, needs Docker
 mise run e2e                # OpenWrt in QEMU: lose WAN, lose power, recover
 ```
 
@@ -31,13 +31,8 @@ Pushing a `vX.Y.Z` tag runs the tests, then publishes the agent for all architec
 ## Deploying the server
 
 Every push to `main` that passes CI publishes `ghcr.io/denysvitali/openwrt-mgmt:main`. The Helm chart in
-`charts/openwrt-mgmt` runs it on Kubernetes behind a Cloudflare Tunnel, with a CloudNativePG database.
-
-1. In the Cloudflare dashboard, create a tunnel with a public hostname that points to `http://127.0.0.1:8080`.
-2. Create a Secret with the keys `tunnel-token` and `admin-password`, and set `secretName` and `hostname`.
-
-The server and cloudflared share a pod with its own firewall: the server reaches only its database, cloudflared only
-Cloudflare. An init container sets it up, so the namespace must allow `NET_ADMIN` (Pod Security `privileged`).
+`charts/openwrt-mgmt` runs it on Kubernetes with a CloudNativePG database. Set `hostname`, create the Secret named in
+`secretName`, and bring your own reverse proxy: point it at the Service, or run it in the pod through `sidecars`.
 
 ## Installing the agent
 

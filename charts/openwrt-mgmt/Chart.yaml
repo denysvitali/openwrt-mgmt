@@ -1,5 +1,5 @@
 apiVersion: v2
 name: openwrt-mgmt
-description: Portal for managing OpenWrt routers, published through a Cloudflare Tunnel
+description: Portal for managing OpenWrt routers
 type: application
 version: 0.1.0

@@ -20,7 +20,8 @@ COPY --from=web /src/web/dist web/dist
 RUN cargo build --release --locked -p openwrt-mgmt-server
 
 FROM alpine:3.24
+# Links the package to the repository, whose CI may then push to it.
+LABEL org.opencontainers.image.source=https://github.com/denysvitali/openwrt-mgmt
 COPY --from=server /src/target/release/openwrt-mgmt-server /usr/local/bin/
-# The chart's firewall identifies the server by this user.
 USER 10001:10001
 ENTRYPOINT ["openwrt-mgmt-server"]

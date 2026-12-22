@@ -1,5 +1,5 @@
 {{- $postgres := printf "%s-postgres" .Release.Name }}
-# Set by Kubernetes for the database's Service, so the pod needs no cluster DNS.
+# Set by Kubernetes for the database's Service, so the pod works without cluster DNS.
 {{- $postgresIP := printf "$(%s_RW_SERVICE_HOST)" ($postgres | upper | replace "-" "_") }}
 apiVersion: apps/v1
 kind: Deployment
@@ -19,8 +19,6 @@ spec:
   template:
     metadata:
       labels: *labels
-      annotations:
-        checksum/firewall: {{ .Files.Get "files/firewall.nft" | sha256sum }}
     spec:
       automountServiceAccountToken: false
       enableServiceLinks: true
@@ -28,40 +26,26 @@ spec:
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
       {{- end }}
-      dnsPolicy: None
+      {{- with .Values.dnsPolicy }}
+      dnsPolicy: {{ . }}
+      {{- end }}
+      {{- with .Values.dnsConfig }}
       dnsConfig:
-        nameservers: [1.1.1.1, 1.0.0.1]
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       securityContext:
         seccompProfile:
           type: RuntimeDefault
+      {{- with .Values.initContainers }}
       initContainers:
-        # The only container that may touch the network setup. If it fails, for
-        # example because the database's Service does not exist yet, nothing
-        # else starts.
-        - name: firewall
-          image: {{ .Values.firewall.image }}
-          command: [nft, --define, "postgres={{ $postgresIP }}", --file, /firewall/firewall.nft]
-          securityContext:
-            runAsUser: 0
-            allowPrivilegeEscalation: false
-            readOnlyRootFilesystem: true
-            capabilities:
-              drop: [ALL]
-              add: [NET_ADMIN]
-          resources:
-            requests:
-              cpu: 10m
-              memory: 16Mi
-            limits:
-              memory: 64Mi
-          volumeMounts:
-            - name: firewall
-              mountPath: /firewall
-              readOnly: true
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       containers:
         - name: server
           image: {{ .Values.image }}
           env:
+            - name: LISTEN
+              value: {{ ternary "0.0.0.0" "127.0.0.1" .Values.service.enabled }}:8080
             - name: PUBLIC_URL
               value: https://{{ required "hostname is required" .Values.hostname }}
             - name: ADMIN_PASSWORD
@@ -76,16 +60,15 @@ spec:
                   key: password
             - name: DATABASE_URL
               value: postgres://openwrt_mgmt:$(DATABASE_PASSWORD)@{{ $postgresIP }}:5432/openwrt_mgmt
-          # The server listens on loopback, where the kubelet cannot reach it.
-          livenessProbe: &probe
-            exec:
+          # The kubelet cannot reach a server that listens on loopback.
+          livenessProbe:
+            exec: &health
               command: [wget, -q, -T, "3", -O, /dev/null, "http://127.0.0.1:8080/healthz"]
             timeoutSeconds: 5
             periodSeconds: 30
           readinessProbe:
-            <<: *probe
-            periodSeconds: 10
-          # The firewall goes by user ID: keep these in step with firewall.nft.
+            exec: *health
+            timeoutSeconds: 5
           securityContext:
             runAsUser: 10001
             runAsGroup: 10001
@@ -96,40 +79,10 @@ spec:
               drop: [ALL]
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
-        - name: cloudflared
-          image: {{ .Values.cloudflared.image }}
-          args: [tunnel, --no-autoupdate, --metrics, "0.0.0.0:2000", run]
-          env:
-            - name: TUNNEL_TOKEN_FILE
-              value: /secret/tunnel-token
-          ports:
-            - name: metrics
-              containerPort: 2000
-          readinessProbe:
-            httpGet:
-              path: /ready
-              port: metrics
-          securityContext:
-            runAsUser: 65532
-            runAsGroup: 65532
-            runAsNonRoot: true
-            allowPrivilegeEscalation: false
-            readOnlyRootFilesystem: true
-            capabilities:
-              drop: [ALL]
-          resources:
-            {{- toYaml .Values.cloudflared.resources | nindent 12 }}
-          volumeMounts:
-            - name: tunnel-token
-              mountPath: /secret
-              readOnly: true
+        {{- with .Values.sidecars }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- with .Values.volumes }}
       volumes:
-        - name: firewall
-          configMap:
-            name: {{ .Release.Name }}-firewall
-        - name: tunnel-token
-          secret:
-            secretName: {{ .Values.secretName }}
-            items:
-              - key: tunnel-token
-                path: tunnel-token
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
