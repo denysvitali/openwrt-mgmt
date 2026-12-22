@@ -15,7 +15,7 @@ mise install
 mise run lint
 mise run web                # build the portal, needed before a plain `cargo build`
 mise run test               # needs Postgres in DATABASE_URL, with a role that may create databases
-mise run agent build x86_64 # or mips, mipsel, aarch64
+mise run agent build x86_64 # or mips, mipsel, aarch64, armv7
 mise run image              # build the server image and check that it starts, needs Docker
 mise run e2e                # OpenWrt in QEMU: lose WAN, lose power, recover
 ```

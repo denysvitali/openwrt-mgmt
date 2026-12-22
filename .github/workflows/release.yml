@@ -19,7 +19,7 @@ jobs:
     runs-on: namespace-profile-basic
     strategy:
       matrix:
-        arch: [x86_64, mips, mipsel, aarch64]
+        arch: [x86_64, mips, mipsel, aarch64, armv7]
     steps:
       - uses: actions/checkout@v7
       - uses: jdx/mise-action@v5

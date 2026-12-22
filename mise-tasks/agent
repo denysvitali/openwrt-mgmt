@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #MISE description="Build or package the agent for one architecture"
 #USAGE arg "<action>" { choices "build" "package" }
-#USAGE arg "<arch>" { choices "x86_64" "mips" "mipsel" "aarch64" }
+#USAGE arg "<arch>" { choices "x86_64" "mips" "mipsel" "aarch64" "armv7" }
 #USAGE arg "[release]" help="Package release, to tell builds of one version apart" default="1"
 set -euo pipefail
 
@@ -13,6 +13,11 @@ key=${target//-/_}
 export ZIG_CC_TARGET=$arch-linux-musl ZIG_CC_CPU=
 linker=rust-lld flags=
 args=()
+if [[ $arch == armv7 ]]; then
+  # Needs an FPU. A static binary does not care which float ABI OpenWrt itself uses.
+  target=$arch-unknown-linux-musleabihf key=${target//-/_}
+  export ZIG_CC_TARGET=arm-linux-musleabihf ZIG_CC_CPU=generic+v7a+vfp3d16
+fi
 if [[ $arch == mips* ]]; then
   # Tier 3 target: no prebuilt std, so build it. RUSTC_BOOTSTRAP only unlocks -Zbuild-std.
   export RUSTC_BOOTSTRAP=1 ZIG_CC_TARGET=$arch-linux-musleabi ZIG_CC_CPU=mips32r2+soft_float
@@ -36,6 +41,7 @@ if [[ $action == package ]]; then
   case $arch in
     mips*) packages=("${arch}_24kc") ;;
     aarch64) packages=(aarch64_generic aarch64_cortex-a53 aarch64_cortex-a72 aarch64_cortex-a76) ;;
+    armv7) packages=(arm_cortex-a15_neon-vfpv4) ;;
     *) packages=("$arch") ;;
   esac
   # The VM test sets AGENT_VERSION, which also ends up in the binary, to have something to upgrade to.
