@@ -8,4 +8,5 @@ Design and phases: `docs/plan.md`. Keep it current when a decision changes. Comm
 - New UCI options the server may set go into `policy.rs`. Leave out anything that runs scripts or loads files.
 - Agent budget: 3 MiB stripped, 8 MB idle RSS.
 - Protobuf changes stay wire compatible.
+- CI is native (x86_64) on pushes; all architectures build only for a `vX.Y.Z` tag, which must match the version in `Cargo.toml`.
 - Prefer CI over local runs for anything heavy. Every workflow job uses `runs-on: namespace-profile-basic`.

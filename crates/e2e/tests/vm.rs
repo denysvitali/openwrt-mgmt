@@ -21,35 +21,32 @@ const HOST: &str = "10.0.2.2";
 
 #[test]
 #[ignore = "needs QEMU and images, use `mise run e2e`"]
+fn x86_64() {
+    scenario("x86_64");
+}
+
+#[test]
+#[ignore = "needs QEMU and images, use `mise run e2e`"]
 fn mips() {
-    scenario("mips", "be");
+    scenario("mips");
 }
 
 #[test]
 #[ignore = "needs QEMU and images, use `mise run e2e`"]
 fn mipsel() {
-    scenario("mipsel", "le");
+    scenario("mipsel");
 }
 
-fn scenario(arch: &'static str, endian: &str) {
+fn scenario(arch: &'static str) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let images = root.join(".cache/openwrt").join(arch);
     let dir = tempfile::tempdir().unwrap();
     let disk = dir.path().join("disk.img");
-    fs::copy(
-        root.join(format!(".cache/openwrt/{endian}-rootfs.img")),
-        &disk,
-    )
-    .unwrap();
+    fs::copy(images.join("rootfs.img"), &disk).unwrap();
     // The writable overlay lives behind the squashfs, as on a router.
     let file = File::options().write(true).open(&disk).unwrap();
     file.set_len(DISK_SIZE).unwrap();
-    let boot = || {
-        Vm::boot(
-            arch,
-            &root.join(format!(".cache/openwrt/{endian}-vmlinux.elf")),
-            &disk,
-        )
-    };
+    let boot = || Vm::boot(arch, &images.join("kernel"), &disk);
 
     let server = FakeServer::start(HOST);
     let mut vm = boot();
@@ -213,20 +210,26 @@ struct Vm {
 
 impl Vm {
     fn boot(arch: &str, kernel: &Path, disk: &Path) -> Self {
+        // KVM if the host has it.
+        let (machine, nic): (&[&str], _) = match arch {
+            "x86_64" => (&["-accel", "kvm", "-accel", "tcg"], "e1000"),
+            _ => (&["-M", "malta"], "pcnet"),
+        };
         let mut process = Command::new(format!("qemu-system-{arch}"))
-            .args(["-M", "malta", "-m", "128", "-nographic", "-vga", "none"])
+            .args(machine)
+            .args(["-m", "128", "-nographic", "-vga", "none"])
             .args(["-no-reboot", "-append", "root=/dev/sda console=ttyS0"])
             .arg("-kernel")
             .arg(kernel)
             .arg("-drive")
             .arg(format!("file={},format=raw", disk.display()))
             // eth0 is LAN and isolated, eth1 is WAN.
-            .args(["-nic", "user,model=pcnet,restrict=on"])
-            .args(["-nic", "user,model=pcnet"])
+            .args(["-nic", &format!("user,model={nic},restrict=on")])
+            .args(["-nic", &format!("user,model={nic}")])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
-            .expect("qemu-system-mips is not installed");
+            .expect("QEMU is not installed");
         let mut stdout = process.stdout.take().unwrap();
         let console = Arc::new(Mutex::new(String::new()));
         let log = console.clone();

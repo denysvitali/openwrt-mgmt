@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-#MISE description="Cross-compile (build) or test under qemu-user (test) the agent"
-#USAGE arg "<action>" { choices "build" "test" }
-#USAGE arg "<arch>" { choices "mips" "mipsel" "aarch64" }
+#MISE description="Build, test or package the agent for one architecture"
+#USAGE arg "<action>" { choices "build" "test" "package" }
+#USAGE arg "<arch>" { choices "x86_64" "mips" "mipsel" "aarch64" }
 set -euo pipefail
 
 action=$usage_action arch=$usage_arch
@@ -16,12 +16,14 @@ if [[ $arch == mips* ]]; then
   # Tier 3 target: no prebuilt std, so build it. RUSTC_BOOTSTRAP only unlocks -Zbuild-std.
   export RUSTC_BOOTSTRAP=1 ZIG_CC_TARGET=$arch-linux-musleabi ZIG_CC_CPU=mips32r2+soft_float
   linker=$root/tools/zig-cc flags="-Ctarget-feature=+crt-static -Clink-self-contained=no"
-  if [[ $action == build ]]; then args+=(-Zbuild-std=std,panic_abort); else args+=(-Zbuild-std=std,panic_unwind,test); fi
+  if [[ $action == test ]]; then args+=(-Zbuild-std=std,panic_unwind,test); else args+=(-Zbuild-std=std,panic_abort); fi
 fi
 
 export "CC_$key=$root/tools/zig-cc" "AR_$key=$root/tools/zig-ar"
 export "CARGO_TARGET_${key^^}_LINKER=$linker" "CARGO_TARGET_${key^^}_RUSTFLAGS=$flags"
-export "CARGO_TARGET_${key^^}_RUNNER=qemu-$arch-static" AGENT_EMULATOR=qemu-$arch-static
+if [[ $arch != $(uname -m) ]]; then
+  export "CARGO_TARGET_${key^^}_RUNNER=qemu-$arch-static" AGENT_EMULATOR=qemu-$arch-static
+fi
 # A target directory per arch lets the builds run in parallel.
 args+=(--locked -p openwrt-mgmt-agent --target "$target" --target-dir "$root/target/$arch")
 
@@ -33,3 +35,14 @@ bin=$root/target/$arch/$target/release/openwrt-mgmt-agent
 size=$(stat -c %s "$bin")
 echo "$arch: $size bytes"
 ((size <= 3 * 1024 * 1024)) || { echo "over the 3 MiB budget" >&2; exit 1; }
+
+if [[ $action == package ]]; then
+  # Unpacks onto a router's root directory.
+  dist=$root/target/dist
+  stage=$(mktemp -d)
+  trap 'rm -rf "$stage"' EXIT
+  mkdir -p "$dist"
+  cp -r "$root/openwrt/files/." "$stage"
+  install -D -m 755 "$bin" "$stage/usr/sbin/openwrt-mgmt-agent"
+  tar -C "$stage" --owner=0 --group=0 --mode=go-w -czf "$dist/openwrt-mgmt-agent-$arch.tar.gz" etc lib usr
+fi

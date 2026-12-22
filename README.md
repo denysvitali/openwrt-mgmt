@@ -6,13 +6,16 @@ Status: the router agent applies config and reverts it if the router loses conta
 
 ## Development
 
-Install [mise](https://mise.jdx.dev) and a C compiler. The MIPS tests also need QEMU (`apt install qemu-user-static qemu-system-mips`).
+Install [mise](https://mise.jdx.dev) and a C compiler. The cross and VM tests also need QEMU (`apt install qemu-user-static qemu-system-mips qemu-system-x86`).
 
 ```sh
 mise install
 mise run lint
 mise run test
-mise run agent build mips   # or mipsel, aarch64
+mise run agent build x86_64 # or mips, mipsel, aarch64
 mise run agent test mips    # unit and integration tests under qemu-user
-mise run e2e mips           # OpenWrt in QEMU: lose WAN, lose power, recover
+mise run e2e x86_64         # OpenWrt in QEMU: lose WAN, lose power, recover
 ```
+
+Pushing a `vX.Y.Z` tag builds, tests and publishes the agent for all architectures.
+The archives are for first installs: unpacking one over an existing install resets `/etc/config/openwrt-mgmt`.

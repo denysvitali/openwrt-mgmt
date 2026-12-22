@@ -1,0 +1,60 @@
+name: Release
+
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+
+permissions:
+  contents: read
+
+jobs:
+  agent:
+    runs-on: namespace-profile-basic
+    strategy:
+      matrix:
+        arch: [x86_64, mips, mipsel, aarch64]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v5
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.arch }}
+          workspaces: |
+            . -> target
+            . -> target/${{ matrix.arch }}
+      - name: Check that the tag matches the version the agent reports
+        run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+      - run: sudo apt-get update && sudo apt-get install -y qemu-user-static qemu-system-mips qemu-system-x86
+      - run: mise run agent test ${{ matrix.arch }}
+      - run: mise run agent package ${{ matrix.arch }}
+      # OpenWrt has no aarch64 image for this test yet; it gets the agent tests only.
+      - run: mise run e2e ${{ matrix.arch }}
+        if: matrix.arch != 'aarch64'
+        timeout-minutes: 30
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: console-${{ matrix.arch }}
+          path: target/e2e-*.log
+      - uses: actions/upload-artifact@v7
+        with:
+          name: agent-${{ matrix.arch }}
+          path: target/dist/*
+          if-no-files-found: error
+
+  publish:
+    needs: agent
+    runs-on: namespace-profile-basic
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: agent-*
+          path: dist
+          merge-multiple: true
+      - run: |
+          (cd dist && sha256sum -- * > SHA256SUMS)
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes dist/*
+        env:
+          GH_TOKEN: ${{ github.token }}

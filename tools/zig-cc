@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# zig as C compiler and linker. rustc and cc-rs pass a target spelling zig rejects, and libgcc_s, which zig lacks.
+# zig as C compiler and linker, without the sanitizer it adds to debug builds. rustc and cc-rs pass a target spelling zig rejects, and libgcc_s, which zig lacks.
 args=()
 for a in "$@"; do
   case $a in
@@ -7,4 +7,4 @@ for a in "$@"; do
     *) args+=("$a") ;;
   esac
 done
-exec zig cc -target "$ZIG_CC_TARGET" ${ZIG_CC_CPU:+-mcpu=$ZIG_CC_CPU} "${args[@]}"
+exec zig cc -target "$ZIG_CC_TARGET" ${ZIG_CC_CPU:+-mcpu=$ZIG_CC_CPU} -fno-sanitize=undefined "${args[@]}"
