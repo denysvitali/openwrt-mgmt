@@ -10,7 +10,7 @@ permissions:
 jobs:
   test:
     uses: ./.github/workflows/ci.yml
-    # The image job asks for this, although it only pushes from main.
+    # The image job publishes the server with this version.
     permissions:
       contents: read
       packages: write
@@ -50,5 +50,25 @@ jobs:
       - run: |
           (cd dist && sha256sum -- * > SHA256SUMS)
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes dist/*
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  # After the image, which the chart refers to.
+  chart:
+    needs: [test, agent]
+    runs-on: namespace-profile-basic
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v5
+        with:
+          install_args: helm
+      - run: |
+          version=${GITHUB_REF_NAME#v}
+          helm package charts/openwrt-mgmt --version "$version" --app-version "$version"
+          echo "$GH_TOKEN" | helm registry login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          helm push "openwrt-mgmt-$version.tgz" "oci://ghcr.io/$GITHUB_REPOSITORY_OWNER/charts"
         env:
           GH_TOKEN: ${{ github.token }}

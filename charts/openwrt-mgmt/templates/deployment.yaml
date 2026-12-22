@@ -42,7 +42,7 @@ spec:
       {{- end }}
       containers:
         - name: server
-          image: {{ .Values.image }}
+          image: {{ .Values.image | default (printf "ghcr.io/denysvitali/openwrt-mgmt:%s" .Chart.AppVersion) }}
           env:
             - name: LISTEN
               value: {{ ternary "0.0.0.0" "127.0.0.1" .Values.service.enabled }}:8080

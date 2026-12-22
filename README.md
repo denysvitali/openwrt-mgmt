@@ -28,7 +28,7 @@ For a database: `docker run -d -p 5432:5432 -e POSTGRES_PASSWORD=postgres postgr
 `cargo run -p openwrt-mgmt-server` prints the settings the server needs. It speaks plain HTTP, so put a reverse proxy
 with TLS and WebSocket support in front, and do not expose it directly.
 
-Pushing a `vX.Y.Z` tag runs the tests, then publishes the agent for all architectures. **Routers install it by themselves** once a
+Pushing a `vX.Y.Z` tag runs the tests, then publishes the server, its Helm chart and the agent for all architectures. **Routers install it by themselves** once a
 server with that version runs. Release soon after changing the version in `Cargo.toml`: until then they try to get it once an hour.
 
 ## Logging in
@@ -81,8 +81,15 @@ Set `METRICS_LISTEN` to get Prometheus metrics, for example to be alerted when `
 
 ## Deploying the server
 
-Every push to `main` that passes CI publishes `ghcr.io/denysvitali/openwrt-mgmt:main`. The Helm chart in
-`charts/openwrt-mgmt` runs it on Kubernetes with a CloudNativePG database. Set `hostname`, create the Secret named in
+Each release publishes a Helm chart that runs the server of the same version on Kubernetes, with a CloudNativePG database:
+
+```sh
+helm show values oci://ghcr.io/denysvitali/charts/openwrt-mgmt # add --version X.Y.Z for a certain one
+helm install openwrt-mgmt oci://ghcr.io/denysvitali/charts/openwrt-mgmt --set hostname=mgmt.example.com
+```
+
+The chart in `charts/openwrt-mgmt` runs `ghcr.io/denysvitali/openwrt-mgmt:main`, which every push to `main` that passes CI
+publishes. Set `hostname`, create the Secret named in
 `secretName` with the keys described in `values.yaml`, and bring your own reverse proxy: point it at the Service, or run it in the pod through `sidecars`.
 
 ## Installing the agent

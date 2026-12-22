@@ -2,4 +2,9 @@ apiVersion: v2
 name: openwrt-mgmt
 description: Portal for managing OpenWrt routers
 type: application
-version: 0.1.0
+# A release sets both to its own version. appVersion is the tag of the image.
+version: 0.0.0
+appVersion: main
+# Links the published chart to this repository.
+sources:
+  - https://github.com/denysvitali/openwrt-mgmt

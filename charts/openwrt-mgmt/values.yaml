@@ -1,4 +1,5 @@
-image: ghcr.io/denysvitali/openwrt-mgmt:main
+# Defaults to the server of the same version as the chart.
+image: ""
 imagePullSecrets: []
 
 # Public hostname of the TLS reverse proxy, required.

@@ -67,10 +67,16 @@ jobs:
       - run: helm lint --strict charts/openwrt-mgmt --set hostname=example.com
       - run: mise run image
         timeout-minutes: 30
-      - if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+      # A release only adds its version, because its commit may not be the newest.
+      - if: github.event_name == 'push'
         run: |
+          case $GITHUB_REF in
+            refs/heads/main) tags=("$GITHUB_SHA" main) ;;
+            refs/tags/v*) tags=("${GITHUB_REF_NAME#v}") ;;
+            *) exit 1 ;;
+          esac
           echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          for tag in "$GITHUB_SHA" main; do
+          for tag in "${tags[@]}"; do
             docker tag openwrt-mgmt "ghcr.io/$GITHUB_REPOSITORY:$tag"
             docker push "ghcr.io/$GITHUB_REPOSITORY:$tag"
           done
