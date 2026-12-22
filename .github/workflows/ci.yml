@@ -51,3 +51,28 @@ jobs:
         with:
           name: console
           path: target/e2e.log
+
+  # k2 deploys the `main` tag as soon as it changes.
+  image:
+    needs: [check, e2e]
+    runs-on: namespace-profile-basic
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v5
+        with:
+          install_args: helm
+      - run: helm lint --strict charts/openwrt-mgmt --set hostname=example.com
+      - run: mise run image
+        timeout-minutes: 30
+      - if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          for tag in "$GITHUB_SHA" main; do
+            docker tag openwrt-mgmt "ghcr.io/$GITHUB_REPOSITORY:$tag"
+            docker push "ghcr.io/$GITHUB_REPOSITORY:$tag"
+          done
+        env:
+          GITHUB_TOKEN: ${{ github.token }}

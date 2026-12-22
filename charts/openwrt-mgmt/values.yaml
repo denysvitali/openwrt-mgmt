@@ -1,0 +1,41 @@
+image: ghcr.io/denysvitali/openwrt-mgmt:main
+imagePullSecrets: []
+
+# Public hostname of the tunnel, required. Routers verify it, so changing it
+# later disconnects them.
+hostname: ""
+
+# Existing Secret with the keys `admin-password` (at least 16 characters) and
+# `tunnel-token`.
+secretName: openwrt-mgmt
+
+resources:
+  requests:
+    cpu: 10m
+    memory: 32Mi
+  limits:
+    memory: 256Mi
+
+cloudflared:
+  image: cloudflare/cloudflared:2026.12.2@sha256:1984c699f48667554b8249e4f4953bf3d217ec20a9f6974a3770fb79712087e4
+  resources:
+    requests:
+      cpu: 10m
+      memory: 64Mi
+    limits:
+      memory: 256Mi
+
+firewall:
+  # Any image with nft.
+  image: registry.k8s.io/kube-proxy:v1.34.1@sha256:913cc83ca0b5588a81d86ce8eedeb3ed1e9c1326e81852a1ea4f622b74ff749a
+
+postgres:
+  image: ghcr.io/cloudnative-pg/postgresql:18@sha256:899d3ed526b659d77935dde0e6bf2d69dbbf17d3d8c6486ca8cfd04bd3c18533
+  storage:
+    size: 2Gi
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      memory: 512Mi

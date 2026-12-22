@@ -1,0 +1,9 @@
+*
+!Cargo.lock
+!Cargo.toml
+!crates
+!proto
+!web
+web/dist
+web/gen
+web/node_modules

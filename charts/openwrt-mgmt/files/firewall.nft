@@ -1,0 +1,37 @@
+# The pod's firewall. It works without a CNI that enforces NetworkPolicy, and
+# the other containers cannot change it because they lack NET_ADMIN.
+# `mise run image` tests it. The deployment passes in $postgres.
+
+define server = 10001
+define cloudflared = 65532
+
+# Replaces the rules if the init container runs again.
+table inet pod
+delete table inet pod
+
+table inet pod {
+  chain input {
+    type filter hook input priority filter; policy drop;
+    iif lo accept
+    ct state established,related accept
+    # cloudflared's readiness and metrics. The server is on loopback only.
+    tcp dport 2000 accept
+  }
+
+  chain output {
+    type filter hook output priority filter; policy drop;
+    oif lo accept
+    ct state established,related accept
+
+    meta skuid $server ip daddr $postgres tcp dport 5432 accept
+
+    # Public DNS, so that cloudflared cannot look up cluster names either.
+    meta skuid $cloudflared ip daddr { 1.1.1.1, 1.0.0.1 } meta l4proto { tcp, udp } th dport 53 accept
+    # Cloudflare's tunnel endpoints:
+    # https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/configure-tunnels/tunnel-with-firewall/
+    meta skuid $cloudflared ip daddr 198.41.192.0/19 meta l4proto { tcp, udp } th dport 7844 accept
+
+    # Fail right away instead of timing out.
+    reject with icmpx admin-prohibited
+  }
+}

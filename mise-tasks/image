@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+#MISE description="Build the server image and test it behind the chart's firewall"
+set -euo pipefail
+
+chart=$MISE_PROJECT_ROOT/charts/openwrt-mgmt
+nft_image=$(sed -n 's/^  image: \(registry.k8s.io.*\)/\1/p' "$chart/values.yaml")
+probe=alpine:3.24
+image=openwrt-mgmt
+name=openwrt-mgmt-test
+
+cleanup() {
+  docker rm -f "$name" "$name-pod" "$name-postgres" >/dev/null 2>&1 || true
+  docker network rm "$name" >/dev/null 2>&1 || true
+}
+trap cleanup EXIT
+cleanup
+
+docker build -t "$image" "$MISE_PROJECT_ROOT"
+
+ip() { docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$1"; }
+in_pod() { # user image command...
+  local user=$1
+  shift
+  docker run --rm --network "container:$name-pod" --user "$user" --cap-drop ALL \
+    --security-opt no-new-privileges "$@"
+}
+connects() { in_pod "$1" "$probe" nc -z -w 5 "$2" "$3"; }
+allow() { "$@" || { echo "blocked, but should work: $*" >&2; exit 1; }; }
+deny() { if "$@" 2>/dev/null; then echo "works, but should be blocked: $*" >&2; exit 1; fi; }
+
+docker network create "$name" >/dev/null
+# Stands in for the database and, on port 5433, for the rest of the cluster.
+docker run -d --name "$name-postgres" --network "$name" -e POSTGRES_PASSWORD=postgres postgres:18-alpine >/dev/null
+docker exec -d "$name-postgres" nc -lk -p 5433 -e true
+docker run -d --name "$name-pod" --network "$name" "$probe" nc -lk -p 2000 -e true >/dev/null
+postgres=$(ip "$name-postgres")
+pod=$(ip "$name-pod")
+until docker exec "$name-postgres" pg_isready -q -h "$postgres"; do sleep 1; done
+
+# Without the firewall everything is reachable, or the checks below prove nothing.
+allow connects 10001 "$postgres" 5433
+allow connects 10001 1.1.1.1 443
+
+# Twice, because Kubernetes may run it again.
+for _ in 1 2; do
+  docker run --rm --network "container:$name-pod" --user 0 --cap-drop ALL --cap-add NET_ADMIN \
+    -v "$chart/files:/firewall:ro" --entrypoint nft "$nft_image" \
+    --define "postgres=$postgres" --file /firewall/firewall.nft
+done
+
+server=10001 cloudflared=65532
+allow connects $server "$postgres" 5432
+deny connects $server "$postgres" 5433
+deny connects $server 1.1.1.1 53
+deny connects $server 1.1.1.1 443
+deny connects $server 198.41.192.167 7844
+allow connects $cloudflared 1.1.1.1 53
+allow connects $cloudflared 198.41.192.167 7844
+deny connects $cloudflared "$postgres" 5432
+deny connects $cloudflared "$postgres" 5433
+deny connects $cloudflared 1.1.1.1 443
+deny connects 0 "$postgres" 5432
+deny in_pod $server --entrypoint nft "$nft_image" flush ruleset
+
+docker run -d --name "$name" --network "container:$name-pod" --read-only --cap-drop ALL \
+  -e DATABASE_URL="postgres://postgres:postgres@$postgres/postgres" -e LISTEN=0.0.0.0:8080 \
+  -e PUBLIC_URL=https://localhost -e ADMIN_PASSWORD=0123456789abcdef "$image" >/dev/null
+for _ in $(seq 20); do
+  healthy=$(docker exec "$name" wget -q -T 3 -O - http://127.0.0.1:8080/healthz 2>/dev/null) && break
+  sleep 1
+done
+[ "${healthy-}" = ok ] || { docker logs "$name"; exit 1; }
+
+# From outside, only cloudflared's metrics.
+outside() { docker exec "$name-postgres" nc -z -w 5 "$pod" "$1"; }
+allow outside 2000
+deny outside 8080
+echo "image and firewall work"

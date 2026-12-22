@@ -13,3 +13,5 @@ Design and phases: `docs/plan.md`. Keep it current when a decision changes. Comm
 - The portal is React in `web/`, included in the server binary. Keep its dependencies few.
 - Tests, e2e included, run natively only. Other architectures are cross-compiled only for a `vX.Y.Z` tag, which must match the version in `Cargo.toml`.
 - Prefer CI over local runs for anything heavy. Every workflow job uses `runs-on: namespace-profile-basic`.
+- The `main` image deploys itself to the k2 cluster. The chart does not: `k2-gitops` holds a reviewed copy.
+- The pod's firewall in `charts/openwrt-mgmt/files/firewall.nft` is what keeps a compromised server out of the cluster. If the server needs a new connection, allow exactly that one and add it to `mise-tasks/image`.

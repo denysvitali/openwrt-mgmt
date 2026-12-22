@@ -1,0 +1,19 @@
+# Needs the CloudNativePG operator.
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: {{ .Release.Name }}-postgres
+  namespace: {{ .Release.Namespace }}
+spec:
+  instances: 1
+  # A budget for a single instance would block node drains.
+  enablePDB: false
+  imageName: {{ .Values.postgres.image }}
+  bootstrap:
+    initdb:
+      database: openwrt_mgmt
+      owner: openwrt_mgmt
+  storage:
+    {{- toYaml .Values.postgres.storage | nindent 4 }}
+  resources:
+    {{- toYaml .Values.postgres.resources | nindent 4 }}

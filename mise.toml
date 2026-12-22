@@ -1,10 +1,12 @@
 min_version = "2026.10.0"
 
 [tools]
+# The Dockerfile repeats the versions of rust, buf and node.
 rust = { version = "1.100.1", profile = "minimal", components = "rustfmt,clippy,rust-src", targets = "aarch64-unknown-linux-musl,x86_64-unknown-linux-musl" }
 zig = "0.17.1"
 buf = "1.76.0"
 node = "24.24.0"
+helm = "4.3.1"
 
 [tasks.web]
 description = "Build the portal, which the server includes when it is compiled"
