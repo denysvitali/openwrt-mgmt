@@ -1,0 +1,10 @@
+#!/bin/sh
+[ -s "$IPKG_INSTROOT/lib/functions.sh" ] || exit 0
+. "$IPKG_INSTROOT/lib/functions.sh"
+export pkgname=openwrt-mgmt-agent
+default_prerm
+# Without the agent, nothing would revert an unconfirmed config anymore.
+if [ -z "$IPKG_INSTROOT" ] && /usr/sbin/openwrt-mgmt-agent recover 2>&1 | grep -q RolledBack; then
+	/sbin/reload_config
+fi
+exit 0

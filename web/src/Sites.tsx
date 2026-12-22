@@ -51,9 +51,9 @@ export function Sites({ sites, act }: { sites: Site[]; act: Act }) {
         <section>
           <h2>Add a router to {added.site}</h2>
           <p>
-            Install the agent on the router, then run this there. The token
-            works for one hour and is shown only once. The router then shows up
-            in the list above, where you approve it.
+            Install the agent package on the router, then run this there. The
+            token works for one hour and is shown only once. The router then
+            shows up in the list above, where you approve it.
           </p>
           <pre>{commands(added.token)}</pre>
           <button type="button" onClick={() => setAdded(undefined)}>
@@ -70,7 +70,5 @@ function commands({ url, token }: EnrollmentToken) {
 uci set openwrt-mgmt.agent.token='${token}'
 uci set openwrt-mgmt.agent.enabled='1'
 uci commit openwrt-mgmt
-/etc/init.d/openwrt-mgmt-recover enable
-/etc/init.d/openwrt-mgmt enable
 /etc/init.d/openwrt-mgmt restart`;
 }

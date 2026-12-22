@@ -6,7 +6,7 @@ Status: the router agent applies config and reverts it if the router loses conta
 
 ## Development
 
-Install [mise](https://mise.jdx.dev) and a C compiler. The VM test also needs QEMU (`apt install qemu-system-x86`).
+Install [mise](https://mise.jdx.dev) and a C compiler. The VM test also needs QEMU (`apt install qemu-system-x86`) and Docker.
 
 ```sh
 mise install
@@ -26,4 +26,15 @@ For a database: `docker run -d -p 5432:5432 -e POSTGRES_PASSWORD=postgres postgr
 with TLS and WebSocket support in front, and do not expose it directly.
 
 Pushing a `vX.Y.Z` tag runs the tests, then publishes the agent for all architectures.
-The archives are for first installs: unpacking one over an existing install resets `/etc/config/openwrt-mgmt`.
+
+## Installing the agent
+
+Needs OpenWrt 25.12. Copy the package for the architecture in `/etc/apk/arch` from the
+[releases](https://github.com/denysvitali/openwrt-mgmt/releases) to the router's `/tmp`, then:
+
+```sh
+apk add --allow-untrusted /tmp/openwrt-mgmt-agent-*.apk # not signed yet
+```
+
+The portal shows what to run next under "Add router". The same command upgrades the agent and keeps its settings.
+A firmware upgrade removes the package but keeps the settings and the router's identity, so install it again afterwards.

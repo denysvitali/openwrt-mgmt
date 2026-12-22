@@ -18,5 +18,7 @@ fetch squashfs-rootfs.img.gz 31e57a8288e8a5c97d0e6305cadde4f718a7ecd1571f3d2025f
 # The image carries trailing metadata that gzip warns about (exit code 2).
 gunzip -c "$cache/rootfs.img.gz" >"$cache/rootfs.img" || [ $? -eq 2 ]
 
-mise run agent build x86_64
+# Two releases, to test the upgrade.
+mise run agent package x86_64 1
+mise run agent package x86_64 2
 cargo test --locked -p openwrt-mgmt-e2e --test vm -- --ignored --nocapture

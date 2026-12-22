@@ -56,6 +56,15 @@ fn router_survives_bad_config_and_power_loss() {
         vm.run("grep VmRSS /proc/$(pidof openwrt-mgmt-agent)/status")
     );
 
+    // An upgrade keeps the settings and restarts the agent.
+    let settings = vm.run("cat /etc/config/openwrt-mgmt");
+    let old = vm.run("pidof openwrt-mgmt-agent");
+    vm.add_package(&root, 2);
+    vm.ok("apk info -v | grep -x 'openwrt-mgmt-agent-.*-r2'");
+    assert_eq!(vm.run("cat /etc/config/openwrt-mgmt"), settings);
+    vm.eventually("pidof openwrt-mgmt-agent");
+    assert_ne!(vm.run("pidof openwrt-mgmt-agent"), old);
+
     // Losing WAN is reverted, although the server would confirm.
     server.desire(apply(2, true), true);
     let failure = server.wait_for(APPLY, |s| s.last_failure.is_some());
@@ -72,10 +81,7 @@ fn router_survives_bad_config_and_power_loss() {
 
     // The same, with the power cut while the bad config is live.
     server.desire(apply(3, true), true);
-    let deadline = Instant::now() + COMMAND;
-    while !vm.run("uci get network.wan.proto").contains("none") {
-        assert!(Instant::now() < deadline, "revision 3 never went live");
-    }
+    vm.wait_until_wan_is_cut();
     drop(vm);
     let mut vm = boot();
     let failure = server.wait_for(APPLY, |s| {
@@ -98,6 +104,14 @@ fn router_survives_bad_config_and_power_loss() {
         .strip_prefix(original)
         .unwrap_or_else(|| panic!("{now}"));
     assert!(added.trim_start().starts_with("config interface 'guest'"));
+
+    // Removing the agent does not leave an unconfirmed config behind.
+    server.desire(apply(4, true), true);
+    vm.wait_until_wan_is_cut();
+    vm.ok("apk del openwrt-mgmt-agent");
+    assert!(vm.run("uci get network.wan.proto").contains("dhcp"));
+    vm.eventually("ifstatus wan | grep '\"up\": true'");
+    vm.ok("! pidof openwrt-mgmt-agent && ! ls /etc/rc.d/*openwrt-mgmt*");
 }
 
 /// Adds a guest network and optionally cuts the uplink.
@@ -130,28 +144,11 @@ fn apply(revision: u64, cut_wan: bool) -> Apply {
 }
 
 fn install(vm: &mut Vm, root: &Path, server: &FakeServer) {
-    let files = root.join("openwrt/files");
-    let binary = "target/x86_64/x86_64-unknown-linux-musl/agent/openwrt-mgmt-agent";
-    let mut content = vec![
-        (
-            "/usr/sbin/openwrt-mgmt-agent",
-            fs::read(root.join(binary)).unwrap(),
-        ),
-        ("/etc/mgmt-ca.pem", server.ca_pem.clone().into_bytes()),
-    ];
-    for path in [
-        "/etc/init.d/openwrt-mgmt",
-        "/etc/init.d/openwrt-mgmt-recover",
-        "/etc/config/openwrt-mgmt",
-    ] {
-        content.push((path, fs::read(files.join(&path[1..])).unwrap()));
-    }
-    for (path, bytes) in content {
-        let port = serve_file(bytes);
-        // The first boot formats the overlay, and the network is up long after the prompt.
-        vm.eventually(&format!("wget -qO {path} http://{HOST}:{port}/"));
-    }
-    vm.ok("chmod +x /usr/sbin/openwrt-mgmt-agent /etc/init.d/openwrt-mgmt*");
+    // The first boot formats the overlay, and the network is up long after the prompt.
+    vm.download("/etc/mgmt-ca.pem", server.ca_pem.clone().into_bytes());
+    // Where the README sends people to pick a package.
+    vm.ok("grep -x x86_64 /etc/apk/arch");
+    vm.add_package(root, 1);
     vm.ok("uci set openwrt-mgmt.agent.enabled=1");
     vm.ok("uci set openwrt-mgmt.agent.ca=/etc/mgmt-ca.pem");
     vm.ok(&format!(
@@ -159,7 +156,6 @@ fn install(vm: &mut Vm, root: &Path, server: &FakeServer) {
         server.port
     ));
     vm.ok("uci commit openwrt-mgmt");
-    vm.ok("/etc/init.d/openwrt-mgmt-recover enable && /etc/init.d/openwrt-mgmt enable");
 }
 
 /// Answers every HTTP request with `body`.
@@ -283,6 +279,27 @@ impl Vm {
         .unwrap();
         self.expect("@@START\n", COMMAND);
         self.expect(" @@END", COMMAND)
+    }
+
+    fn download(&mut self, path: &str, content: Vec<u8>) {
+        let port = serve_file(content);
+        self.eventually(&format!("wget -qO {path} http://{HOST}:{port}/"));
+    }
+
+    /// Installs the agent, or upgrades it.
+    fn add_package(&mut self, root: &Path, release: u32) {
+        let version = env!("CARGO_PKG_VERSION");
+        let name = format!("openwrt-mgmt-agent-{version}-r{release}-x86_64.apk");
+        let package = fs::read(root.join("target/dist").join(name)).unwrap();
+        self.download("/tmp/agent.apk", package);
+        self.ok("apk add --allow-untrusted /tmp/agent.apk");
+    }
+
+    fn wait_until_wan_is_cut(&mut self) {
+        let deadline = Instant::now() + COMMAND;
+        while !self.run("uci get network.wan.proto").contains("none") {
+            assert!(Instant::now() < deadline, "the config never went live");
+        }
     }
 
     fn ok(&mut self, command: &str) {

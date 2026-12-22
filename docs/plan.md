@@ -51,7 +51,7 @@ router: agent (procd) --outbound WSS--> server (axum) --> Postgres
     crates/server   device endpoint, portal API, renderer, migrations
     web/            portal, a React app
     crates/e2e      fake server, OpenWrt VM test
-    openwrt/        files installed on the router
+    openwrt/        files and scripts of the router package
 
 ### The server renders, the agent stays dumb
 
@@ -128,7 +128,7 @@ Status: works in the VM, with 1.6 MB RSS on x86-64. Left: a real MIPS router.
 Done when: a config that kills WAN reverts by itself, also after power is pulled at each step of the transaction; size and RSS are measured on the router.
 
 **1. Enrollment and inventory.** Protocol, device keys, tokens, approval, online/offline, device list.
-Status: built and tested with the real agent. Left: the apk package, so far the agent is unpacked from an archive.
+Status: works in CI, with the package installed, upgraded and removed on the VM. Packages are not signed until phase 3.
 Done when: a new router appears after installing one package and entering one token, and reconnects after server and router restarts.
 
 **2. Config.** SSIDs and radios first, then DHCP reservations, then networks/VLANs (the riskiest, so last). Diff preview, revisions, drift, revert.

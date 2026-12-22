@@ -2,6 +2,7 @@
 #MISE description="Build or package the agent for one architecture"
 #USAGE arg "<action>" { choices "build" "package" }
 #USAGE arg "<arch>" { choices "x86_64" "mips" "mipsel" "aarch64" }
+#USAGE arg "[release]" help="Package release, to tell builds of one version apart" default="1"
 set -euo pipefail
 
 action=$usage_action arch=$usage_arch
@@ -31,12 +32,45 @@ echo "$arch: $size bytes"
 ((size <= 3 * 1024 * 1024)) || { echo "over the 3 MiB budget" >&2; exit 1; }
 
 if [[ $action == package ]]; then
-  # Unpacks onto a router's root directory.
+  # OpenWrt's names. One static binary runs on all of them, but apk only installs an exact match.
+  case $arch in
+    mips*) packages=("${arch}_24kc") ;;
+    aarch64) packages=(aarch64_generic aarch64_cortex-a53 aarch64_cortex-a72 aarch64_cortex-a76) ;;
+    *) packages=("$arch") ;;
+  esac
+  version=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$root/Cargo.toml")-r$usage_release
+  name=openwrt-mgmt-agent
   dist=$root/target/dist
   stage=$(mktemp -d)
   trap 'rm -rf "$stage"' EXIT
-  mkdir -p "$dist"
+  chmod 755 "$stage"
+  mkdir -p "$dist" "$stage/lib/apk/packages"
   cp -r "$root/openwrt/files/." "$stage"
-  install -D -m 755 "$bin" "$stage/usr/sbin/openwrt-mgmt-agent"
-  tar -C "$stage" --owner=0 --group=0 --mode=go-w -czf "$dist/openwrt-mgmt-agent-$arch.tar.gz" etc lib usr
+  install -D -m 755 "$bin" "$stage/usr/sbin/$name"
+  chmod -R u=rwX,go=rX "$stage"
+  (cd "$stage" && find . -type f -printf '/%P\n' | sort) >"$stage/lib/apk/packages/$name.list"
+  # In a container, because the package records who owns the files.
+  docker run --rm -i -v "$stage:/stage:ro" -v "$root/openwrt/scripts:/scripts:ro" -v "$dist:/dist" \
+    alpine:3.25.1@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e \
+    sh -eu -s "$name" "$version" "$(id -u):$(id -g)" "${packages[@]}" <<'EOF'
+name=$1 version=$2 owner=$3
+shift 3
+cp -r /stage /files
+for arch; do
+  out=/dist/$name-$version-$arch.apk
+  apk mkpkg --files /files --output "$out" \
+    --info "name:$name" --info "version:$version" --info "arch:$arch" --info "depends:ca-bundle" \
+    --info "description:Lets an openwrt-mgmt server manage this router" \
+    --info "url:https://github.com/denysvitali/openwrt-mgmt" \
+    --script post-install:/scripts/post-install --script post-upgrade:/scripts/post-install \
+    --script pre-deinstall:/scripts/pre-deinstall
+  apk adbdump "$out" >/tmp/dump
+  if grep -E '(user|group): ' /tmp/dump | grep -qv ': root$' || grep -q xattrs: /tmp/dump; then
+    echo "$out has files that do not belong to root, or have extra attributes" >&2
+    exit 1
+  fi
+  chown "$owner" "$out"
+  echo "$out"
+done
+EOF
 fi
