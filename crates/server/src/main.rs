@@ -1,4 +1,4 @@
-use openwrt_mgmt_server::{App, MIGRATOR, router};
+use openwrt_mgmt_server::{App, MIGRATOR, metrics, router};
 use sqlx::PgPool;
 use std::error::Error;
 use tokio::net::TcpListener;
@@ -11,7 +11,10 @@ The server is configured through environment variables:
   PUBLIC_URL      https:// address of the reverse proxy in front of this server
   INTERNAL_URL    second https:// address for the portal, not for routers [none]
   ADMIN_PASSWORD  portal login, at least 16 characters
-  LISTEN          address to listen on, plain HTTP [127.0.0.1:8080]";
+  ENCRYPTION_KEY  protects stored Wi-Fi passwords, needed to configure routers:
+                  openssl rand -hex 32
+  LISTEN          address to listen on, plain HTTP [127.0.0.1:8080]
+  METRICS_LISTEN  address for Prometheus metrics, without a login [none]";
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
@@ -35,7 +38,22 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     let db = PgPool::connect(&database).await?;
     MIGRATOR.run(&db).await?;
-    let app = App::new(db, &url, internal_url.as_deref(), &password)?;
+    let encryption_key = std::env::var("ENCRYPTION_KEY").ok();
+    if encryption_key.is_none() {
+        tracing::warn!("ENCRYPTION_KEY is not set, routers cannot be configured");
+    }
+    let app = App::new(
+        db,
+        &url,
+        internal_url.as_deref(),
+        &password,
+        encryption_key.as_deref(),
+    )?;
+    if let Ok(address) = std::env::var("METRICS_LISTEN") {
+        let listener = TcpListener::bind(&address).await?;
+        let metrics = metrics(app.clone());
+        tokio::spawn(async move { axum::serve(listener, metrics).await });
+    }
     let listener = TcpListener::bind(&listen).await?;
     tracing::info!("listening on {listen}");
 

@@ -1,0 +1,754 @@
+//! Checks settings and turns them into the UCI sections of one router.
+//!
+//! The router's own `lan` and `wan` are never touched. Extra networks are
+//! bridges of their own on a VLAN of the LAN device. All sections created here
+//! have names starting with `mg` and the id of what they stand for.
+
+use openwrt_mgmt_proto::settings::{
+    Band, DeviceSettings, Network, Radio, Security, SiteSettings, Wifi,
+};
+use openwrt_mgmt_proto::v1::{
+    Option as UciOption, Package, Report, Section, StringList, option::Value,
+};
+use std::collections::{BTreeMap, BTreeSet};
+use std::net::Ipv4Addr;
+
+type Result<T> = std::result::Result<T, String>;
+
+const MAX_ITEMS: usize = 256;
+
+/// Checks what came from the portal, numbers new items and fills in the
+/// passwords the portal does not know.
+pub fn check_site(mut new: SiteSettings, old: &SiteSettings) -> Result<SiteSettings> {
+    let country = &new.country;
+    if !(country.is_empty()
+        || country.len() == 2 && country.bytes().all(|b| b.is_ascii_uppercase()))
+    {
+        return Err("The country is a code of two capital letters, such as CH".into());
+    }
+    if [new.wifi.len(), new.networks.len(), new.reservations.len()]
+        .into_iter()
+        .any(|n| n > MAX_ITEMS)
+    {
+        return Err(format!("At most {MAX_ITEMS} entries of each kind"));
+    }
+
+    new.last_id = old.last_id;
+    let mut last = old.last_id;
+    let mut number = |id: &mut u32, known: Vec<u32>| {
+        if *id == 0 {
+            last += 1;
+            *id = last;
+            Ok(())
+        } else if known.contains(id) {
+            Ok(())
+        } else {
+            Err("Someone else changed these settings, reload the page".to_string())
+        }
+    };
+    let mut ids = BTreeSet::new();
+    for n in &mut new.networks {
+        number(&mut n.id, old.networks.iter().map(|o| o.id).collect())?;
+        ids.insert(n.id);
+    }
+    for w in &mut new.wifi {
+        number(&mut w.id, old.wifi.iter().map(|o| o.id).collect())?;
+        ids.insert(w.id);
+    }
+    for r in &mut new.reservations {
+        number(&mut r.id, old.reservations.iter().map(|o| o.id).collect())?;
+        ids.insert(r.id);
+    }
+    new.last_id = last;
+    if ids.len() != new.networks.len() + new.wifi.len() + new.reservations.len() {
+        return Err("The same entry was sent twice".into());
+    }
+
+    let mut subnets: Vec<(Subnet, &str)> = Vec::new();
+    let mut vlans = BTreeSet::new();
+    for n in &mut new.networks {
+        n.name = name(&n.name, "A network")?;
+        if !(2..=4094).contains(&n.vlan) {
+            return Err(format!("{}: the VLAN is a number from 2 to 4094", n.name));
+        }
+        if !vlans.insert(n.vlan) {
+            return Err(format!("{}: VLAN {} is used twice", n.name, n.vlan));
+        }
+        n.address = n.address.trim().into();
+    }
+    for n in &new.networks {
+        let subnet = Subnet::parse(&n.address)
+            .filter(|s| (16..=29).contains(&s.prefix) && s.address.is_private() && s.is_host())
+            .ok_or_else(|| {
+                format!(
+                    "{}: the address must be private and look like 10.0.20.1/24",
+                    n.name
+                )
+            })?;
+        if let Some((_, other)) = subnets.iter().find(|(s, _)| s.overlaps(&subnet)) {
+            return Err(format!("{} and {other} overlap", n.name));
+        }
+        subnets.push((subnet, &n.name));
+    }
+
+    for w in &mut new.wifi {
+        if w.ssid.is_empty() || w.ssid.len() > 32 || w.ssid.chars().any(char::is_control) {
+            return Err("A Wi-Fi name has 1 to 32 characters".into());
+        }
+        let ssid = &w.ssid;
+        if w.security() == Security::Unspecified {
+            return Err(format!("{ssid}: choose the security"));
+        }
+        if w.security() == Security::Open {
+            w.password.clear();
+        } else if w.password.is_empty() {
+            let known = old.wifi.iter().find(|o| o.id == w.id);
+            w.password = known.map(|o| o.password.clone()).unwrap_or_default();
+        }
+        let password = w.password.as_bytes();
+        if w.security() != Security::Open
+            && !((8..=63).contains(&password.len())
+                && password.iter().all(|b| (b' '..=b'~').contains(b)))
+        {
+            return Err(format!(
+                "{ssid}: the password needs 8 to 63 letters, digits or symbols, without accents"
+            ));
+        }
+        w.bands.sort();
+        w.bands.dedup();
+        if w.bands.is_empty() || w.bands().any(|b| b == Band::Unspecified) {
+            return Err(format!("{ssid}: choose at least one band"));
+        }
+        if w.bands().any(|b| b == Band::Band6g)
+            && !matches!(w.security(), Security::Wpa3 | Security::Wpa2Wpa3)
+        {
+            return Err(format!("{ssid}: 6 GHz needs WPA3"));
+        }
+        if w.network != 0 && !new.networks.iter().any(|n| n.id == w.network) {
+            return Err(format!("{ssid}: its network does not exist"));
+        }
+    }
+
+    let (mut macs, mut ips) = (BTreeSet::new(), BTreeSet::new());
+    for r in &mut new.reservations {
+        r.name = r.name.trim().into();
+        let label = r.name.len() <= 63
+            && !r.name.starts_with('-')
+            && (r.name.bytes()).all(|b| b.is_ascii_alphanumeric() || b == b'-');
+        if r.name.is_empty() || !label {
+            return Err("A reservation's name has letters, digits and dashes only".into());
+        }
+        r.mac = mac(&r.mac).ok_or(format!(
+            "{}: a MAC address looks like 02:00:00:aa:bb:cc",
+            r.name
+        ))?;
+        let ip: Ipv4Addr = (r.ip.trim().parse())
+            .map_err(|_| format!("{}: an IP address looks like 192.168.1.20", r.name))?;
+        r.ip = ip.to_string();
+        if !macs.insert(r.mac.clone()) || !ips.insert(ip) {
+            return Err(format!("{}: its MAC or IP address is used twice", r.name));
+        }
+    }
+    Ok(new)
+}
+
+pub fn check_device(settings: &DeviceSettings) -> Result<()> {
+    let mut names = BTreeSet::new();
+    for radio in &settings.radios {
+        let channel: std::result::Result<u8, _> = radio.channel.parse();
+        let known = ["", "auto"].contains(&radio.channel.as_str());
+        if !known && !channel.is_ok_and(|c| (1..=233).contains(&c)) {
+            return Err("The channel is not valid".into());
+        }
+        if ![0, 20, 40, 80, 160, 320].contains(&radio.width) {
+            return Err("The channel width is not valid".into());
+        }
+        if !names.insert(&radio.name) || names.len() > 16 {
+            return Err("The list of radios is not valid".into());
+        }
+    }
+    Ok(())
+}
+
+fn name(name: &str, what: &str) -> Result<String> {
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > 32 || name.chars().any(char::is_control) {
+        return Err(format!("{what} needs a name of 1 to 32 characters"));
+    }
+    Ok(name.into())
+}
+
+fn mac(text: &str) -> Option<String> {
+    let parts: Vec<&str> = text.trim().split([':', '-']).collect();
+    let valid = parts.len() == 6
+        && (parts.iter()).all(|p| p.len() == 2 && p.bytes().all(|b| b.is_ascii_hexdigit()));
+    valid.then(|| parts.join(":").to_ascii_lowercase())
+}
+
+#[derive(Clone, Copy)]
+struct Subnet {
+    address: Ipv4Addr,
+    prefix: u32,
+}
+
+impl Subnet {
+    fn parse(text: &str) -> Option<Self> {
+        let (address, prefix) = text.split_once('/')?;
+        Some(Self {
+            address: address.parse().ok()?,
+            prefix: prefix.parse().ok().filter(|p| (1..=32).contains(p))?,
+        })
+    }
+
+    fn overlaps(&self, other: &Self) -> bool {
+        let shift = 32 - self.prefix.min(other.prefix);
+        self.address.to_bits() >> shift == other.address.to_bits() >> shift
+    }
+
+    /// Neither the first nor the last address, which have a special meaning.
+    fn is_host(&self) -> bool {
+        let mask = u32::MAX >> self.prefix;
+        let host = self.address.to_bits() & mask;
+        host != 0 && host != mask
+    }
+}
+
+/// What a router should have. `owned` is what it got last time, `gateways` how
+/// many routers of the site are not access points.
+pub fn render(
+    site: &SiteSettings,
+    device: &DeviceSettings,
+    router: &Report,
+    owned: &[Package],
+    gateways: usize,
+) -> Result<Vec<Package>> {
+    let mut out = Output::default();
+    if gateways > 1
+        && !device.access_point
+        && !(site.networks.is_empty() && site.reservations.is_empty())
+    {
+        return Err(
+            "This site has several gateways. Make all but one of them access points.".into(),
+        );
+    }
+    for network in &site.networks {
+        add_network(&mut out, network, device, router)?;
+    }
+    if !device.access_point {
+        for r in &site.reservations {
+            let options = [("name", &r.name), ("mac", &r.mac), ("ip", &r.ip)];
+            let options = options.map(|(k, v)| (k, one(v)));
+            out.add("dhcp", "host", format!("mgh{}", r.id), options);
+        }
+    }
+    for radio in &router.radios {
+        add_radio(&mut out, radio, site, device, router, owned);
+    }
+    let packages = out.0.into_iter();
+    Ok(packages
+        .map(|(name, sections)| Package {
+            name: name.into(),
+            sections,
+        })
+        .collect())
+}
+
+#[derive(Default)]
+struct Output(BTreeMap<&'static str, Vec<Section>>);
+
+impl Output {
+    fn add<'a>(
+        &mut self,
+        package: &'static str,
+        kind: &str,
+        name: String,
+        options: impl IntoIterator<Item = (&'a str, Value)>,
+    ) {
+        let options = options.into_iter().map(|(name, value)| UciOption {
+            name: name.into(),
+            value: Some(value),
+        });
+        self.0.entry(package).or_default().push(Section {
+            r#type: kind.into(),
+            name,
+            adopt: false,
+            options: options.collect(),
+        });
+    }
+
+    /// Replaces a section the router already has.
+    fn adopt(&mut self, package: &'static str, section: &Section, options: BTreeMap<&str, Value>) {
+        self.add(package, &section.r#type, section.name.clone(), options);
+        if let Some(added) = self.0.get_mut(package).and_then(|s| s.last_mut()) {
+            added.adopt = true;
+        }
+    }
+}
+
+fn one(value: impl ToString) -> Value {
+    Value::Scalar(value.to_string())
+}
+
+fn many<const N: usize>(values: [&str; N]) -> Value {
+    Value::List(StringList {
+        values: values.map(String::from).into(),
+    })
+}
+
+fn add_network(
+    out: &mut Output,
+    network: &Network,
+    device: &DeviceSettings,
+    router: &Report,
+) -> Result<()> {
+    let id = network.id;
+    let (interface, bridge) = (format!("mg{id}"), format!("br-mg{id}"));
+    let lan = &router.lan_device;
+    if lan.is_empty() {
+        return Err("This router has no LAN to add networks to".into());
+    }
+    if lan.contains('.') {
+        return Err("This router's LAN already uses VLANs, so networks cannot be added".into());
+    }
+    let subnet = Subnet::parse(&network.address).ok_or("A network has no valid address")?;
+    if !device.access_point
+        && let Some(lan) = Subnet::parse(&router.lan_address)
+        && lan.overlaps(&subnet)
+    {
+        return Err(format!("{} overlaps with this router's LAN", network.name));
+    }
+
+    let port = format!("{lan}.{}", network.vlan);
+    out.add(
+        "network",
+        "device",
+        format!("mgb{id}"),
+        [
+            ("name", one(&bridge)),
+            ("type", one("bridge")),
+            ("ports", many([&port])),
+            ("bridge_empty", one(1)),
+        ],
+    );
+    let mut options = vec![("device", one(&bridge))];
+    if device.access_point {
+        options.push(("proto", one("none")));
+        out.add("network", "interface", interface, options);
+        return Ok(());
+    }
+    options.push(("proto", one("static")));
+    options.push(("ipaddr", many([&network.address])));
+    out.add("network", "interface", interface.clone(), options);
+
+    let size = 1u32 << (32 - subnet.prefix);
+    out.add(
+        "dhcp",
+        "dhcp",
+        interface.clone(),
+        [
+            ("interface", one(&interface)),
+            ("start", one(size * 2 / 5)),
+            ("limit", one(size / 2)),
+            ("leasetime", one("12h")),
+        ],
+    );
+
+    let policy = if network.reaches_lan {
+        "ACCEPT"
+    } else {
+        "REJECT"
+    };
+    out.add(
+        "firewall",
+        "zone",
+        format!("mgz{id}"),
+        [
+            ("name", one(&interface)),
+            ("network", many([&interface])),
+            ("input", one(policy)),
+            ("output", one("ACCEPT")),
+            ("forward", one("REJECT")),
+        ],
+    );
+    let mut forward = |section: String, to: &str| {
+        let options = [("src", one(&interface)), ("dest", one(to))];
+        out.add("firewall", "forwarding", section, options);
+    };
+    forward(format!("mgf{id}"), "wan");
+    if network.reaches_lan {
+        forward(format!("mgl{id}"), "lan");
+        return Ok(());
+    }
+    // Everything else on the router itself stays out of reach.
+    for (section, what, proto, port) in [
+        (format!("mgd{id}"), "DNS", many(["tcp", "udp"]), 53),
+        (format!("mge{id}"), "DHCP", many(["udp"]), 67),
+    ] {
+        out.add(
+            "firewall",
+            "rule",
+            section,
+            [
+                ("name", one(format!("{interface} {what}"))),
+                ("src", one(&interface)),
+                ("proto", proto),
+                ("dest_port", one(port)),
+                ("target", one("ACCEPT")),
+            ],
+        );
+    }
+    Ok(())
+}
+
+fn scalar<'a>(section: &'a Section, option: &str) -> &'a str {
+    let found = section.options.iter().find(|o| o.name == option);
+    match found.and_then(|o| o.value.as_ref()) {
+        Some(Value::Scalar(value)) => value,
+        _ => "",
+    }
+}
+
+fn add_radio(
+    out: &mut Output,
+    radio: &Section,
+    site: &SiteSettings,
+    device: &DeviceSettings,
+    router: &Report,
+    owned: &[Package],
+) {
+    let band = match scalar(radio, "band") {
+        "2g" => Band::Band2g,
+        "5g" => Band::Band5g,
+        "6g" => Band::Band6g,
+        _ => return,
+    };
+    let none = Radio::default();
+    let wanted = device.radios.iter().find(|r| r.name == radio.name);
+    let wanted = wanted.unwrap_or(&none);
+    let wifi: Vec<&Wifi> = (site.wifi.iter())
+        .filter(|w| !w.disabled && !device.without_wifi && w.bands().any(|b| b == band))
+        .collect();
+    let untouched = wanted.channel.is_empty() && wanted.width == 0 && !wanted.disabled;
+    if wifi.is_empty() && untouched {
+        return;
+    }
+
+    let mut options = current_options(radio);
+    if !site.country.is_empty() {
+        options.insert("country", one(&site.country));
+    }
+    if !wanted.channel.is_empty() {
+        options.insert("channel", one(&wanted.channel));
+    }
+    if wanted.width != 0 {
+        // For example HE80: the generation and the width.
+        let mode = scalar(radio, "htmode").trim_end_matches(|c: char| !c.is_ascii_alphabetic());
+        let mode = if mode.is_empty() { "HT" } else { mode };
+        options.insert("htmode", one(format!("{mode}{}", wanted.width)));
+    }
+    let was_off = scalar(radio, "disabled") == "1";
+    options.remove("disabled");
+    if wanted.disabled {
+        options.insert("disabled", one(1));
+    }
+    out.adopt("wireless", radio, options);
+    if wanted.disabled {
+        return;
+    }
+
+    // Turning on a radio must not put an open network on the air that was
+    // configured but dormant, such as the default "OpenWrt" one.
+    for other in &router.other_wifi {
+        let open = ["", "none"].contains(&scalar(other, "encryption"));
+        if scalar(other, "device") == radio.name
+            && open
+            && was_off
+            && scalar(other, "disabled") != "1"
+        {
+            let mut options = current_options(other);
+            options.insert("disabled", one(1));
+            out.adopt("wireless", other, options);
+        }
+    }
+    // Those from last time belong to the server now, so the router no longer
+    // reports them among the others.
+    let taken = (owned.iter().filter(|p| p.name == "wireless"))
+        .flat_map(|p| &p.sections)
+        .filter(|s| s.adopt && s.r#type == "wifi-iface" && scalar(s, "device") == radio.name);
+    out.0.entry("wireless").or_default().extend(taken.cloned());
+
+    for w in wifi {
+        let network = match w.network {
+            0 => "lan".into(),
+            id => format!("mg{id}"),
+        };
+        let encryption = match w.security() {
+            Security::Open | Security::Unspecified => "none",
+            _ if band == Band::Band6g => "sae",
+            Security::Wpa2 => "psk2",
+            Security::Wpa2Wpa3 => "sae-mixed",
+            Security::Wpa3 => "sae",
+        };
+        let mut options = vec![
+            ("device", one(&radio.name)),
+            ("mode", one("ap")),
+            ("network", one(network)),
+            ("ssid", one(&w.ssid)),
+            ("encryption", one(encryption)),
+        ];
+        if w.security() != Security::Open {
+            options.push(("key", one(&w.password)));
+        }
+        if w.hidden {
+            options.push(("hidden", one(1)));
+        }
+        if w.isolate {
+            options.push(("isolate", one(1)));
+        }
+        let name = format!("mgw{}_{}", w.id, radio.name);
+        out.add("wireless", "wifi-iface", name, options);
+    }
+}
+
+fn current_options(section: &Section) -> BTreeMap<&str, Value> {
+    let options = section.options.iter();
+    options
+        .filter_map(|o| Some((o.name.as_str(), o.value.clone()?)))
+        .collect()
+}
+
+/// What changes, as lines of `package.section.option='value'`. Removed lines
+/// come first in each section.
+pub fn diff(old: &[Package], new: &[Package]) -> Vec<(bool, String)> {
+    let (old, new) = (lines(old), lines(new));
+    let keys: BTreeSet<_> = old.keys().chain(new.keys()).collect();
+    let mut out = Vec::new();
+    for key in keys {
+        let (before, after) = (old.get(key), new.get(key));
+        if before == after {
+            continue;
+        }
+        let show = |value: &String| match key.ends_with(".key") {
+            true => format!("{key}='(hidden)'"),
+            false => format!("{key}={value}"),
+        };
+        out.extend(before.map(|v| (false, show(v))));
+        out.extend(after.map(|v| (true, show(v))));
+    }
+    out
+}
+
+fn lines(packages: &[Package]) -> BTreeMap<String, String> {
+    let mut lines = BTreeMap::new();
+    for package in packages {
+        for section in &package.sections {
+            let path = format!("{}.{}", package.name, section.name);
+            for option in &section.options {
+                let value = match &option.value {
+                    Some(Value::Scalar(v)) => format!("'{v}'"),
+                    Some(Value::List(l)) => format!("'{}'", l.values.join("' '")),
+                    None => continue,
+                };
+                lines.insert(format!("{path}.{}", option.name), value);
+            }
+            lines.insert(path, section.r#type.clone());
+        }
+    }
+    lines
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use openwrt_mgmt_proto::settings::Reservation;
+
+    fn section(kind: &str, name: &str, options: &[(&str, &str)]) -> Section {
+        Section {
+            r#type: kind.into(),
+            name: name.into(),
+            adopt: false,
+            options: (options.iter())
+                .map(|(k, v)| UciOption {
+                    name: k.to_string(),
+                    value: Some(one(v)),
+                })
+                .collect(),
+        }
+    }
+
+    fn router() -> Report {
+        let radio = |name, band, mode| {
+            section(
+                "wifi-device",
+                name,
+                &[
+                    ("type", "mac80211"),
+                    ("path", "platform/soc/x"),
+                    ("band", band),
+                    ("channel", "36"),
+                    ("htmode", mode),
+                    ("disabled", "1"),
+                ],
+            )
+        };
+        let default = |name, device| {
+            section(
+                "wifi-iface",
+                name,
+                &[
+                    ("device", device),
+                    ("ssid", "OpenWrt"),
+                    ("encryption", "none"),
+                ],
+            )
+        };
+        Report {
+            radios: vec![radio("radio0", "2g", "HE20"), radio("radio1", "5g", "HE80")],
+            other_wifi: vec![
+                default("default_radio0", "radio0"),
+                default("default_radio1", "radio1"),
+            ],
+            lan_device: "br-lan".into(),
+            lan_address: "192.168.1.1/24".into(),
+            ..Default::default()
+        }
+    }
+
+    fn site() -> SiteSettings {
+        let wifi = |ssid: &str, network, bands: &[Band]| Wifi {
+            ssid: ssid.into(),
+            password: "correct horse".into(),
+            security: Security::Wpa2Wpa3.into(),
+            bands: bands.iter().map(|b| *b as i32).collect(),
+            network,
+            ..Default::default()
+        };
+        let mut site = SiteSettings {
+            country: "CH".into(),
+            wifi: vec![wifi("Home", 0, &[Band::Band5g])],
+            networks: vec![Network {
+                name: "Guests".into(),
+                vlan: 20,
+                address: "10.0.20.1/24".into(),
+                ..Default::default()
+            }],
+            reservations: vec![Reservation {
+                name: "tv".into(),
+                mac: "02-00-00-AA-BB-CC".into(),
+                ip: "192.168.1.20".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        site = check_site(site, &SiteSettings::default()).unwrap();
+        let mut guests = wifi("Guests", site.networks[0].id, &[Band::Band5g]);
+        guests.isolate = true;
+        let old = site.clone();
+        site.wifi.push(guests);
+        check_site(site, &old).unwrap()
+    }
+
+    fn text(packages: &[Package]) -> String {
+        let lines = lines(packages).into_iter();
+        lines.map(|(k, v)| format!("{k}={v}\n")).collect()
+    }
+
+    #[test]
+    fn renders_a_gateway() {
+        let packages = render(&site(), &Default::default(), &router(), &[], 1).unwrap();
+        assert_eq!(text(&packages), include_str!("golden/gateway.txt"));
+    }
+
+    #[test]
+    fn renders_an_access_point() {
+        let device = DeviceSettings {
+            access_point: true,
+            radios: vec![Radio {
+                name: "radio1".into(),
+                channel: "100".into(),
+                width: 40,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let packages = render(&site(), &device, &router(), &[], 1).unwrap();
+        assert_eq!(text(&packages), include_str!("golden/access_point.txt"));
+    }
+
+    /// Otherwise every router would show changes to apply forever.
+    #[test]
+    fn stays_the_same_once_applied() {
+        let first = render(&site(), &Default::default(), &router(), &[], 1).unwrap();
+        let wireless = first.iter().find(|p| p.name == "wireless").unwrap();
+        let mut now = router();
+        for radio in &mut now.radios {
+            if let Some(ours) = wireless.sections.iter().find(|s| s.name == radio.name) {
+                *radio = Section {
+                    adopt: false,
+                    ..ours.clone()
+                };
+            }
+        }
+        (now.other_wifi).retain(|o| !wireless.sections.iter().any(|s| s.name == o.name));
+        assert_eq!(now.other_wifi.len(), 1);
+        let second = render(&site(), &Default::default(), &now, &first, 1).unwrap();
+        assert_eq!(diff(&first, &second), []);
+    }
+
+    #[test]
+    fn nothing_wanted_touches_nothing() {
+        let packages = render(&Default::default(), &Default::default(), &router(), &[], 3);
+        assert_eq!(packages, Ok(Vec::new()));
+    }
+
+    #[test]
+    fn refuses_what_cannot_work() {
+        let mut vlan_lan = router();
+        vlan_lan.lan_device = "br-lan.1".into();
+        let mut same_subnet = router();
+        same_subnet.lan_address = "10.0.0.1/16".into();
+        for (router, gateways) in [(vlan_lan, 1), (same_subnet, 1), (router(), 2)] {
+            assert!(render(&site(), &Default::default(), &router, &[], gateways).is_err());
+        }
+
+        let old = site();
+        let bad: [fn(&mut SiteSettings); 11] = [
+            |s| s.country = "ch".into(),
+            |s| s.wifi[0].ssid = "x".repeat(33),
+            |s| s.wifi[0].password = "short".into(),
+            |s| s.wifi[0].password = "with\nnewline".into(),
+            |s| s.wifi[0].network = 99,
+            |s| s.wifi[0].id = 99,
+            |s| s.wifi[0].bands.clear(),
+            |s| s.networks[0].vlan = 1,
+            |s| s.networks[0].address = "8.8.8.8/24".into(),
+            |s| s.networks.push(s.networks[0].clone()),
+            |s| s.reservations[0].mac = "nope".into(),
+        ];
+        for (i, change) in bad.into_iter().enumerate() {
+            let mut new = old.clone();
+            change(&mut new);
+            assert!(check_site(new, &old).is_err(), "{i}");
+        }
+    }
+
+    #[test]
+    fn keeps_unknown_passwords_and_hides_them() {
+        let old = site();
+        let mut new = old.clone();
+        for wifi in &mut new.wifi {
+            wifi.password.clear();
+        }
+        assert_eq!(check_site(new.clone(), &old), Ok(old.clone()));
+        new.wifi[0].password = "another one".into();
+        let new = check_site(new, &old).unwrap();
+        let render = |site| render(site, &Default::default(), &router(), &[], 1).unwrap();
+        let changes = diff(&render(&old), &render(&new));
+        let line = "wireless.mgw3_radio1.key='(hidden)'".to_string();
+        assert_eq!(changes.len(), 2);
+        assert!(
+            changes.iter().all(|(_, l)| !l.contains("another")),
+            "{line}"
+        );
+    }
+}

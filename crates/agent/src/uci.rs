@@ -86,6 +86,14 @@ impl Document {
         Ok(self.find(name)?.map(|e| &e.section))
     }
 
+    /// All named sections of a type.
+    pub fn of_kind<'a>(&'a self, kind: &'a str) -> impl Iterator<Item = (&'a str, &'a Section)> {
+        self.entries
+            .iter()
+            .filter(move |e| e.section.kind == kind)
+            .filter_map(|e| Some((e.name.as_deref()?, &e.section)))
+    }
+
     fn find(&self, name: &str) -> Result<Option<&Entry>, String> {
         let mut found = self
             .entries

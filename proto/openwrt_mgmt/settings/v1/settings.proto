@@ -1,0 +1,83 @@
+syntax = "proto3";
+
+// What an admin wants, as the server stores it and the portal edits it.
+// Stored in the database, so changes must stay wire compatible.
+package openwrt_mgmt.settings.v1;
+
+message SiteSettings {
+  // Two letters. Decides which channels and power Wi-Fi may use.
+  string country = 1;
+  repeated Wifi wifi = 2;
+  repeated Network networks = 3;
+  repeated Reservation reservations = 4;
+  // The last id given to any item below. Ids end up in the names of UCI
+  // sections and are never used again.
+  uint32 last_id = 5;
+}
+
+message Wifi {
+  // 0 for a new item, here and below.
+  uint32 id = 1;
+  string ssid = 2;
+  Security security = 3;
+  // Never sent to the portal. Empty means unchanged when it comes from there.
+  string password = 4;
+  repeated Band bands = 5;
+  // Id of a network below, or 0 for the router's own LAN.
+  uint32 network = 6;
+  bool hidden = 7;
+  // Devices on this Wi-Fi cannot reach each other.
+  bool isolate = 8;
+  bool disabled = 9;
+}
+
+enum Security {
+  SECURITY_UNSPECIFIED = 0;
+  SECURITY_WPA2 = 1;
+  SECURITY_WPA2_WPA3 = 2;
+  SECURITY_WPA3 = 3;
+  SECURITY_OPEN = 4;
+}
+
+enum Band {
+  BAND_UNSPECIFIED = 0;
+  BAND_2G = 1;
+  BAND_5G = 2;
+  BAND_6G = 3;
+}
+
+// A network next to the LAN, on its own VLAN.
+message Network {
+  uint32 id = 1;
+  string name = 2;
+  uint32 vlan = 3;
+  // Of the gateway, for example 10.0.20.1/24.
+  string address = 4;
+  // Otherwise only the internet.
+  bool reaches_lan = 5;
+}
+
+message Reservation {
+  uint32 id = 1;
+  string name = 2;
+  string mac = 3;
+  string ip = 4;
+}
+
+message DeviceSettings {
+  // Does not route or hand out addresses, another router of the site does.
+  bool access_point = 1;
+  // Leaves out the site's Wi-Fi networks.
+  bool without_wifi = 2;
+  repeated Radio radios = 3;
+}
+
+message Radio {
+  // UCI section, for example radio0.
+  string name = 1;
+  // "auto" or a number. Empty leaves what the router has.
+  string channel = 2;
+  // In MHz. 0 leaves what the router has.
+  uint32 width = 3;
+  bool disabled = 4;
+}

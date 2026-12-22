@@ -1,11 +1,12 @@
 //! Connections from routers.
 
-use crate::{App, random};
+use crate::{App, fleet, random};
 use axum::extract::State;
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade, close_code};
 use axum::response::Response;
 use openwrt_mgmt_proto::v1::{
-    AgentMessage, Challenge, Hello, ServerMessage, Status, Welcome, agent_message, server_message,
+    AgentMessage, Challenge, Hello, Report, Section, ServerMessage, Status, Welcome, agent_message,
+    option::Value, server_message,
 };
 use openwrt_mgmt_proto::{Message as _, signed_content};
 use ring::digest;
@@ -17,7 +18,7 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio::time::{MissedTickBehavior, interval, timeout};
 
-const MAX_MESSAGE: usize = 64 * 1024;
+const MAX_MESSAGE: usize = 256 * 1024;
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 /// Agents ping after 30 seconds of silence.
 const DEAD_AFTER: Duration = Duration::from_secs(90);
@@ -28,29 +29,39 @@ type Error = Box<dyn std::error::Error + Send + Sync>;
 /// The live connection of each router. Dropping the sender ends it.
 #[derive(Default)]
 pub struct Online {
-    connections: Mutex<HashMap<i64, (u64, mpsc::UnboundedSender<Event>)>>,
+    connections: Mutex<HashMap<i64, Live>>,
     next: AtomicU64,
+}
+
+struct Live {
+    id: u64,
+    events: mpsc::UnboundedSender<Event>,
+    report: Option<Report>,
 }
 
 pub enum Event {
     Approved,
+    /// There may be a revision to send.
+    Config,
 }
 
 impl Online {
     /// Replaces an older connection of the same router, which may be half dead.
     fn add(&self, device: i64) -> (u64, mpsc::UnboundedReceiver<Event>) {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
-        let (sender, receiver) = mpsc::unbounded_channel();
-        self.connections
-            .lock()
-            .unwrap()
-            .insert(device, (id, sender));
+        let (events, receiver) = mpsc::unbounded_channel();
+        let live = Live {
+            id,
+            events,
+            report: None,
+        };
+        self.connections.lock().unwrap().insert(device, live);
         (id, receiver)
     }
 
     fn remove(&self, device: i64, id: u64) {
         let mut connections = self.connections.lock().unwrap();
-        if connections.get(&device).is_some_and(|(i, _)| *i == id) {
+        if connections.get(&device).is_some_and(|live| live.id == id) {
             connections.remove(&device);
         }
     }
@@ -60,9 +71,21 @@ impl Online {
     }
 
     pub fn send(&self, device: i64, event: Event) {
-        if let Some((_, sender)) = self.connections.lock().unwrap().get(&device) {
-            let _ = sender.send(event);
+        if let Some(live) = self.connections.lock().unwrap().get(&device) {
+            let _ = live.events.send(event);
         }
+    }
+
+    fn set_report(&self, device: i64, report: Report) {
+        if let Some(live) = self.connections.lock().unwrap().get_mut(&device) {
+            live.report = Some(report);
+        }
+    }
+
+    /// What the router said last, if it is connected.
+    pub fn report(&self, device: i64) -> Option<Report> {
+        let connections = self.connections.lock().unwrap();
+        connections.get(&device)?.report.clone()
     }
 
     pub fn disconnect(&self, device: i64) {
@@ -75,15 +98,15 @@ pub async fn connect(State(app): State<App>, upgrade: WebSocketUpgrade) -> Respo
         .max_message_size(MAX_MESSAGE)
         .max_frame_size(MAX_MESSAGE)
         .on_upgrade(async move |mut socket| {
-            let device = match timeout(HELLO_TIMEOUT, greet(&app, &mut socket)).await {
-                Ok(Ok(Some(device))) => device,
+            let (device, status) = match timeout(HELLO_TIMEOUT, greet(&app, &mut socket)).await {
+                Ok(Ok(Some(greeted))) => greeted,
                 Ok(Ok(None)) => return refuse(socket, "unknown router, or invalid token").await,
                 Ok(Err(e)) => return tracing::info!("handshake failed: {e}"),
                 Err(_) => return tracing::info!("handshake timed out"),
             };
             let (id, events) = app.0.online.add(device);
             tracing::info!(device, "connected");
-            let end = serve(&app, &mut socket, device, events).await;
+            let end = serve(&app, &mut socket, device, status, events).await;
             app.0.online.remove(device, id);
             match end {
                 Ok(reason) => {
@@ -105,7 +128,7 @@ async fn refuse(mut socket: WebSocket, reason: &'static str) {
 }
 
 /// Finds out which router this is. `None` if it may not connect.
-async fn greet(app: &App, socket: &mut WebSocket) -> Result<Option<i64>, Error> {
+async fn greet(app: &App, socket: &mut WebSocket) -> Result<Option<(i64, Status)>, Error> {
     let nonce = random::<32>();
     let challenge = Challenge {
         nonce: nonce.to_vec(),
@@ -122,14 +145,15 @@ async fn greet(app: &App, socket: &mut WebSocket) -> Result<Option<i64>, Error> 
         .verify(&signed_content(&app.0.host, &nonce), &hello.signature)
         .map_err(|_| "bad signature; does the router use the host name in PUBLIC_URL?")?;
 
-    let known = update(app, &hello).await?;
+    let status = hello.status.clone().unwrap_or_default();
+    let known = update(app, &hello).await?.map(|id| (id, status.clone()));
     if known.is_some() || hello.enrollment_token.is_empty() {
         return Ok(known);
     }
     let token = digest::digest(&digest::SHA256, hello.enrollment_token.as_bytes());
     let added = sqlx::query(
-        "INSERT INTO device (org_id, site_id, public_key)
-         SELECT org_id, site_id, $2 FROM enrollment_token
+        "INSERT INTO device (org_id, site_id, public_key, enrollment_token)
+         SELECT org_id, site_id, $2, sha256 FROM enrollment_token
          WHERE sha256 = $1 AND expires_at > now()
          ON CONFLICT (public_key) DO NOTHING",
     )
@@ -140,7 +164,7 @@ async fn greet(app: &App, socket: &mut WebSocket) -> Result<Option<i64>, Error> 
     if added.rows_affected() == 0 {
         return Ok(None);
     }
-    update(app, &hello).await
+    Ok(update(app, &hello).await?.map(|id| (id, status)))
 }
 
 /// Stores what a known router says about itself and returns its id.
@@ -166,15 +190,81 @@ async fn update(app: &App, hello: &Hello) -> Result<Option<i64>, Error> {
 async fn store_status(app: &App, device: i64, status: &Status) -> Result<(), Error> {
     sqlx::query(
         "UPDATE device SET last_seen = now(), agent_version = $2, protocol_version = $3,
-         applied_revision = $4 WHERE id = $1",
+         applied_revision = $4, failed_revision = $5 WHERE id = $1",
     )
     .bind(device)
     .bind(clean(&status.agent_version))
     .bind(i64::from(status.protocol_version))
     .bind(i64::try_from(status.applied_revision)?)
+    .bind(i64::try_from(
+        status.last_failure.as_ref().map_or(0, |f| f.revision),
+    )?)
     .execute(&app.0.db)
     .await?;
     Ok(())
+}
+
+async fn store_report(app: &App, device: i64, report: Report) -> Result<(), Error> {
+    // Kept for when the router is offline.
+    let inventory = Report {
+        radios: report.radios.clone(),
+        other_wifi: report.other_wifi.clone(),
+        lan_device: report.lan_device.clone(),
+        lan_address: report.lan_address.clone(),
+        ..Default::default()
+    };
+    sqlx::query("UPDATE device SET inventory = $2 WHERE id = $1 AND inventory IS DISTINCT FROM $2")
+        .bind(device)
+        .bind(inventory.encode_to_vec())
+        .execute(&app.0.db)
+        .await?;
+    app.0.online.set_report(device, report);
+    Ok(())
+}
+
+/// Limits and cleans what a router says. The names of sections and options end
+/// up in the config that is sent back to it.
+fn sanitize(mut report: Report) -> Report {
+    let word = |text: &str| {
+        (1..=64).contains(&text.len())
+            && (text.bytes()).all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    };
+    let sections = |sections: &mut Vec<Section>, kind: &str| {
+        sections.retain(|s| {
+            s.r#type == kind && word(&s.name) && s.options.iter().all(|o| word(&o.name))
+        });
+        sections.truncate(32);
+        for option in sections.iter_mut().flat_map(|s| &mut s.options) {
+            match &mut option.value {
+                Some(Value::Scalar(value)) => *value = clean(value),
+                Some(Value::List(list)) => {
+                    list.values.truncate(64);
+                    list.values.iter_mut().for_each(|v| *v = clean(v));
+                }
+                None => {}
+            }
+        }
+    };
+    sections(&mut report.radios, "wifi-device");
+    sections(&mut report.other_wifi, "wifi-iface");
+    report.lan_device = clean(&report.lan_device);
+    report.lan_address = clean(&report.lan_address);
+    report.local_changes.truncate(200);
+    (report.local_changes.iter_mut()).for_each(|c| *c = clean(c));
+    report.access_points.truncate(64);
+    for ap in &mut report.access_points {
+        ap.interface = clean(&ap.interface);
+        ap.ssid = clean(&ap.ssid);
+        ap.stations.truncate(500);
+        ap.stations.iter_mut().for_each(|s| s.mac = clean(&s.mac));
+    }
+    report.leases.truncate(500);
+    for lease in &mut report.leases {
+        lease.mac = clean(&lease.mac);
+        lease.ip = clean(&lease.ip);
+        lease.hostname = clean(&lease.hostname);
+    }
+    report
 }
 
 /// Returns why the server ends the connection.
@@ -182,6 +272,7 @@ async fn serve(
     app: &App,
     socket: &mut WebSocket,
     device: i64,
+    mut status: Status,
     mut events: mpsc::UnboundedReceiver<Event>,
 ) -> Result<&'static str, Error> {
     // Read only now that events reach us, so that no approval or removal is missed.
@@ -189,7 +280,7 @@ async fn serve(
         .bind(device)
         .fetch_optional(&app.0.db)
         .await?;
-    let Some(approved) = approved else {
+    let Some(mut approved) = approved else {
         return Ok("removed");
     };
     send(socket, server_message::Body::Welcome(Welcome { approved })).await?;
@@ -197,19 +288,40 @@ async fn serve(
     let mut seen = interval(SEEN_INTERVAL);
     seen.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut heard = tokio::time::Instant::now();
+    let mut busy = false;
+    // The router answers a revision with a new status, or a new connection.
+    let mut check = approved;
     loop {
+        if std::mem::take(&mut check)
+            && let Some(body) = fleet::react(app, device, &status).await?
+        {
+            busy = matches!(body, server_message::Body::Apply(_));
+            send(socket, body).await?;
+        }
         tokio::select! {
             body = receive(socket) => {
                 heard = tokio::time::Instant::now();
-                if let Some(agent_message::Body::Status(status)) = body? {
-                    store_status(app, device, &status).await?;
+                match body? {
+                    Some(agent_message::Body::Status(new)) => {
+                        store_status(app, device, &new).await?;
+                        status = new;
+                        busy = false;
+                        check = approved;
+                    }
+                    Some(agent_message::Body::Report(report)) if approved => {
+                        store_report(app, device, sanitize(report)).await?;
+                    }
+                    _ => {}
                 }
             }
             event = events.recv() => match event {
                 Some(Event::Approved) => {
-                    let welcome = Welcome { approved: true };
+                    approved = true;
+                    check = !busy;
+                    let welcome = Welcome { approved };
                     send(socket, server_message::Body::Welcome(welcome)).await?;
                 }
+                Some(Event::Config) => check = approved && !busy,
                 None => return Ok("removed or connected again"),
             },
             _ = seen.tick() => {
@@ -240,6 +352,6 @@ async fn send(socket: &mut WebSocket, body: server_message::Body) -> Result<(), 
 }
 
 /// Routers are not trusted to send sensible text. Postgres rejects NUL.
-fn clean(text: &str) -> String {
+pub fn clean(text: &str) -> String {
     text.chars().filter(|c| !c.is_control()).take(128).collect()
 }

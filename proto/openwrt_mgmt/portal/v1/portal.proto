@@ -4,6 +4,9 @@ syntax = "proto3";
 // Both ship in one binary, so this may change freely.
 package openwrt_mgmt.portal.v1;
 
+import "openwrt_mgmt/agent/v1/agent.proto";
+import "openwrt_mgmt/settings/v1/settings.proto";
+
 // POST /api/login
 message LoginRequest {
   string password = 1;
@@ -35,6 +38,27 @@ message Device {
   string agent_version = 11;
   // The release has a known hole in the web interface.
   bool vulnerable = 12;
+  int64 site_id = 13;
+  ConfigState config = 14;
+  // Why it failed or cannot be configured.
+  string config_message = 15;
+  uint32 wifi_clients = 16;
+  // How many managed sections were edited on the router.
+  uint32 local_changes = 17;
+}
+
+enum ConfigState {
+  // Has everything the settings ask for.
+  CONFIG_STATE_UNSPECIFIED = 0;
+  // Differs from the settings until an admin applies them.
+  CONFIG_STATE_CHANGED = 1;
+  // Waits for the router, or for the first router of the rollout.
+  CONFIG_STATE_QUEUED = 2;
+  CONFIG_STATE_SENT = 3;
+  // The router refused or reverted it, and keeps what it had.
+  CONFIG_STATE_FAILED = 4;
+  // The settings do not fit this router.
+  CONFIG_STATE_BLOCKED = 5;
 }
 
 // POST /api/sites
@@ -47,4 +71,93 @@ message EnrollmentToken {
   string token = 1;
   // What the agent connects to.
   string url = 2;
+}
+
+// GET /api/sites/{id}
+message SiteDetail {
+  string name = 1;
+  openwrt_mgmt.settings.v1.SiteSettings settings = 2;
+  uint64 version = 3;
+  // Why settings cannot be edited, empty if they can.
+  string unavailable = 4;
+}
+
+// PUT /api/sites/{id}. DELETE removes a site without routers.
+message SaveSiteRequest {
+  string name = 1;
+  openwrt_mgmt.settings.v1.SiteSettings settings = 2;
+  // From SiteDetail. Refused if someone else saved in the meantime.
+  uint64 version = 3;
+}
+
+// GET /api/sites/{id}/preview
+message Preview {
+  repeated PlannedChange changes = 1;
+}
+
+message PlannedChange {
+  int64 device_id = 1;
+  string name = 2;
+  bool online = 3;
+  // Why this router cannot get the settings. The rest is empty then.
+  string problem = 4;
+  repeated DiffLine diff = 5;
+  bytes digest = 6;
+  // Edited on the router, as package.section.
+  repeated string local_changes = 7;
+}
+
+message DiffLine {
+  bool added = 1;
+  string text = 2;
+}
+
+// POST /api/apply
+message ApplyRequest {
+  repeated Item items = 1;
+
+  message Item {
+    int64 device_id = 1;
+    // From PlannedChange. Refused if something else would be applied by now.
+    bytes digest = 2;
+    // Replace what was edited on the router.
+    bool overwrite = 3;
+  }
+}
+
+// GET /api/devices/{id}
+message DeviceDetail {
+  openwrt_mgmt.settings.v1.DeviceSettings settings = 1;
+  // Without the parts that change all the time if the router is offline.
+  openwrt_mgmt.agent.v1.Report report = 2;
+  // The newest first.
+  repeated Revision revisions = 3;
+}
+
+message Revision {
+  int64 number = 1;
+  RevisionState state = 2;
+  string reason = 3;
+  int64 created_at = 4;
+}
+
+enum RevisionState {
+  REVISION_STATE_UNSPECIFIED = 0;
+  REVISION_STATE_QUEUED = 1;
+  REVISION_STATE_SENT = 2;
+  REVISION_STATE_APPLIED = 3;
+  REVISION_STATE_FAILED = 4;
+  REVISION_STATE_CANCELLED = 5;
+  REVISION_STATE_SUPERSEDED = 6;
+}
+
+// PUT /api/devices/{id}/settings takes DeviceSettings.
+// POST /api/devices/{id}/cancel drops a revision that was not sent yet, and
+// everything that waits for it.
+// POST /api/devices/{id}/revisions/{number}/restore applies it again.
+
+// GET /api/devices/{id}/revisions/{number}
+message RevisionDetail {
+  // Compared to what the router has now.
+  repeated DiffLine diff = 1;
 }

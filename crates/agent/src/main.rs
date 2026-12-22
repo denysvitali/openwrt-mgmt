@@ -3,6 +3,7 @@ mod conn;
 mod fsops;
 mod identity;
 mod policy;
+mod report;
 mod store;
 mod uci;
 

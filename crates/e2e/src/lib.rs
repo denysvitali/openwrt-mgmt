@@ -2,8 +2,8 @@
 
 use openwrt_mgmt_proto::Message as _;
 use openwrt_mgmt_proto::v1::{
-    AgentMessage, Apply, Challenge, Confirm, Option as ConfigOption, Section, ServerMessage,
-    Status, agent_message, option::Value, server_message::Body,
+    AgentMessage, Apply, Challenge, Confirm, Option as ConfigOption, Report, Section,
+    ServerMessage, Status, Welcome, agent_message, option::Value, server_message::Body,
 };
 use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
 use rustls::pki_types::PrivatePkcs8KeyDer;
@@ -20,6 +20,7 @@ struct State {
     desired: Option<Apply>,
     confirm: bool,
     statuses: Vec<Status>,
+    report: Option<Report>,
 }
 
 /// Sends the desired revision to an agent that does not have it, and confirms
@@ -57,6 +58,18 @@ impl FakeServer {
         state.desired = Some(apply);
         state.confirm = confirm;
         state.statuses.clear();
+    }
+
+    /// Waits for the first report since the server started.
+    pub fn wait_for_report(&self, timeout: Duration) -> Report {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if let Some(report) = self.state.lock().unwrap().report.clone() {
+                return report;
+            }
+            assert!(Instant::now() < deadline, "no report");
+            sleep(Duration::from_millis(50));
+        }
     }
 
     /// Waits for a status received since the last `desire`.
@@ -117,6 +130,8 @@ fn serve(
     // Who the agent is does not matter here. The real server checks that.
     let challenge = Body::Challenge(Challenge { nonce: vec![0; 32] });
     send(&mut ws, challenge)?;
+    // Makes it send reports.
+    send(&mut ws, Body::Welcome(Welcome { approved: true }))?;
     let mut latest: Option<Status> = None;
     let mut sent = 0;
     loop {
@@ -125,6 +140,10 @@ fn serve(
                 let status = match AgentMessage::decode(bytes)?.body {
                     Some(agent_message::Body::Hello(hello)) => hello.status.unwrap_or_default(),
                     Some(agent_message::Body::Status(status)) => status,
+                    Some(agent_message::Body::Report(report)) => {
+                        state.lock().unwrap().report = Some(report);
+                        continue;
+                    }
                     None => continue,
                 };
                 state.lock().unwrap().statuses.push(status.clone());

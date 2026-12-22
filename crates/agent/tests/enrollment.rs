@@ -7,7 +7,12 @@ use axum::http::{Method, Request, Response, StatusCode, header};
 use http_body_util::BodyExt;
 use openwrt_mgmt_e2e::tls_config;
 use openwrt_mgmt_proto::Message;
-use openwrt_mgmt_proto::portal::{AddSiteRequest, EnrollmentToken, LoginRequest, Overview};
+use openwrt_mgmt_proto::portal::apply_request::Item;
+use openwrt_mgmt_proto::portal::{
+    AddSiteRequest, ApplyRequest, ConfigState, Device, DeviceDetail, EnrollmentToken, LoginRequest,
+    Overview, Preview, RevisionState, SaveSiteRequest, SiteDetail,
+};
+use openwrt_mgmt_proto::settings::{Band, DeviceSettings, Security, SiteSettings, Wifi};
 use openwrt_mgmt_server::{App, MIGRATOR, router};
 use sqlx::PgPool;
 use std::fs;
@@ -23,6 +28,7 @@ use tokio_rustls::server::TlsStream;
 use tower::ServiceExt;
 
 const PASSWORD: &str = "correct horse battery";
+const KEY: &str = "5a";
 const INTERNAL: &str = "https://internal.example";
 
 /// Second handles to the accepted sockets, to cut them like a dying process.
@@ -70,7 +76,14 @@ impl Server {
     async fn start(db: PgPool, tls: TlsAcceptor, port: u16) -> Self {
         let listener = TcpListener::bind(("127.0.0.1", port)).await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        let app = App::new(db.clone(), &origin(port), Some(INTERNAL), PASSWORD).unwrap();
+        let app = App::new(
+            db.clone(),
+            &origin(port),
+            Some(INTERNAL),
+            PASSWORD,
+            Some(&KEY.repeat(32)),
+        )
+        .unwrap();
         let router = router(app);
         let service = router.clone();
         let sockets = Sockets::default();
@@ -203,6 +216,7 @@ impl Agent {
             .arg(path("state"))
             .arg("--config-dir")
             .arg(path("config"))
+            .args(["--reload-cmd", "/bin/true", "--settle-secs", "0"])
             .spawn()
             .unwrap();
         Self {
@@ -320,6 +334,14 @@ async fn portal_is_closed_to_strangers(db: PgPool) {
             (Method::POST, "/api/sites/1/token"),
             (Method::POST, "/api/devices/1/approve"),
             (Method::DELETE, "/api/devices/1"),
+            (Method::GET, "/api/sites/1"),
+            (Method::PUT, "/api/sites/1"),
+            (Method::GET, "/api/sites/1/preview"),
+            (Method::POST, "/api/apply"),
+            (Method::GET, "/api/devices/1"),
+            (Method::PUT, "/api/devices/1/settings"),
+            (Method::GET, "/api/devices/1/revisions/1"),
+            (Method::POST, "/api/devices/1/revisions/1/restore"),
         ] {
             let response = server.send(method, path, evil.clone()).await;
             assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{path}");
@@ -327,4 +349,220 @@ async fn portal_is_closed_to_strangers(db: PgPool) {
     }
     server.cookie = valid;
     assert!(server.overview().await.sites.is_empty());
+}
+
+const NETWORK: &str = "config interface 'lan'\n\toption device 'br-lan'\n\toption ipaddr '192.168.1.1'\n\toption netmask '255.255.255.0'\n";
+const WIRELESS: &str = "config wifi-device 'radio0'\n\toption type 'mac80211'\n\toption band '5g'\n\toption channel '36'\n\toption htmode 'HE80'\n\toption disabled '1'\n\nconfig wifi-iface 'default_radio0'\n\toption device 'radio0'\n\toption ssid 'OpenWrt'\n\toption encryption 'none'\n";
+
+/// A directory of its own for one more router that trusts the same server.
+fn router_dir(ca: &TempDir, wireless: &str) -> TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    fs::copy(ca.path().join("ca.pem"), dir.path().join("ca.pem")).unwrap();
+    fs::create_dir(dir.path().join("config")).unwrap();
+    fs::write(dir.path().join("config/network"), NETWORK).unwrap();
+    fs::write(dir.path().join("config/wireless"), wireless).unwrap();
+    dir
+}
+
+impl Agent {
+    fn config(&self, name: &str) -> String {
+        fs::read_to_string(self.dir.path().join("config").join(name)).unwrap()
+    }
+}
+
+impl Server {
+    async fn change(&self, method: Method, path: &str, message: impl Message) {
+        let response = self.send(method, path, message).await;
+        let status = response.status();
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(status, StatusCode::NO_CONTENT, "{path}: {body:?}");
+    }
+
+    async fn enroll(&self, dir: TempDir) -> (Agent, i64) {
+        let known: Vec<i64> = self.overview().await.devices.iter().map(|d| d.id).collect();
+        let agent = Agent::start(dir, self.port, &self.add_site_and_token().await);
+        let new = |d: &Device| !known.contains(&d.id);
+        let id = self.wait(|all| all.iter().any(new)).await;
+        let id = id.iter().find(|d| new(d)).unwrap().id;
+        let path = format!("/api/devices/{id}/approve");
+        self.change(Method::POST, &path, ()).await;
+        (agent, id)
+    }
+
+    async fn wait(&self, matches: impl Fn(&[Device]) -> bool) -> Vec<Device> {
+        let deadline = Instant::now() + Duration::from_secs(40);
+        loop {
+            let devices = self.overview().await.devices;
+            if matches(&devices) {
+                return devices;
+            }
+            assert!(Instant::now() < deadline, "{devices:#?}");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+
+    async fn wait_for_config(&self, id: i64, config: ConfigState) -> Device {
+        let matches = |d: &Device| d.id == id && d.config() == config;
+        let devices = self.wait(|all| all.iter().any(matches)).await;
+        devices.into_iter().find(matches).unwrap()
+    }
+
+    async fn save_wifi(&self, ssid: &str, password: &str) {
+        let site = self.overview().await.sites[0].id;
+        let path = format!("/api/sites/{site}");
+        let detail: SiteDetail = decode(self.send(Method::GET, &path, ()).await).await;
+        let old = detail.settings.unwrap();
+        assert!(old.wifi.iter().all(|w| w.password.is_empty()));
+        let wifi = Wifi {
+            id: old.wifi.first().map_or(0, |w| w.id),
+            ssid: ssid.into(),
+            password: password.into(),
+            security: Security::Wpa2.into(),
+            bands: vec![Band::Band5g.into()],
+            ..Default::default()
+        };
+        let save = SaveSiteRequest {
+            name: detail.name,
+            version: detail.version,
+            settings: Some(SiteSettings {
+                wifi: vec![wifi],
+                ..old
+            }),
+        };
+        self.change(Method::PUT, &path, save.clone()).await;
+        let stale = self.send(Method::PUT, &path, save).await;
+        assert_eq!(stale.status(), StatusCode::BAD_REQUEST);
+    }
+
+    async fn preview(&self) -> Preview {
+        let site = self.overview().await.sites[0].id;
+        let path = format!("/api/sites/{site}/preview");
+        decode(self.send(Method::GET, &path, ()).await).await
+    }
+
+    async fn apply(&self, overwrite: bool) {
+        let items = self.preview().await.changes.into_iter();
+        let items = items.map(|change| {
+            assert_eq!(change.problem, "");
+            Item {
+                device_id: change.device_id,
+                digest: change.digest,
+                overwrite,
+            }
+        });
+        let request = ApplyRequest {
+            items: items.collect(),
+        };
+        self.change(Method::POST, "/api/apply", request).await;
+    }
+
+    async fn detail(&self, id: i64) -> DeviceDetail {
+        decode(
+            self.send(Method::GET, &format!("/api/devices/{id}"), ())
+                .await,
+        )
+        .await
+    }
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn settings_reach_the_router(db: PgPool) {
+    let (server, ca) = setup(db).await;
+    let (agent, id) = server.enroll(router_dir(&ca, WIRELESS)).await;
+    server.wait_for_config(id, ConfigState::Unspecified).await;
+
+    server.save_wifi("Home", "first password").await;
+    server.wait_for_config(id, ConfigState::Changed).await;
+    let preview = format!("{:?}", server.preview().await);
+    assert!(preview.contains("Home") && !preview.contains("first password"));
+    assert_eq!(agent.config("wireless"), WIRELESS);
+
+    server.apply(false).await;
+    server.wait_for_config(id, ConfigState::Unspecified).await;
+    let wireless = agent.config("wireless");
+    assert!(wireless.contains("option key 'first password'"));
+    assert!(wireless.contains("option type 'mac80211'"));
+    // The dormant open network did not come up with the radio.
+    let default = wireless.split("'default_radio0'").nth(1).unwrap();
+    assert!(default.contains("option disabled '1'"), "{wireless}");
+
+    // Restarts lose nothing, and what is applied stays unchanged.
+    let server = server.restart().await;
+    server.wait_for_device("back", true, true).await;
+    assert!(server.preview().await.changes.is_empty());
+
+    // Without a new password, the old one stays.
+    server.save_wifi("Home 2", "").await;
+    server.apply(false).await;
+    server.wait_for_config(id, ConfigState::Unspecified).await;
+    let wireless = agent.config("wireless");
+    assert!(wireless.contains("Home 2") && wireless.contains("first password"));
+
+    // Edits on the router are not lost without asking.
+    let edited = wireless.replace("Home 2", "Edited");
+    fs::write(agent.dir.path().join("config/wireless"), &edited).unwrap();
+    server.save_wifi("Home 3", "").await;
+    server.apply(false).await;
+    let failed = server.wait_for_config(id, ConfigState::Failed).await;
+    assert!(failed.config_message.contains("changed on the router"));
+    assert_eq!(agent.config("wireless"), edited);
+    server.apply(true).await;
+    server.wait_for_config(id, ConfigState::Unspecified).await;
+    assert!(agent.config("wireless").contains("Home 3"));
+
+    // An older revision can come back, and then differs from the settings.
+    let revisions = server.detail(id).await.revisions;
+    let first = revisions.last().unwrap().number;
+    let path = format!("/api/devices/{id}/revisions/{first}/restore");
+    server.change(Method::POST, &path, ()).await;
+    server.wait_for_config(id, ConfigState::Changed).await;
+    assert!(agent.config("wireless").contains("ssid 'Home'"));
+
+    // Removing everything leaves the radio in place, without our networks.
+    let without = DeviceSettings {
+        without_wifi: true,
+        ..Default::default()
+    };
+    let path = format!("/api/devices/{id}/settings");
+    server.change(Method::PUT, &path, without).await;
+    server.apply(false).await;
+    server.wait_for_config(id, ConfigState::Unspecified).await;
+    let wireless = agent.config("wireless");
+    assert!(wireless.contains("'radio0'") && !wireless.contains("mgw"));
+    agent.stop();
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn a_failure_stops_the_rollout(db: PgPool) {
+    let (server, ca) = setup(db).await;
+    // The agent refuses to take over an option it does not know.
+    let bad = WIRELESS.replace("\toption band", "\toption mystery '1'\n\toption band");
+    let (bad, bad_id) = server.enroll(router_dir(&ca, &bad)).await;
+    let (good, good_id) = server.enroll(router_dir(&ca, WIRELESS)).await;
+    for id in [bad_id, good_id] {
+        server.wait_for_config(id, ConfigState::Unspecified).await;
+    }
+    server.save_wifi("Home", "first password").await;
+    // Routers with the same name come in the order they were added.
+    server
+        .wait(|all| all.iter().all(|d| d.config() == ConfigState::Changed))
+        .await;
+    server.apply(false).await;
+    server.wait_for_config(bad_id, ConfigState::Failed).await;
+    server.wait_for_config(good_id, ConfigState::Changed).await;
+    let cancelled = server.detail(good_id).await.revisions[0].state();
+    assert_eq!(cancelled, RevisionState::Cancelled);
+    assert_eq!(good.config("wireless"), WIRELESS);
+
+    // Once the bad one is out of the way, the other gets it.
+    server
+        .change(Method::DELETE, &format!("/api/devices/{bad_id}"), ())
+        .await;
+    server.apply(false).await;
+    server
+        .wait_for_config(good_id, ConfigState::Unspecified)
+        .await;
+    assert!(good.config("wireless").contains("Home"));
+    bad.stop();
+    good.stop();
 }

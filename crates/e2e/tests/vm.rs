@@ -2,7 +2,9 @@
 //! image and the agent binary.
 
 use openwrt_mgmt_e2e::{FakeServer, section};
-use openwrt_mgmt_proto::v1::{Apply, FailureKind, Package, Section};
+use openwrt_mgmt_proto::settings::{Network, Reservation, SiteSettings};
+use openwrt_mgmt_proto::v1::{Apply, FailureKind, Package, Report, Section};
+use openwrt_mgmt_server::render;
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
@@ -45,10 +47,34 @@ fn router_survives_bad_config_and_power_loss() {
     let online = server.wait_for(APPLY, |s| s.pending_revision.is_none());
     assert_eq!(online.applied_revision, 0);
     let network = vm.run("cat /etc/config/network");
+    let report = server.wait_for_report(APPLY);
+    assert_eq!(report.lan_device, "br-lan");
+    assert_eq!(report.lan_address, "192.168.1.1/24");
+    assert!(report.uptime_secs > 0 && report.memory_available_kib > 0);
 
-    // A harmless change stays.
-    server.desire(apply(1, false), true);
+    // OpenWrt accepts what the real server makes of an admin's settings.
+    let guests = Apply {
+        revision: 1,
+        packages: guest_network(&report),
+        ..Default::default()
+    };
+    server.desire(guests, true);
     server.wait_for(APPLY, |s| s.applied_revision == 1);
+    vm.eventually("ifstatus mg1 | grep '\"up\": true'");
+    assert!(vm.run("ip addr show br-mg1").contains("10.0.20.1/24"));
+    vm.ok("ip link show master br-mg1 | grep br-lan.20");
+    vm.eventually("nft list chain inet fw4 input_mg1 | grep 'dport 53'");
+    vm.eventually("nft list chain inet fw4 forward_mg1 | grep accept_to_wan");
+    vm.ok("! nft list chain inet fw4 forward_mg1 | grep accept_to_lan");
+    vm.eventually("grep -r 'dhcp-range=.*10.0.20.102,10.0.20.229' /var/etc/");
+    vm.eventually("grep -r 'dhcp-host=02:00:00:aa:bb:cc,192.168.1.20,tv' /var/etc/");
+    // The router's own network did not notice.
+    vm.ok("ifstatus lan | grep '\"up\": true'");
+
+    // A harmless change stays, and what is no longer wanted goes.
+    server.desire(apply(2, false), true);
+    server.wait_for(APPLY, |s| s.applied_revision == 2);
+    vm.ok("! uci show | grep -E '\\.mg[a-z]*1'");
     assert!(vm.run("uci get network.guest.ipaddr").contains("10.99.0.1"));
     assert!(vm.run("ifstatus guest").contains("\"up\": true"));
     println!(
@@ -66,9 +92,9 @@ fn router_survives_bad_config_and_power_loss() {
     assert_ne!(vm.run("pidof openwrt-mgmt-agent"), old);
 
     // Losing WAN is reverted, although the server would confirm.
-    server.desire(apply(2, true), true);
+    server.desire(apply(3, true), true);
     let failure = server.wait_for(APPLY, |s| s.last_failure.is_some());
-    assert_eq!(failure.applied_revision, 1);
+    assert_eq!(failure.applied_revision, 2);
     assert_eq!(
         failure.last_failure.unwrap().kind(),
         FailureKind::RolledBack
@@ -80,12 +106,12 @@ fn router_survives_bad_config_and_power_loss() {
     );
 
     // The same, with the power cut while the bad config is live.
-    server.desire(apply(3, true), true);
+    server.desire(apply(4, true), true);
     vm.wait_until_wan_is_cut();
     drop(vm);
     let mut vm = boot();
     let failure = server.wait_for(APPLY, |s| {
-        s.last_failure.as_ref().is_some_and(|f| f.revision == 3)
+        s.last_failure.as_ref().is_some_and(|f| f.revision == 4)
     });
     assert_eq!(
         failure.last_failure.unwrap().kind(),
@@ -106,12 +132,32 @@ fn router_survives_bad_config_and_power_loss() {
     assert!(added.trim_start().starts_with("config interface 'guest'"));
 
     // Removing the agent does not leave an unconfirmed config behind.
-    server.desire(apply(4, true), true);
+    server.desire(apply(5, true), true);
     vm.wait_until_wan_is_cut();
     vm.ok("apk del openwrt-mgmt-agent");
     assert!(vm.run("uci get network.wan.proto").contains("dhcp"));
     vm.eventually("ifstatus wan | grep '\"up\": true'");
     vm.ok("! pidof openwrt-mgmt-agent && ! ls /etc/rc.d/*openwrt-mgmt*");
+}
+
+fn guest_network(router: &Report) -> Vec<Package> {
+    let site = SiteSettings {
+        networks: vec![Network {
+            name: "Guests".into(),
+            vlan: 20,
+            address: "10.0.20.1/24".into(),
+            ..Default::default()
+        }],
+        reservations: vec![Reservation {
+            name: "tv".into(),
+            mac: "02:00:00:aa:bb:cc".into(),
+            ip: "192.168.1.20".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let site = render::check_site(site, &Default::default()).unwrap();
+    render::render(&site, &Default::default(), router, &[], 1).unwrap()
 }
 
 /// Adds a guest network and optionally cuts the uplink.

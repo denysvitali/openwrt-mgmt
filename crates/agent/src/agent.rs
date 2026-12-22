@@ -2,9 +2,10 @@
 
 use crate::conn::{Connection, Endpoint};
 use crate::identity::Identity;
+use crate::report;
 use crate::store::Store;
 use openwrt_mgmt_proto::PROTOCOL_VERSION;
-use openwrt_mgmt_proto::v1::{Apply, Status, server_message::Body};
+use openwrt_mgmt_proto::v1::{Apply, Status, agent_message, server_message::Body};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -13,6 +14,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_BACKOFF: Duration = Duration::from_secs(60);
+const REPORT_INTERVAL: Duration = Duration::from_secs(60);
 const RELOAD_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub struct Agent {
@@ -60,18 +62,22 @@ impl Agent {
         &mut self,
         mut connection: Connection,
     ) -> Result<Option<Connection>, Box<dyn std::error::Error>> {
+        let mut reported: Option<Instant> = None;
         loop {
+            if connection.approved && reported.is_none_or(|t| t.elapsed() > REPORT_INTERVAL) {
+                reported = Some(Instant::now());
+                let report = report::collect(&self.store);
+                connection.send_body(agent_message::Body::Report(report))?;
+            }
             let apply = match connection.poll()? {
                 Some(Body::Apply(apply)) => apply,
                 Some(Body::Welcome(w)) => {
-                    eprintln!(
-                        "connected{}",
-                        if w.approved {
-                            ""
-                        } else {
-                            ", waiting for approval"
-                        }
-                    );
+                    if w.approved {
+                        eprintln!("connected");
+                    } else {
+                        let key = self.identity.fingerprint();
+                        eprintln!("connected, waiting for approval of key {key}");
+                    }
                     continue;
                 }
                 _ => continue,
@@ -87,6 +93,8 @@ impl Agent {
                     let mut status = self.status(None);
                     status.last_failure = Some(failure);
                     connection.send(status)?;
+                    // The server wants to know what was changed here.
+                    reported = None;
                 }
             }
         }

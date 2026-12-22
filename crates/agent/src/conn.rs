@@ -99,6 +99,7 @@ impl Endpoint {
                 ws,
                 heard: now,
                 pinged: now,
+                approved: false,
             });
         }
         Err(last)
@@ -117,6 +118,8 @@ pub struct Connection {
     ws: WebSocket<StreamOwned<ClientConnection, TcpStream>>,
     heard: Instant,
     pinged: Instant,
+    /// An admin approved this router. The server says so after hello.
+    pub approved: bool,
 }
 
 impl Connection {
@@ -124,7 +127,7 @@ impl Connection {
         self.send_body(agent_message::Body::Status(status))
     }
 
-    fn send_body(&mut self, body: agent_message::Body) -> Result<()> {
+    pub fn send_body(&mut self, body: agent_message::Body) -> Result<()> {
         let message = AgentMessage { body: Some(body) };
         Ok(self.ws.send(Message::binary(message.encode_to_vec()))?)
     }
@@ -136,7 +139,13 @@ impl Connection {
                 self.heard = Instant::now();
                 match message {
                     // An unknown body comes from a newer server and is skipped.
-                    Message::Binary(bytes) => Ok(ServerMessage::decode(bytes)?.body),
+                    Message::Binary(bytes) => {
+                        let body = ServerMessage::decode(bytes)?.body;
+                        if let Some(server_message::Body::Welcome(welcome)) = &body {
+                            self.approved = welcome.approved;
+                        }
+                        Ok(body)
+                    }
                     Message::Close(Some(frame)) => {
                         Err(format!("closed by the server: {}", frame.reason).into())
                     }

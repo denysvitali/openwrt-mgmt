@@ -7,7 +7,9 @@ hostname: ""
 # Optional second hostname that serves the portal, for example on a VPN.
 internalHostname: ""
 
-# Existing Secret with the key `admin-password`, at least 16 characters.
+# Existing Secret with the keys `admin-password`, at least 16 characters, and
+# `encryption-key`, from `openssl rand -hex 32`. Without the second one, the
+# portal cannot configure routers. Losing it loses all settings.
 secretName: openwrt-mgmt
 
 resources:
@@ -21,6 +23,10 @@ resources:
 # for a proxy in `sidecars`.
 service:
   enabled: true
+
+# Prometheus metrics on port 9090 of the pod, readable by anyone who reaches it.
+metrics:
+  enabled: false
 
 # Added to the server's pod.
 initContainers: []

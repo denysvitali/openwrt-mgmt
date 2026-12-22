@@ -88,6 +88,18 @@ const ALLOWED: &[(&str, &str, &[&str])] = &[
         "host",
         &["name", "mac", "ip", "duid", "hostid", "leasetime", "dns"],
     ),
+    // Not "include", which runs scripts.
+    (
+        "firewall",
+        "zone",
+        &["name", "network", "input", "output", "forward"],
+    ),
+    ("firewall", "forwarding", &["src", "dest"]),
+    (
+        "firewall",
+        "rule",
+        &["name", "src", "proto", "dest_port", "family", "target"],
+    ),
     (
         "wireless",
         "wifi-device",

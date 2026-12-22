@@ -2,8 +2,13 @@
 //!
 //! Runs as a single instance: which routers are online is kept in memory.
 
+mod config;
 mod device;
+mod fleet;
+mod metrics;
 mod portal;
+pub mod render;
+mod vault;
 
 use axum::Router;
 use axum::http::Uri;
@@ -30,6 +35,8 @@ struct Inner {
     key: hmac::Key,
     password: hmac::Tag,
     online: device::Online,
+    /// Without it, the portal only shows routers.
+    vault: Option<vault::Vault>,
 }
 
 impl App {
@@ -38,6 +45,7 @@ impl App {
         public_url: &str,
         internal_url: Option<&str>,
         admin_password: &str,
+        encryption_key: Option<&str>,
     ) -> Result<Self, Box<dyn Error>> {
         let (origin, host) = parse_url("PUBLIC_URL", public_url)?;
         let internal_origin = internal_url
@@ -57,6 +65,7 @@ impl App {
             password: hmac::sign(&key, admin_password.as_bytes()),
             key,
             online: Default::default(),
+            vault: encryption_key.map(vault::Vault::new).transpose()?,
         })))
     }
 }
@@ -82,6 +91,8 @@ pub fn router(app: App) -> Router {
         .route("/healthz", axum::routing::get(|| async { "ok" }))
         .with_state(app)
 }
+
+pub use metrics::routes as metrics;
 
 fn random<const N: usize>() -> [u8; N] {
     let mut bytes = [0; N];

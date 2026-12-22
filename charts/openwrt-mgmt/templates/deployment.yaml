@@ -57,6 +57,16 @@ spec:
                 secretKeyRef:
                   name: {{ .Values.secretName }}
                   key: admin-password
+            - name: ENCRYPTION_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secretName }}
+                  key: encryption-key
+                  optional: true
+            {{- if .Values.metrics.enabled }}
+            - name: METRICS_LISTEN
+              value: 0.0.0.0:9090
+            {{- end }}
             - name: DATABASE_PASSWORD
               valueFrom:
                 secretKeyRef:

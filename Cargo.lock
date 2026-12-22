@@ -1167,6 +1167,7 @@ name = "openwrt-mgmt-e2e"
 version = "0.1.0"
 dependencies = [
  "openwrt-mgmt-proto",
+ "openwrt-mgmt-server",
  "rcgen",
  "rustls",
  "tempfile",

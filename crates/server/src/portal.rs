@@ -1,7 +1,7 @@
 //! The portal's files and the API behind it.
 
 use crate::device::Event;
-use crate::{App, random};
+use crate::{App, config, fleet, random};
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{Path, Request, State};
@@ -11,9 +11,11 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use openwrt_mgmt_proto::Message;
 use openwrt_mgmt_proto::portal::{
-    AddSiteRequest, Device, EnrollmentToken, LoginRequest, Overview, Site,
+    AddSiteRequest, ConfigState, Device, EnrollmentToken, LoginRequest, Overview, Site,
 };
 use ring::{digest, hmac};
+use std::borrow::Cow;
+use std::collections::HashMap;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const COOKIE: &str = "__Host-session";
@@ -36,6 +38,7 @@ pub fn routes(app: App) -> Router<App> {
         .route("/api/devices/{id}/approve", post(approve))
         .route("/api/sites", post(add_site))
         .route("/api/sites/{id}/token", post(add_token))
+        .merge(config::routes())
         .layer(middleware::from_fn_with_state(app.clone(), require_login))
         .route("/api/login", post(login))
         .route("/", asset!("text/html; charset=utf-8", "index.html"))
@@ -45,7 +48,7 @@ pub fn routes(app: App) -> Router<App> {
         .layer(middleware::from_fn_with_state(app, protect))
 }
 
-struct Proto<T>(T);
+pub struct Proto<T>(pub T);
 
 impl<T: Message> IntoResponse for Proto<T> {
     fn into_response(self) -> Response {
@@ -54,13 +57,13 @@ impl<T: Message> IntoResponse for Proto<T> {
     }
 }
 
-fn decode<T: Message + Default>(body: Bytes) -> Result<T> {
-    T::decode(body).map_err(|_| Error::BadRequest("Reload the page, the server was updated"))
+pub fn decode<T: Message + Default>(body: Bytes) -> Result<T> {
+    T::decode(body).map_err(|_| Error::BadRequest("Reload the page, the server was updated".into()))
 }
 
-enum Error {
+pub enum Error {
     Internal(Box<dyn std::error::Error + Send + Sync>),
-    BadRequest(&'static str),
+    BadRequest(Cow<'static, str>),
 }
 
 impl<E: std::error::Error + Send + Sync + 'static> From<E> for Error {
@@ -81,7 +84,7 @@ impl IntoResponse for Error {
     }
 }
 
-type Result<T> = std::result::Result<T, Error>;
+pub type Result<T> = std::result::Result<T, Error>;
 
 /// Refuses changes requested by other websites, and limits what a page may load.
 async fn protect(State(app): State<App>, request: Request, next: Next) -> Response {
@@ -177,6 +180,7 @@ fn vulnerable(release: &str) -> bool {
 #[derive(sqlx::FromRow)]
 struct DeviceRow {
     id: i64,
+    site_id: i64,
     site: String,
     approved: bool,
     hostname: String,
@@ -193,7 +197,7 @@ async fn overview(State(app): State<App>) -> Result<Proto<Overview>> {
         .fetch_all(&app.0.db)
         .await?;
     let devices: Vec<DeviceRow> = sqlx::query_as(
-        "SELECT device.id, site.name AS site, approved, hostname, model, openwrt_release,
+        "SELECT device.id, site.id AS site_id, site.name AS site, approved, hostname, model, openwrt_release,
          openwrt_target, agent_version,
          left(encode(sha256(public_key), 'hex'), 16) AS fingerprint,
          extract(epoch FROM now() - last_seen)::bigint AS silent_secs
@@ -202,22 +206,36 @@ async fn overview(State(app): State<App>) -> Result<Proto<Overview>> {
     )
     .fetch_all(&app.0.db)
     .await?;
-    let device = |row: DeviceRow| Device {
-        id: row.id,
-        site: row.site,
-        approved: row.approved,
-        online: app.0.online.contains(row.id),
-        seconds_since_seen: row.silent_secs.clamp(0, u32::MAX.into()) as u32,
-        fingerprint: row.fingerprint,
-        hostname: row.hostname,
-        model: row.model,
-        vulnerable: vulnerable(&row.openwrt_release),
-        openwrt_release: row.openwrt_release,
-        openwrt_target: row.openwrt_target,
-        agent_version: row.agent_version,
+    let plans = fleet::plans(&app, None).await?;
+    let mut configs: HashMap<i64, (ConfigState, String)> = (plans.iter())
+        .map(|plan| (plan.device.id, config::state(plan)))
+        .collect();
+    let mut device = |row: DeviceRow| {
+        let (config, config_message) = configs.remove(&row.id).unwrap_or_default();
+        let report = app.0.online.report(row.id).unwrap_or_default();
+        let clients = report.access_points.iter().map(|a| a.stations.len());
+        Device {
+            id: row.id,
+            site_id: row.site_id,
+            config: config.into(),
+            config_message,
+            wifi_clients: clients.sum::<usize>() as u32,
+            local_changes: report.local_changes.len() as u32,
+            site: row.site,
+            approved: row.approved,
+            online: app.0.online.contains(row.id),
+            seconds_since_seen: row.silent_secs.clamp(0, u32::MAX.into()) as u32,
+            fingerprint: row.fingerprint,
+            hostname: row.hostname,
+            model: row.model,
+            vulnerable: vulnerable(&row.openwrt_release),
+            openwrt_release: row.openwrt_release,
+            openwrt_target: row.openwrt_target,
+            agent_version: row.agent_version,
+        }
     };
     Ok(Proto(Overview {
-        devices: devices.into_iter().map(device).collect(),
+        devices: devices.into_iter().map(&mut device).collect(),
         sites: sites
             .into_iter()
             .map(|(id, name)| Site { id, name })
@@ -235,20 +253,31 @@ async fn approve(State(app): State<App>, Path(id): Path<i64>) -> Result<StatusCo
 }
 
 async fn remove(State(app): State<App>, Path(id): Path<i64>) -> Result<StatusCode> {
-    sqlx::query("DELETE FROM device WHERE id = $1")
-        .bind(id)
-        .execute(&app.0.db)
-        .await?;
+    // Its token has to go as well, or the router would be back at once.
+    sqlx::query(
+        "WITH removed AS (DELETE FROM device WHERE id = $1 RETURNING enrollment_token)
+         DELETE FROM enrollment_token WHERE sha256 IN (SELECT enrollment_token FROM removed)",
+    )
+    .bind(id)
+    .execute(&app.0.db)
+    .await?;
     app.0.online.disconnect(id);
     Ok(StatusCode::NO_CONTENT)
 }
 
+pub fn site_name(name: &str) -> Result<&str> {
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > 64 || name.chars().any(char::is_control) {
+        return Err(Error::BadRequest(
+            "A site name has 1 to 64 characters".into(),
+        ));
+    }
+    Ok(name)
+}
+
 async fn add_site(State(app): State<App>, body: Bytes) -> Result<StatusCode> {
     let request: AddSiteRequest = decode(body)?;
-    let name = request.name.trim();
-    if name.is_empty() || name.chars().count() > 64 || name.chars().any(char::is_control) {
-        return Err(Error::BadRequest("A site name has 1 to 64 characters"));
-    }
+    let name = site_name(&request.name)?;
     // There is one org until org management exists.
     sqlx::query("INSERT INTO site (org_id, name) SELECT id, $1 FROM org ON CONFLICT DO NOTHING")
         .bind(name)
@@ -275,7 +304,7 @@ async fn add_token(
     .execute(&app.0.db)
     .await?;
     if added.rows_affected() == 0 {
-        return Err(Error::BadRequest("This site does not exist"));
+        return Err(Error::BadRequest("This site does not exist".into()));
     }
     let host = app.0.origin.trim_start_matches("https://");
     Ok(Proto(EnrollmentToken {

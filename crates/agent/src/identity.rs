@@ -3,6 +3,7 @@
 use crate::fsops;
 use openwrt_mgmt_proto::signed_content;
 use openwrt_mgmt_proto::v1::{DeviceInfo, Hello, Status};
+use ring::digest::{SHA256, digest};
 use ring::rand::SystemRandom;
 use ring::signature::{Ed25519KeyPair, KeyPair};
 use std::error::Error;
@@ -38,6 +39,16 @@ impl Identity {
             key,
             enrollment_token,
         })
+    }
+
+    /// What the portal shows as the key, so that an admin can compare them.
+    pub fn fingerprint(&self) -> String {
+        let hash = digest(&SHA256, self.key.public_key().as_ref());
+        let groups = hash.as_ref()[..8].chunks(2);
+        let groups: Vec<_> = groups
+            .map(|g| format!("{:02x}{:02x}", g[0], g[1]))
+            .collect();
+        groups.join(" ")
     }
 
     pub fn hello(&self, host: &str, nonce: &[u8], status: Status) -> Hello {

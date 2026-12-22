@@ -1,0 +1,318 @@
+//! The part of the portal API that edits settings and applies them.
+
+use crate::fleet::{self, Change, Plan};
+use crate::portal::{Error, Proto, Result, decode, site_name};
+use crate::{App, render};
+use axum::Router;
+use axum::body::Bytes;
+use axum::extract::{Path, State};
+use axum::http::StatusCode;
+use axum::routing::{get, post, put};
+use openwrt_mgmt_proto::Message;
+use openwrt_mgmt_proto::portal::{
+    ApplyRequest, ConfigState, DeviceDetail, DiffLine, PlannedChange, Preview, Revision,
+    RevisionDetail, RevisionState, SaveSiteRequest, SiteDetail,
+};
+use openwrt_mgmt_proto::settings::DeviceSettings;
+use openwrt_mgmt_proto::v1::Package;
+use std::collections::HashMap;
+
+pub fn routes() -> Router<App> {
+    Router::new()
+        .route(
+            "/api/sites/{id}",
+            get(site).put(save_site).delete(remove_site),
+        )
+        .route("/api/sites/{id}/preview", get(preview))
+        .route("/api/apply", post(apply))
+        .route("/api/devices/{id}", get(device))
+        .route("/api/devices/{id}/settings", put(save_device))
+        .route("/api/devices/{id}/cancel", post(cancel))
+        .route("/api/devices/{id}/revisions/{number}", get(revision))
+        .route(
+            "/api/devices/{id}/revisions/{number}/restore",
+            post(restore),
+        )
+}
+
+fn refuse(reason: impl Into<String>) -> Error {
+    Error::BadRequest(reason.into().into())
+}
+
+type SiteRow = (String, Option<Vec<u8>>, i64);
+
+async fn load_site(app: &App, id: i64) -> Result<SiteRow> {
+    sqlx::query_as("SELECT name, settings, settings_version FROM site WHERE id = $1")
+        .bind(id)
+        .fetch_optional(&app.0.db)
+        .await?
+        .ok_or_else(|| refuse("This site does not exist"))
+}
+
+async fn site(State(app): State<App>, Path(id): Path<i64>) -> Result<Proto<SiteDetail>> {
+    let (name, sealed, version) = load_site(&app, id).await?;
+    let (mut settings, mut unavailable) = match fleet::open_site(&app, id, sealed.as_deref()) {
+        Ok(settings) => (settings, String::new()),
+        Err(reason) => (Default::default(), reason),
+    };
+    if app.0.vault.is_none() {
+        unavailable = fleet::NO_KEY.into();
+    }
+    for wifi in &mut settings.wifi {
+        wifi.password.clear();
+    }
+    Ok(Proto(SiteDetail {
+        name,
+        settings: Some(settings),
+        version: version as u64,
+        unavailable,
+    }))
+}
+
+async fn save_site(State(app): State<App>, Path(id): Path<i64>, body: Bytes) -> Result<StatusCode> {
+    let request: SaveSiteRequest = decode(body)?;
+    let name = site_name(&request.name)?;
+    let (_, sealed, version) = load_site(&app, id).await?;
+    let old = fleet::open_site(&app, id, sealed.as_deref()).map_err(refuse)?;
+    let new = render::check_site(request.settings.unwrap_or_default(), &old).map_err(refuse)?;
+    let vault = app.0.vault.as_ref().ok_or(refuse(fleet::NO_KEY))?;
+    let conflict = || refuse("Someone else changed these settings, reload the page");
+    if request.version != version as u64 {
+        return Err(conflict());
+    }
+    let saved = sqlx::query(
+        "UPDATE site SET name = $2, settings = $3, settings_version = settings_version + 1
+         WHERE id = $1 AND settings_version = $4 AND NOT EXISTS
+         (SELECT FROM site other WHERE other.org_id = site.org_id AND other.name = $2
+          AND other.id <> $1)",
+    )
+    .bind(id)
+    .bind(name)
+    .bind(vault.seal(&fleet::site_place(id), &new))
+    .bind(version)
+    .execute(&app.0.db)
+    .await?;
+    if saved.rows_affected() == 1 {
+        return Ok(StatusCode::NO_CONTENT);
+    }
+    let now = load_site(&app, id).await?.2;
+    Err(if now == version {
+        refuse("Another site has this name")
+    } else {
+        conflict()
+    })
+}
+
+async fn remove_site(State(app): State<App>, Path(id): Path<i64>) -> Result<StatusCode> {
+    let removed = sqlx::query(
+        "DELETE FROM site WHERE id = $1
+         AND NOT EXISTS (SELECT FROM device WHERE site_id = site.id)",
+    )
+    .bind(id)
+    .execute(&app.0.db)
+    .await?;
+    if removed.rows_affected() == 0 {
+        load_site(&app, id).await?;
+        return Err(refuse("Remove the routers of this site first"));
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// How the portal shows the config of a router, and why.
+pub fn state(plan: &Plan) -> (ConfigState, String) {
+    let reason = plan.device.last_reason.clone().unwrap_or_default();
+    match (plan.device.last_state.as_deref(), &plan.wanted) {
+        _ if !plan.device.approved => Default::default(),
+        (Some("queued"), _) => (ConfigState::Queued, String::new()),
+        (Some("sent"), _) => (ConfigState::Sent, String::new()),
+        (_, Err(problem)) => (ConfigState::Blocked, problem.clone()),
+        (Some("failed"), _) if plan.changed => (ConfigState::Failed, reason),
+        _ if plan.changed => (ConfigState::Changed, String::new()),
+        _ => Default::default(),
+    }
+}
+
+fn diff(old: &[Package], new: &[Package]) -> Vec<DiffLine> {
+    let lines = render::diff(old, new).into_iter();
+    lines
+        .map(|(added, text)| DiffLine { added, text })
+        .collect()
+}
+
+async fn preview(State(app): State<App>, Path(id): Path<i64>) -> Result<Proto<Preview>> {
+    let plans = fleet::plans(&app, Some(id)).await?;
+    let changes = (plans.iter())
+        .filter(|plan| plan.device.approved)
+        .filter_map(|plan| {
+            let local_changes = app.0.online.report(plan.device.id).unwrap_or_default();
+            let local_changes = local_changes.local_changes;
+            let mut change = PlannedChange {
+                device_id: plan.device.id,
+                name: plan.device.hostname.clone(),
+                online: app.0.online.contains(plan.device.id),
+                ..Default::default()
+            };
+            match &plan.wanted {
+                Err(problem) => change.problem = problem.clone(),
+                Ok(_) if !plan.changed && local_changes.is_empty() => return None,
+                Ok(wanted) => {
+                    change.diff = diff(&plan.current, wanted);
+                    change.digest = plan.digest();
+                    change.local_changes = local_changes;
+                }
+            }
+            Some(change)
+        });
+    Ok(Proto(Preview {
+        changes: changes.collect(),
+    }))
+}
+
+async fn apply(State(app): State<App>, body: Bytes) -> Result<StatusCode> {
+    let request: ApplyRequest = decode(body)?;
+    let mut plans: HashMap<i64, Plan> = (fleet::plans(&app, None).await?.into_iter())
+        .map(|plan| (plan.device.id, plan))
+        .collect();
+    let mut changes = Vec::new();
+    for item in request.items {
+        // Taken out, so that a router listed twice is refused too.
+        let plan = (plans.remove(&item.device_id))
+            .filter(|plan| plan.device.approved && plan.digest() == item.digest)
+            .ok_or_else(|| refuse("The settings changed in the meantime, look at them again"))?;
+        changes.push(Change {
+            device: item.device_id,
+            packages: plan.wanted.map_err(refuse)?,
+            overwrite: item.overwrite,
+        });
+    }
+    if changes.is_empty() {
+        return Err(refuse("Choose at least one router"));
+    }
+    fleet::roll_out(&app, changes)
+        .await
+        .map_err(Error::Internal)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(sqlx::FromRow)]
+struct RevisionRow {
+    number: i64,
+    state: String,
+    reason: String,
+    created_at: i64,
+}
+
+async fn device(State(app): State<App>, Path(id): Path<i64>) -> Result<Proto<DeviceDetail>> {
+    let row: Option<(Vec<u8>, Option<Vec<u8>>)> =
+        sqlx::query_as("SELECT settings, inventory FROM device WHERE id = $1")
+            .bind(id)
+            .fetch_optional(&app.0.db)
+            .await?;
+    let (settings, inventory) = row.ok_or_else(|| refuse("This router does not exist"))?;
+    let revisions: Vec<RevisionRow> = sqlx::query_as(
+        "SELECT number, state, reason, extract(epoch FROM created_at)::bigint AS created_at
+         FROM revision WHERE device_id = $1 ORDER BY number DESC",
+    )
+    .bind(id)
+    .fetch_all(&app.0.db)
+    .await?;
+    let revision = |row: RevisionRow| Revision {
+        number: row.number,
+        state: match row.state.as_str() {
+            "queued" => RevisionState::Queued,
+            "sent" => RevisionState::Sent,
+            "applied" => RevisionState::Applied,
+            "failed" => RevisionState::Failed,
+            "cancelled" => RevisionState::Cancelled,
+            _ => RevisionState::Superseded,
+        }
+        .into(),
+        reason: row.reason,
+        created_at: row.created_at,
+    };
+    let stored = || Message::decode(&*inventory.unwrap_or_default()).ok();
+    Ok(Proto(DeviceDetail {
+        settings: Some(DeviceSettings::decode(&*settings)?),
+        report: app.0.online.report(id).or_else(stored),
+        revisions: revisions.into_iter().map(revision).collect(),
+    }))
+}
+
+async fn save_device(
+    State(app): State<App>,
+    Path(id): Path<i64>,
+    body: Bytes,
+) -> Result<StatusCode> {
+    let settings: DeviceSettings = decode(body)?;
+    render::check_device(&settings).map_err(refuse)?;
+    sqlx::query("UPDATE device SET settings = $2 WHERE id = $1")
+        .bind(id)
+        .bind(settings.encode_to_vec())
+        .execute(&app.0.db)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn cancel(State(app): State<App>, Path(id): Path<i64>) -> Result<StatusCode> {
+    sqlx::query(
+        "UPDATE revision SET state = 'cancelled' WHERE state = 'queued' AND (device_id = $1
+         OR rollout IN (SELECT rollout FROM revision
+             WHERE device_id = $1 AND first AND state = 'queued'))",
+    )
+    .bind(id)
+    .execute(&app.0.db)
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// The config of a revision, and of the one the router has.
+async fn load_revision(app: &App, id: i64, number: i64) -> Result<(Vec<Package>, Vec<Package>)> {
+    let rows: Vec<(i64, bool, Vec<u8>)> = sqlx::query_as(
+        "SELECT * FROM (SELECT number, number IS NOT DISTINCT FROM
+             (SELECT max(number) FROM revision WHERE device_id = $1 AND state = 'applied')
+             AS current, config FROM revision WHERE device_id = $1) all_of_it
+         WHERE current OR number = $2",
+    )
+    .bind(id)
+    .bind(number)
+    .fetch_all(&app.0.db)
+    .await?;
+    let (mut this, mut current) = (None, Vec::new());
+    for (n, is_current, config) in rows {
+        let packages = fleet::open_revision(app, id, n, &config).map_err(refuse)?;
+        if n == number {
+            this = Some(packages.clone());
+        }
+        if is_current {
+            current = packages;
+        }
+    }
+    let this = this.ok_or_else(|| refuse("This revision does not exist"))?;
+    Ok((this, current))
+}
+
+async fn revision(
+    State(app): State<App>,
+    Path((id, number)): Path<(i64, i64)>,
+) -> Result<Proto<RevisionDetail>> {
+    let (this, current) = load_revision(&app, id, number).await?;
+    Ok(Proto(RevisionDetail {
+        diff: diff(&current, &this),
+    }))
+}
+
+async fn restore(
+    State(app): State<App>,
+    Path((id, number)): Path<(i64, i64)>,
+) -> Result<StatusCode> {
+    let (packages, _) = load_revision(&app, id, number).await?;
+    let change = Change {
+        device: id,
+        packages,
+        overwrite: false,
+    };
+    fleet::roll_out(&app, vec![change])
+        .await
+        .map_err(Error::Internal)?;
+    Ok(StatusCode::NO_CONTENT)
+}

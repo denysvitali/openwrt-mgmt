@@ -66,6 +66,32 @@ impl Store {
         self.failed.as_ref()
     }
 
+    pub fn owns(&self, package: &str, section: &str) -> bool {
+        let mut packages = self.applied.packages.iter();
+        packages.any(|p| p.name == package && p.sections.iter().any(|s| s.name == section))
+    }
+
+    pub fn read(&self, package: &str) -> Result<Document, String> {
+        let text = fs::read_to_string(self.config.join(package)).map_err(|e| e.to_string())?;
+        Document::parse(text)
+    }
+
+    /// Owned sections that were edited on the router, as `package.section`.
+    pub fn local_changes(&self) -> Vec<String> {
+        let mut changed = Vec::new();
+        for package in &self.applied.packages {
+            let doc = self.read(&package.name);
+            for section in &package.sections {
+                let same = (doc.as_ref())
+                    .is_ok_and(|d| d.get(&section.name) == Ok(Some(&to_uci(section))));
+                if !same {
+                    changed.push(format!("{}.{}", package.name, section.name));
+                }
+            }
+        }
+        changed
+    }
+
     /// Makes `apply` live but unconfirmed. On `Failure` the config is untouched
     /// and the failure is recorded. An outer error means the config is in an
     /// unknown state and only `recover` can settle it.
