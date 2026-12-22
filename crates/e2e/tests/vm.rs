@@ -200,7 +200,11 @@ impl Vm {
             // KVM if the host has it.
             .args(["-accel", "kvm", "-accel", "tcg"])
             .args(["-m", "128", "-nographic", "-vga", "none"])
-            .args(["-no-reboot", "-append", "root=/dev/sda console=ttyS0"])
+            .args([
+                "-no-reboot",
+                "-append",
+                "root=/dev/sda console=ttyS0 loglevel=1",
+            ])
             .arg("-kernel")
             .arg(kernel)
             .arg("-drive")
@@ -238,7 +242,13 @@ impl Vm {
         vm.expect("Please press Enter to activate this console", BOOT);
         vm.stdin.write_all(b"\n").unwrap();
         vm.expect("root@", COMMAND);
-        vm.run("dmesg -n 1");
+        // Input typed while the shell starts can get lost, so repeat until it answers.
+        let deadline = Instant::now() + COMMAND;
+        while !vm.console.lock().unwrap().contains("@@READY") {
+            assert!(Instant::now() < deadline, "the shell does not answer");
+            writeln!(vm.stdin, "\ndmesg -n 1; echo '@@'READY").unwrap();
+            sleep(Duration::from_secs(1));
+        }
         vm
     }
 
@@ -252,8 +262,9 @@ impl Vm {
                 console.drain(..at + pattern.len());
                 return before;
             }
-            assert!(Instant::now() < deadline, "no '{pattern}' in:\n{console}");
+            let seen = console.clone();
             drop(console);
+            assert!(Instant::now() < deadline, "no '{pattern}' in:\n{seen}");
             sleep(Duration::from_millis(50));
         }
     }
