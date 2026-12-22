@@ -9,9 +9,9 @@ use openwrt_mgmt_e2e::tls_config;
 use openwrt_mgmt_server::{App, MIGRATOR, router};
 use sqlx::PgPool;
 use std::fs;
-use std::net::SocketAddr;
+use std::net::{Shutdown, SocketAddr};
 use std::process::{Child, Command};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
 use tokio::net::{TcpListener, TcpStream};
@@ -22,8 +22,15 @@ use tower::ServiceExt;
 
 const PASSWORD: &str = "correct horse battery";
 
+/// Second handles to the accepted sockets, to cut them like a dying process.
+type Sockets = Arc<Mutex<Vec<std::net::TcpStream>>>;
+
 /// Stands in for the reverse proxy.
-struct TlsListener(TcpListener, TlsAcceptor);
+struct TlsListener {
+    tcp: TcpListener,
+    tls: TlsAcceptor,
+    sockets: Sockets,
+}
 
 impl axum::serve::Listener for TlsListener {
     type Io = TlsStream<TcpStream>;
@@ -31,16 +38,18 @@ impl axum::serve::Listener for TlsListener {
 
     async fn accept(&mut self) -> (Self::Io, Self::Addr) {
         loop {
-            if let Ok((tcp, addr)) = self.0.accept().await
-                && let Ok(tls) = self.1.accept(tcp).await
-            {
+            let (tcp, addr) = self.tcp.accept().await.unwrap();
+            let tcp = tcp.into_std().unwrap();
+            self.sockets.lock().unwrap().push(tcp.try_clone().unwrap());
+            let tcp = TcpStream::from_std(tcp).unwrap();
+            if let Ok(tls) = self.tls.accept(tcp).await {
                 return (tls, addr);
             }
         }
     }
 
     fn local_addr(&self) -> std::io::Result<Self::Addr> {
-        self.0.local_addr()
+        self.tcp.local_addr()
     }
 }
 
@@ -51,6 +60,7 @@ struct Server {
     router: Router,
     cookie: String,
     task: JoinHandle<()>,
+    sockets: Sockets,
 }
 
 impl Server {
@@ -60,7 +70,12 @@ impl Server {
         let app = App::new(db.clone(), &origin(port), PASSWORD).unwrap();
         let router = router(app);
         let service = router.clone();
-        let accept = TlsListener(listener, tls.clone());
+        let sockets = Sockets::default();
+        let accept = TlsListener {
+            tcp: listener,
+            tls: tls.clone(),
+            sockets: sockets.clone(),
+        };
         let task = tokio::spawn(async move { axum::serve(accept, service).await.unwrap() });
         let mut server = Self {
             port,
@@ -69,6 +84,7 @@ impl Server {
             router,
             cookie: String::new(),
             task,
+            sockets,
         };
         let login = server
             .post(
@@ -87,7 +103,11 @@ impl Server {
         let Self { port, tls, db, .. } = self;
         self.task.abort();
         let _ = self.task.await;
-        drop(self.router);
+        // Connections run in tasks of their own, which outlive the listener.
+        for socket in self.sockets.lock().unwrap().drain(..) {
+            // The router may have closed it already.
+            let _ = socket.shutdown(Shutdown::Both);
+        }
         Self::start(db, tls, port).await
     }
 
@@ -153,7 +173,17 @@ async fn text(response: Response<Body>) -> String {
 
 struct Agent {
     dir: TempDir,
-    process: Child,
+    process: Process,
+}
+
+/// Stops with the test, also when that fails.
+struct Process(Child);
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
 }
 
 impl Agent {
@@ -171,12 +201,14 @@ impl Agent {
             .arg(path("config"))
             .spawn()
             .unwrap();
-        Self { dir, process }
+        Self {
+            dir,
+            process: Process(process),
+        }
     }
 
-    fn stop(mut self) -> TempDir {
-        self.process.kill().unwrap();
-        self.process.wait().unwrap();
+    fn stop(self) -> TempDir {
+        drop(self.process);
         self.dir
     }
 }
