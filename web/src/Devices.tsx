@@ -1,8 +1,15 @@
 import { useId, useRef, useState } from "react";
-import type { Device, Site } from "../gen/openwrt_mgmt/portal/v1/portal_pb";
+import {
+  AgentUpdate,
+  type Device,
+  type Site,
+  type Summary,
+} from "../gen/openwrt_mgmt/portal/v1/portal_pb";
+import { AgentBadge } from "./Agent";
 import type { Act } from "./App";
 import * as api from "./api";
 import "./Devices.css";
+import { bitRate, percent } from "./format";
 import { ConfigBadge } from "./Review";
 import { Dialog, ErrorNotice, Icon, Key, nameOf, useAction } from "./ui";
 
@@ -297,12 +304,16 @@ function Row({ device, onRemove }: { device: Device; onRemove: () => void }) {
       <td>
         <a href={`#routers/${device.id}`}>{nameOf(device)}</a>
         <small>{device.model || "Unknown model"}</small>
+        {device.summary && <Facts summary={device.summary} />}
       </td>
       <td>
         <span className={`badge dot ${device.online ? "good" : "bad"}`}>
           {device.online ? "Online" : "Offline"}
         </span>
-        <ConfigBadge device={device} />
+        {device.agentUpdate !== AgentUpdate.MANUAL && (
+          <ConfigBadge device={device} />
+        )}
+        <AgentBadge device={device} />
         {!device.online && <small>Seen {ago(device.secondsSinceSeen)}</small>}
       </td>
       <td data-label="Site">
@@ -337,6 +348,27 @@ function Row({ device, onRemove }: { device: Device; onRemove: () => void }) {
         </button>
       </td>
     </tr>
+  );
+}
+
+function Facts({ summary }: { summary: Summary }) {
+  const { cpu, temperature, receivedPerSec, sentPerSec } = summary;
+  const facts = [
+    cpu !== undefined && `CPU ${percent(cpu)}`,
+    `Memory ${percent(summary.memoryUsed / summary.memoryTotal)}`,
+    temperature !== undefined && `${Math.round(temperature)} °C`,
+    `${summary.wifiClients} Wi-Fi ${summary.wifiClients === 1 ? "client" : "clients"}`,
+    receivedPerSec !== undefined && `↓ ${bitRate(receivedPerSec)}`,
+    sentPerSec !== undefined && `↑ ${bitRate(sentPerSec)}`,
+  ];
+  return (
+    <small className="devices-facts">
+      {facts
+        .filter((fact) => fact !== false)
+        .map((fact) => (
+          <span key={fact}>{fact}</span>
+        ))}
+    </small>
   );
 }
 

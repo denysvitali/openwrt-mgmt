@@ -9,8 +9,8 @@ use openwrt_mgmt_e2e::tls_config;
 use openwrt_mgmt_proto::Message;
 use openwrt_mgmt_proto::portal::apply_request::Item;
 use openwrt_mgmt_proto::portal::{
-    AddSiteRequest, ApplyRequest, ConfigState, Device, DeviceDetail, EnrollmentToken, LoginRequest,
-    Overview, Preview, RevisionState, SaveSiteRequest, SiteDetail,
+    AddSiteRequest, AgentUpdate, ApplyRequest, ConfigState, Device, DeviceDetail, EnrollmentToken,
+    LoginRequest, Metrics, Overview, Preview, RevisionState, SaveSiteRequest, SiteDetail,
 };
 use openwrt_mgmt_proto::settings::{Band, DeviceSettings, Security, SiteSettings, Wifi};
 use openwrt_mgmt_server::{App, MIGRATOR, router};
@@ -342,6 +342,9 @@ async fn portal_is_closed_to_strangers(db: PgPool) {
             (Method::PUT, "/api/devices/1/settings"),
             (Method::GET, "/api/devices/1/revisions/1"),
             (Method::POST, "/api/devices/1/revisions/1/restore"),
+            (Method::POST, "/api/devices/1/update"),
+            (Method::GET, "/api/devices/1/metrics/1"),
+            (Method::PUT, "/api/sites/1/auto-update"),
         ] {
             let response = server.send(method, path, evil.clone()).await;
             assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{path}");
@@ -668,4 +671,119 @@ async fn a_stopped_rollout_reaches_nobody(db: PgPool) {
         .await;
     server.wait_for_config(late_id, ConfigState::Changed).await;
     drop((first, late));
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn metrics_are_kept_for_a_while(db: PgPool) {
+    let (server, ca) = setup(db.clone()).await;
+    let (agent, id) = server.enroll(router_dir(&ca, WIRELESS)).await;
+    let known = |d: &Device| {
+        let summary = d.summary.unwrap_or_default();
+        summary.uptime_secs > 0.0 && summary.memory_total > 0.0
+    };
+    server.wait(|all| all.iter().any(known)).await;
+    agent.stop();
+
+    // The same counters a minute earlier, and something too old.
+    sqlx::query(
+        "INSERT INTO sample SELECT device_id, at - interval '1 minute', series,
+             (SELECT array_agg(v - 60) FROM unnest(value) v) FROM sample
+         UNION ALL SELECT device_id, at - interval '31 days', series, value FROM sample",
+    )
+    .execute(&db)
+    .await
+    .unwrap();
+    let metrics = async |hours: i64| -> Metrics {
+        let path = format!("/api/devices/{id}/metrics/{hours}");
+        decode(server.send(Method::GET, &path, ()).await).await
+    };
+    let hour = metrics(1).await;
+    let find = |name: &str| hour.series.iter().find(|s| s.name == name).unwrap();
+    let memory = find("system.memory.usage");
+    assert_eq!(memory.attributes["system.memory.state"], "used");
+    assert_eq!(find("system.uptime").value.len(), 2);
+    assert_eq!(find("system.network.io").value, [1.0]);
+
+    let app = App::new(db.clone(), &origin(server.port), None, PASSWORD, None).unwrap();
+    let cleaner = tokio::spawn(openwrt_mgmt_server::clean_up(app));
+    let count = async || -> i64 {
+        let query = "SELECT count(*) FROM sample";
+        sqlx::query_scalar(query).fetch_one(&db).await.unwrap()
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while count().await != 2 {
+        assert!(Instant::now() < deadline, "the old sample is still there");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    cleaner.abort();
+}
+
+/// The installation itself is tested in the VM. Here it cannot work, because
+/// there is no package manager.
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn agents_update_one_after_the_other(db: PgPool) {
+    let (server, ca) = setup(db.clone()).await;
+    let (a, a_id) = server.enroll(router_dir(&ca, WIRELESS)).await;
+    let (b, b_id) = server.enroll(router_dir(&ca, WIRELESS)).await;
+    let set = async |change: &str| {
+        let query = format!("UPDATE device SET {change}");
+        let query = sqlx::AssertSqlSafe(query);
+        sqlx::query(query).execute(&db).await.unwrap();
+    };
+    let states = async || {
+        let mut devices = server.overview().await.devices;
+        devices.sort_by_key(|d| d.id);
+        [devices[0].agent_update(), devices[1].agent_update()]
+    };
+    let site = server.overview().await.sites[0].id;
+    let auto = format!("/api/sites/{site}/auto-update");
+    let turn_on = async || {
+        server.change(Method::PUT, &auto, ()).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    };
+    use AgentUpdate::{Available, Failed, Manual, Running, Unspecified as Latest};
+    assert_eq!(states().await, [Latest, Latest]);
+    server.change(Method::DELETE, &auto, ()).await;
+    set("agent_version = '0.0.1', protocol_version = 1").await;
+    assert_eq!(states().await, [Manual, Manual]);
+    set("protocol_version = 2").await;
+    assert_eq!(states().await, [Available, Available]);
+
+    // One goes first, and the other waits for it.
+    turn_on().await;
+    let mut first = states().await;
+    let first_id = if first[0] == Running { a_id } else { b_id };
+    first.sort();
+    assert_eq!(first, [Available, Running]);
+    turn_on().await;
+    let mut still = states().await;
+    still.sort();
+    assert_eq!(still, first);
+
+    // It did not work, so the other one keeps what it has unless asked to.
+    let latest = server.overview().await.latest_agent;
+    let failed =
+        format!("update_failed = '{latest}', update_error = 'no luck' WHERE id = {first_id}");
+    set(&failed).await;
+    turn_on().await;
+    let mut stopped = states().await;
+    stopped.sort();
+    assert_eq!(stopped, [Available, Failed]);
+    let other = if first_id == a_id { b_id } else { a_id };
+    let path = format!("/api/devices/{other}/update");
+    server.change(Method::POST, &path, ()).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let mut asked = states().await;
+    asked.sort();
+    assert_eq!(asked, [Running, Failed]);
+
+    // Once it works on one, everyone gets it.
+    set("update_failed = '', update_error = '', update_sent = ''").await;
+    set(&format!("agent_version = '{latest}' WHERE id = {first_id}")).await;
+    turn_on().await;
+    let mut proven = states().await;
+    proven.sort();
+    assert_eq!(proven, [Latest, Running]);
+    a.stop();
+    b.stop();
 }

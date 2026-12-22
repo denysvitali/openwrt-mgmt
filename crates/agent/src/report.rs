@@ -1,4 +1,4 @@
-//! What the router looks like right now: radios, clients, leases, load.
+//! What the router looks like right now: radios, clients, leases.
 
 use crate::store::Store;
 use crate::uci::{Section, Value};
@@ -25,18 +25,9 @@ pub fn collect(store: &Store) -> Report {
         local_changes: store.local_changes(),
         leases: leases(&read("/tmp/dhcp.leases")),
         access_points: access_points(),
-        uptime_secs: first_number(&read("/proc/uptime")) as u64,
-        load_percent: (first_number(&read("/proc/loadavg")) * 100.0) as u32,
+        uplink_device: uplink(&read("/proc/net/route")),
         ..Default::default()
     };
-    for line in read("/proc/meminfo").lines() {
-        let value = || line.split_whitespace().nth(1)?.parse().ok();
-        if line.starts_with("MemTotal:") {
-            report.memory_total_kib = value().unwrap_or_default();
-        } else if line.starts_with("MemAvailable:") {
-            report.memory_available_kib = value().unwrap_or_default();
-        }
-    }
     if let Ok(wireless) = store.read("wireless") {
         report.radios = (wireless.of_kind("wifi-device"))
             .filter(|(name, _)| !name.is_empty())
@@ -71,13 +62,23 @@ pub fn collect(store: &Store) -> Report {
     report
 }
 
-fn read(path: &str) -> String {
+pub fn read(path: &str) -> String {
     fs::read_to_string(path).unwrap_or_default()
 }
 
-fn first_number(text: &str) -> f64 {
+pub fn first_number(text: &str) -> f64 {
     let word = text.split_whitespace().next();
     word.and_then(|w| w.parse().ok()).unwrap_or_default()
+}
+
+/// The device with the default route. Fields: device, destination, gateway, ...
+fn uplink(routes: &str) -> String {
+    let route = routes.lines().find_map(|line| {
+        let mut fields = line.split_whitespace();
+        let (device, destination) = (fields.next()?, fields.next()?);
+        (destination == "00000000").then_some(device)
+    });
+    route.unwrap_or_default().into()
 }
 
 /// The first value, if it is a list.
@@ -270,6 +271,14 @@ mod tests {
                 tx_bytes: 99,
             }]
         );
+    }
+
+    #[test]
+    fn finds_the_uplink() {
+        let routes =
+            "Iface\tDestination\tGateway\nbr-lan\t0001A8C0\t00000000\nwan\t00000000\t0102A8C0\n";
+        assert_eq!(uplink(routes), "wan");
+        assert_eq!(uplink(""), "");
     }
 
     #[test]

@@ -1,9 +1,10 @@
 //! Connections from routers.
 
-use crate::{App, fleet, random};
+use crate::{App, fleet, random, telemetry, updates};
 use axum::extract::State;
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade, close_code};
 use axum::response::Response;
+use openwrt_mgmt_proto::portal::Summary;
 use openwrt_mgmt_proto::v1::{
     AgentMessage, Challenge, Hello, Report, Section, ServerMessage, Status, Welcome, agent_message,
     option::Value, server_message,
@@ -38,10 +39,13 @@ struct Live {
     id: u64,
     events: mpsc::UnboundedSender<Event>,
     report: Option<Report>,
+    summary: Option<Summary>,
 }
 
 pub enum Event {
     Approved,
+    /// An admin wants the agent to be updated.
+    Update,
     /// There may be a revision to send.
     Config,
 }
@@ -55,6 +59,7 @@ impl Online {
             id,
             events,
             report: None,
+            summary: None,
         };
         self.connections.lock().unwrap().insert(device, live);
         (id, receiver)
@@ -87,6 +92,16 @@ impl Online {
     pub fn report(&self, device: i64) -> Option<Report> {
         let connections = self.connections.lock().unwrap();
         connections.get(&device)?.report.clone()
+    }
+
+    fn set_summary(&self, device: i64, summary: Summary) {
+        if let Some(live) = self.connections.lock().unwrap().get_mut(&device) {
+            live.summary = Some(summary);
+        }
+    }
+
+    pub fn summary(&self, device: i64) -> Option<Summary> {
+        self.connections.lock().unwrap().get(&device)?.summary
     }
 
     pub fn disconnect(&self, device: i64) {
@@ -256,6 +271,7 @@ fn sanitize(mut report: Report) -> Report {
     sections(&mut report.radios, "wifi-device");
     sections(&mut report.other_wifi, "wifi-iface");
     report.lan_device = clean(&report.lan_device);
+    report.uplink_device = clean(&report.uplink_device);
     report.lan_address = clean(&report.lan_address);
     report.local_changes.truncate(200);
     (report.local_changes.iter_mut()).for_each(|c| *c = clean(c));
@@ -299,11 +315,21 @@ async fn serve(
     let mut busy = false;
     // The router answers a revision with a new status, or a new connection.
     let mut check = approved;
+    let mut update = false;
+    let mut recorder = telemetry::Recorder::default();
+    let mut uplink = String::new();
     loop {
         if std::mem::take(&mut check)
             && let Some(body) = fleet::react(app, device, &status).await?
         {
             busy = matches!(body, server_message::Body::Apply(_));
+            send(socket, body).await?;
+        }
+        if std::mem::take(&mut update)
+            && approved
+            && !busy
+            && let Some(body) = updates::next(app, device).await?
+        {
             send(socket, body).await?;
         }
         tokio::select! {
@@ -317,7 +343,18 @@ async fn serve(
                         check = approved;
                     }
                     Some(agent_message::Body::Report(report)) if approved => {
-                        store_report(app, device, sanitize(report)).await?;
+                        let report = sanitize(report);
+                        uplink.clone_from(&report.uplink_device);
+                        updates::store_failure(app, device, report.upgrade_failure.as_ref())
+                            .await?;
+                        store_report(app, device, report).await?;
+                        update = true;
+                    }
+                    Some(agent_message::Body::Metrics(metrics)) if approved => {
+                        let recorded = recorder.record(app, device, &uplink, &metrics).await?;
+                        if let Some(summary) = recorded {
+                            app.0.online.set_summary(device, summary);
+                        }
                     }
                     _ => {}
                 }
@@ -329,6 +366,7 @@ async fn serve(
                     let welcome = Welcome { approved };
                     send(socket, server_message::Body::Welcome(welcome)).await?;
                 }
+                Some(Event::Update) => update = true,
                 Some(Event::Config) => check = approved && !busy,
                 None => return Ok("removed or connected again"),
             },

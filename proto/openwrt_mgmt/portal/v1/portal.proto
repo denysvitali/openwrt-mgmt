@@ -16,11 +16,15 @@ message LoginRequest {
 message Overview {
   repeated Device devices = 1;
   repeated Site sites = 2;
+  // The agent version routers should have.
+  string latest_agent = 3;
 }
 
 message Site {
   int64 id = 1;
   string name = 2;
+  // Its routers update their agent by themselves.
+  bool auto_update = 3;
 }
 
 message Device {
@@ -42,9 +46,42 @@ message Device {
   ConfigState config = 14;
   // Why it failed or cannot be configured.
   string config_message = 15;
-  uint32 wifi_clients = 16;
+  // Unset if the router is offline or its agent too old.
+  Summary summary = 16;
   // How many managed sections were edited on the router.
   uint32 local_changes = 17;
+  AgentUpdate agent_update = 18;
+  // Why it failed.
+  string agent_update_message = 19;
+}
+
+// The last measurements in short. Bytes, degrees Celsius, seconds.
+message Summary {
+  double uptime_secs = 1;
+  double load = 2;
+  // From 0 to 1. The first measurement comes a minute after connecting.
+  optional double cpu = 3;
+  double memory_used = 4;
+  double memory_total = 5;
+  // Of the hottest sensor, if there is any.
+  optional double temperature = 6;
+  uint32 wifi_clients = 7;
+  // On the way to the internet.
+  optional double received_per_sec = 8;
+  optional double sent_per_sec = 9;
+}
+
+enum AgentUpdate {
+  // Has the latest version.
+  AGENT_UPDATE_UNSPECIFIED = 0;
+  AGENT_UPDATE_AVAILABLE = 1;
+  // Too old to update itself, an admin has to do it on the router.
+  AGENT_UPDATE_MANUAL = 2;
+  // Waits for the router.
+  AGENT_UPDATE_REQUESTED = 3;
+  AGENT_UPDATE_RUNNING = 4;
+  // The router kept the old version.
+  AGENT_UPDATE_FAILED = 5;
 }
 
 enum ConfigState {
@@ -162,4 +199,23 @@ enum RevisionState {
 message RevisionDetail {
   // Compared to what the router has now.
   repeated DiffLine diff = 1;
+}
+
+// POST /api/devices/{id}/update installs the latest agent.
+// PUT or DELETE /api/sites/{id}/auto-update turns automatic updates on or off.
+
+// GET /api/devices/{id}/metrics/{hours}
+message Metrics {
+  // Seconds between two values.
+  uint32 step = 1;
+  repeated Series series = 2;
+}
+
+// Named as in OpenTelemetry. Counters are rates per second.
+message Series {
+  string name = 1;
+  map<string, string> attributes = 2;
+  // Unix time. Steps without a value are left out.
+  repeated int64 at = 3;
+  repeated double value = 4;
 }

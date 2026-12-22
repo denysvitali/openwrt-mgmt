@@ -2,10 +2,11 @@
 
 use crate::conn::{Connection, Endpoint};
 use crate::identity::Identity;
-use crate::report;
+use crate::metrics::Collector;
 use crate::store::Store;
-use openwrt_mgmt_proto::PROTOCOL_VERSION;
+use crate::{report, upgrade};
 use openwrt_mgmt_proto::v1::{Apply, Status, agent_message, server_message::Body};
+use openwrt_mgmt_proto::{Message, PROTOCOL_VERSION};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -14,6 +15,12 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_BACKOFF: Duration = Duration::from_secs(60);
+/// The VM test needs more than one version.
+pub const VERSION: &str = match option_env!("AGENT_VERSION") {
+    Some(version) => version,
+    None => env!("CARGO_PKG_VERSION"),
+};
+
 const REPORT_INTERVAL: Duration = Duration::from_secs(60);
 const RELOAD_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -25,6 +32,8 @@ pub struct Agent {
     /// Services reload in the background. Connecting before they are done would
     /// test the old config, so wait this long first.
     pub settle: Duration,
+    pub upgrades: upgrade::Source,
+    pub metrics: Collector,
 }
 
 impl Agent {
@@ -66,17 +75,29 @@ impl Agent {
         loop {
             if connection.approved && reported.is_none_or(|t| t.elapsed() > REPORT_INTERVAL) {
                 reported = Some(Instant::now());
-                let report = report::collect(&self.store);
+                let mut report = report::collect(&self.store);
+                report.upgrade_failure = self.upgrades.failure();
+                let metrics = self.metrics.collect(&report).encode_to_vec();
                 connection.send_body(agent_message::Body::Report(report))?;
+                connection.send_body(agent_message::Body::Metrics(metrics))?;
             }
             let apply = match connection.poll()? {
                 Some(Body::Apply(apply)) => apply,
                 Some(Body::Welcome(w)) => {
+                    // An upgrade waits for this.
+                    upgrade::connected();
                     if w.approved {
                         eprintln!("connected");
                     } else {
                         let key = self.identity.fingerprint();
                         eprintln!("connected, waiting for approval of key {key}");
+                    }
+                    continue;
+                }
+                Some(Body::Upgrade(upgrade)) => {
+                    eprintln!("upgrading to {}", upgrade.version);
+                    if let Err(e) = self.upgrades.start(&upgrade.version) {
+                        eprintln!("cannot upgrade: {e}");
                     }
                     continue;
                 }
@@ -152,7 +173,7 @@ impl Agent {
     fn status(&self, pending_revision: Option<u64>) -> Status {
         Status {
             protocol_version: PROTOCOL_VERSION,
-            agent_version: env!("CARGO_PKG_VERSION").into(),
+            agent_version: VERSION.into(),
             applied_revision: self.store.applied_revision(),
             pending_revision,
             last_failure: self.store.last_failure().cloned(),

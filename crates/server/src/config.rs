@@ -1,8 +1,9 @@
 //! The part of the portal API that edits settings and applies them.
 
+use crate::device::Event;
 use crate::fleet::{self, Change, Plan};
 use crate::portal::{Error, Proto, Result, decode, site_name};
-use crate::{App, render};
+use crate::{App, render, telemetry};
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{Path, State};
@@ -10,7 +11,7 @@ use axum::http::StatusCode;
 use axum::routing::{get, post, put};
 use openwrt_mgmt_proto::Message;
 use openwrt_mgmt_proto::portal::{
-    ApplyRequest, ConfigState, DeviceDetail, DiffLine, PlannedChange, Preview, Revision,
+    ApplyRequest, ConfigState, DeviceDetail, DiffLine, Metrics, PlannedChange, Preview, Revision,
     RevisionDetail, RevisionState, SaveSiteRequest, SiteDetail,
 };
 use openwrt_mgmt_proto::settings::DeviceSettings;
@@ -28,6 +29,12 @@ pub fn routes() -> Router<App> {
         .route("/api/devices/{id}", get(device))
         .route("/api/devices/{id}/settings", put(save_device))
         .route("/api/devices/{id}/cancel", post(cancel))
+        .route("/api/devices/{id}/update", post(update_agent))
+        .route("/api/devices/{id}/metrics/{hours}", get(metrics))
+        .route(
+            "/api/sites/{id}/auto-update",
+            put(auto_update_on).delete(auto_update_off),
+        )
         .route("/api/devices/{id}/revisions/{number}", get(revision))
         .route(
             "/api/devices/{id}/revisions/{number}/restore",
@@ -317,4 +324,51 @@ async fn restore(
         .await
         .map_err(Error::Internal)?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+async fn update_agent(State(app): State<App>, Path(id): Path<i64>) -> Result<StatusCode> {
+    sqlx::query("UPDATE device SET update_requested = true WHERE id = $1 AND approved AND agent_version <> $2")
+        .bind(id)
+        .bind(crate::updates::LATEST)
+        .execute(&app.0.db)
+        .await?;
+    app.0.online.send(id, Event::Update);
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn auto_update_on(app: State<App>, id: Path<i64>) -> Result<StatusCode> {
+    set_auto_update(app, id, true).await
+}
+
+async fn auto_update_off(app: State<App>, id: Path<i64>) -> Result<StatusCode> {
+    set_auto_update(app, id, false).await
+}
+
+async fn set_auto_update(
+    State(app): State<App>,
+    Path(id): Path<i64>,
+    on: bool,
+) -> Result<StatusCode> {
+    sqlx::query("UPDATE site SET auto_update = $2 WHERE id = $1")
+        .bind(id)
+        .bind(on)
+        .execute(&app.0.db)
+        .await?;
+    if on {
+        let devices: Vec<i64> = sqlx::query_scalar("SELECT id FROM device WHERE site_id = $1")
+            .bind(id)
+            .fetch_all(&app.0.db)
+            .await?;
+        for device in devices {
+            app.0.online.send(device, Event::Update);
+        }
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn metrics(
+    State(app): State<App>,
+    Path((id, hours)): Path<(i64, i64)>,
+) -> Result<Proto<Metrics>> {
+    Ok(Proto(telemetry::query(&app, id, hours).await?))
 }

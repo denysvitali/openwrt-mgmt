@@ -5,6 +5,12 @@
 START=11
 
 boot() {
+	# The power was cut before a new agent proved that it works. First, because
+	# the next step needs an agent that does.
+	if [ -f /etc/openwrt-mgmt/fallback.apk ]; then
+		apk add --allow-untrusted --no-network /etc/openwrt-mgmt/fallback.apk 2>&1 | sed 's/^/openwrt-mgmt: /' >/dev/kmsg
+		rm -f /etc/openwrt-mgmt/fallback.apk
+	fi
 	# logd starts later and picks this up from the kernel log.
 	/usr/sbin/openwrt-mgmt-agent recover 2>&1 | sed 's/^/openwrt-mgmt: /' >/dev/kmsg
 }

@@ -10,6 +10,8 @@ message AgentMessage {
     Status status = 1;
     Hello hello = 2;
     Report report = 3;
+    // An OpenTelemetry MetricsData message, encoded. Sent with every report.
+    bytes metrics = 4;
   }
 }
 
@@ -19,6 +21,7 @@ message ServerMessage {
     Confirm confirm = 2;
     Challenge challenge = 3;
     Welcome welcome = 4;
+    Upgrade upgrade = 5;
   }
 }
 
@@ -82,13 +85,28 @@ message Report {
   string lan_address = 4;
   // Sections of the server that were edited on the router, as package.section.
   repeated string local_changes = 5;
-  uint64 uptime_secs = 6;
-  // Of the last minute, times 100.
-  uint32 load_percent = 7;
-  uint64 memory_total_kib = 8;
-  uint64 memory_available_kib = 9;
-  repeated AccessPoint access_points = 10;
-  repeated Lease leases = 11;
+  repeated AccessPoint access_points = 6;
+  repeated Lease leases = 7;
+  // The network device with the default route, for example eth0.2 or br-lan.
+  string uplink_device = 8;
+  // Set until an upgrade works.
+  UpgradeFailure upgrade_failure = 9;
+}
+
+// Asks the router to replace its agent with a newer release. The router gets it
+// from where it is configured to, never from the server, and goes back to the
+// old one if the new one cannot connect.
+message Upgrade {
+  // For example 1.2.3.
+  string version = 1;
+}
+
+message UpgradeFailure {
+  string version = 1;
+  string reason = 2;
+  // The new agent was installed but did not work. Otherwise trying again later
+  // may help.
+  bool rolled_back = 3;
 }
 
 // A Wi-Fi network that is on the air.

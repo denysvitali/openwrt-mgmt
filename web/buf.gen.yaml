@@ -2,6 +2,7 @@ version: v2
 clean: true
 inputs:
   - directory: ../proto
+    paths: [../proto/openwrt_mgmt]
 plugins:
   - local: node_modules/.bin/protoc-gen-es
     out: gen

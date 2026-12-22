@@ -1,7 +1,7 @@
 //! The portal's files and the API behind it.
 
 use crate::device::Event;
-use crate::{App, config, fleet, random};
+use crate::{App, config, fleet, random, updates};
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{Path, Request, State};
@@ -193,9 +193,10 @@ struct DeviceRow {
 }
 
 async fn overview(State(app): State<App>) -> Result<Proto<Overview>> {
-    let sites: Vec<(i64, String)> = sqlx::query_as("SELECT id, name FROM site ORDER BY name")
-        .fetch_all(&app.0.db)
-        .await?;
+    let sites: Vec<(i64, String, bool)> =
+        sqlx::query_as("SELECT id, name, auto_update FROM site ORDER BY name")
+            .fetch_all(&app.0.db)
+            .await?;
     let devices: Vec<DeviceRow> = sqlx::query_as(
         "SELECT device.id, site.id AS site_id, site.name AS site, approved, hostname, model, openwrt_release,
          openwrt_target, agent_version,
@@ -210,16 +211,19 @@ async fn overview(State(app): State<App>) -> Result<Proto<Overview>> {
     let mut configs: HashMap<i64, (ConfigState, String)> = (plans.iter())
         .map(|plan| (plan.device.id, config::state(plan)))
         .collect();
+    let mut updates = updates::states(&app).await?;
     let mut device = |row: DeviceRow| {
         let (config, config_message) = configs.remove(&row.id).unwrap_or_default();
         let report = app.0.online.report(row.id).unwrap_or_default();
-        let clients = report.access_points.iter().map(|a| a.stations.len());
+        let (agent_update, agent_update_message) = updates.remove(&row.id).unwrap_or_default();
         Device {
             id: row.id,
             site_id: row.site_id,
             config: config.into(),
             config_message,
-            wifi_clients: clients.sum::<usize>() as u32,
+            summary: app.0.online.summary(row.id),
+            agent_update: agent_update.into(),
+            agent_update_message,
             local_changes: report.local_changes.len() as u32,
             site: row.site,
             approved: row.approved,
@@ -238,8 +242,13 @@ async fn overview(State(app): State<App>) -> Result<Proto<Overview>> {
         devices: devices.into_iter().map(&mut device).collect(),
         sites: sites
             .into_iter()
-            .map(|(id, name)| Site { id, name })
+            .map(|(id, name, auto_update)| Site {
+                id,
+                name,
+                auto_update,
+            })
             .collect(),
+        latest_agent: updates::LATEST.into(),
     }))
 }
 

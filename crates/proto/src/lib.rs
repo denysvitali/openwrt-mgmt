@@ -7,6 +7,30 @@ mod generated {
             include!(concat!(env!("OUT_DIR"), "/openwrt_mgmt.agent.v1.rs"));
         }
     }
+    pub mod common {
+        pub mod v1 {
+            include!(concat!(
+                env!("OUT_DIR"),
+                "/opentelemetry.proto.common.v1.rs"
+            ));
+        }
+    }
+    pub mod metrics {
+        pub mod v1 {
+            include!(concat!(
+                env!("OUT_DIR"),
+                "/opentelemetry.proto.metrics.v1.rs"
+            ));
+        }
+    }
+    pub mod resource {
+        pub mod v1 {
+            include!(concat!(
+                env!("OUT_DIR"),
+                "/opentelemetry.proto.resource.v1.rs"
+            ));
+        }
+    }
     pub mod portal {
         pub mod v1 {
             include!(concat!(env!("OUT_DIR"), "/openwrt_mgmt.portal.v1.rs"));
@@ -25,10 +49,30 @@ pub use generated::portal::v1 as portal;
 /// What the server stores. Additive only.
 pub use generated::settings::v1 as settings;
 
+/// OpenTelemetry.
+pub mod otel {
+    pub use crate::generated::common::v1::{AnyValue, KeyValue, any_value};
+    pub use crate::generated::metrics::v1::{
+        AggregationTemporality, Gauge, Metric, MetricsData, NumberDataPoint, ResourceMetrics,
+        ScopeMetrics, Sum, metric, number_data_point,
+    };
+}
+
 pub use prost::Message;
 
-/// 2 added `Report`, without which the server cannot configure a router.
+/// 2 added `Report`, without which the server cannot configure a router, and
+/// `Upgrade`.
 pub const PROTOCOL_VERSION: u32 = 2;
+
+/// The numbers of a release such as 1.2.3. `None` for anything else, so that a
+/// version is safe to use in a URL.
+pub fn parse_version(version: &str) -> Option<[u32; 3]> {
+    let digits = |p: &str| p.bytes().all(|b| b.is_ascii_digit());
+    let parts: Option<Vec<u32>> = (version.split('.'))
+        .map(|p| p.parse().ok().filter(|_| digits(p)))
+        .collect();
+    parts?.try_into().ok()
+}
 
 /// What `Hello.signature` signs.
 pub fn signed_content(host: &str, nonce: &[u8]) -> Vec<u8> {

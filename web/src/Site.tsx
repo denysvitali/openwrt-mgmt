@@ -46,10 +46,12 @@ type Editing =
 
 export function Site({
   id,
+  autoUpdate,
   devices,
   act,
 }: {
   id: bigint;
+  autoUpdate: boolean;
   devices: Device[];
   act: Act;
 }) {
@@ -57,6 +59,7 @@ export function Site({
   // With what it was opened on, so that saving notices changes by others.
   const [editing, setEditing] = useState<Editing & { detail: SiteDetail }>();
   const [reviewing, setReviewing] = useState(false);
+  const updating = useAction();
 
   if (!detail)
     return error ? (
@@ -208,6 +211,27 @@ export function Site({
           </List>
         </>
       )}
+
+      <section className="card detail-section">
+        <header>
+          <h2>Agent updates</h2>
+        </header>
+        <div className="site-updates">
+          <Check
+            label="Keep the agents on these routers up to date"
+            checked={autoUpdate}
+            onChange={(on) =>
+              updating.run(() => act(() => api.setAutoUpdate(id, on)))
+            }
+          />
+          <p className="muted">
+            One router goes first, and the others follow once it works. A router
+            goes back to its old agent if the new one cannot connect. This does
+            not update OpenWrt itself.
+          </p>
+          {updating.error && <ErrorNotice>{updating.error}</ErrorNotice>}
+        </div>
+      </section>
 
       {reviewing && (
         <Review site={id} act={act} onClose={() => setReviewing(false)} />

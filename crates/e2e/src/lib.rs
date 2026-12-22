@@ -3,7 +3,7 @@
 use openwrt_mgmt_proto::Message as _;
 use openwrt_mgmt_proto::v1::{
     AgentMessage, Apply, Challenge, Confirm, Option as ConfigOption, Report, Section,
-    ServerMessage, Status, Welcome, agent_message, option::Value, server_message::Body,
+    ServerMessage, Status, Upgrade, Welcome, agent_message, option::Value, server_message::Body,
 };
 use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
 use rustls::pki_types::PrivatePkcs8KeyDer;
@@ -21,6 +21,7 @@ struct State {
     confirm: bool,
     statuses: Vec<Status>,
     report: Option<Report>,
+    upgrade: Option<String>,
 }
 
 /// Sends the desired revision to an agent that does not have it, and confirms
@@ -58,6 +59,11 @@ impl FakeServer {
         state.desired = Some(apply);
         state.confirm = confirm;
         state.statuses.clear();
+    }
+
+    /// Tells the agent once to upgrade.
+    pub fn upgrade(&self, version: &str) {
+        self.state.lock().unwrap().upgrade = Some(version.into());
     }
 
     /// Waits for the first report since the server started.
@@ -144,7 +150,7 @@ fn serve(
                         state.lock().unwrap().report = Some(report);
                         continue;
                     }
-                    None => continue,
+                    Some(agent_message::Body::Metrics(_)) | None => continue,
                 };
                 state.lock().unwrap().statuses.push(status.clone());
                 latest = Some(status);
@@ -155,6 +161,10 @@ fn serve(
             Err(e) => return Err(e.into()),
         }
         let Some(status) = &latest else { continue };
+        let upgrade = state.lock().unwrap().upgrade.take();
+        if let Some(version) = upgrade {
+            send(&mut ws, Body::Upgrade(Upgrade { version }))?;
+        }
         let body = {
             let state = state.lock().unwrap();
             let Some(desired) = &state.desired else {

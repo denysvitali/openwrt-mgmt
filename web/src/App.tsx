@@ -117,7 +117,7 @@ function Portal({
     await refresh();
   };
 
-  function content({ sites, devices }: Overview) {
+  function content({ sites, devices, latestAgent }: Overview) {
     if (view.id !== undefined) {
       const device = devices.find((d) => d.id === view.id && d.approved);
       if (view.page === "routers" && device)
@@ -126,6 +126,7 @@ function Portal({
             key={device.id}
             device={device}
             loadedAt={loadedAt}
+            latest={latestAgent}
             act={act}
           />
         );
@@ -134,6 +135,7 @@ function Portal({
           <SitePage
             key={view.id}
             id={view.id}
+            autoUpdate={sites.some((s) => s.id === view.id && s.autoUpdate)}
             devices={devices.filter((d) => d.siteId === view.id)}
             act={act}
           />
@@ -214,6 +216,7 @@ function Portal({
           setAdding={setAdding}
           sites={overview.sites}
           devices={overview.devices}
+          latest={overview.latestAgent}
           act={act}
         />
       )}

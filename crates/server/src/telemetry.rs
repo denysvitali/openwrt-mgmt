@@ -1,0 +1,340 @@
+//! Stores the OpenTelemetry metrics of routers and answers questions about them.
+
+use crate::App;
+use crate::device::clean;
+use openwrt_mgmt_proto::Message;
+use openwrt_mgmt_proto::otel::{
+    AggregationTemporality, MetricsData, NumberDataPoint, any_value, metric, number_data_point,
+};
+use openwrt_mgmt_proto::portal::{Metrics, Series, Summary};
+use std::collections::{BTreeMap, HashMap};
+use std::time::{Duration, Instant};
+
+type Error = Box<dyn std::error::Error + Send + Sync>;
+
+pub const KEEP_DAYS: i32 = 30;
+/// Of one message. A router with many interfaces has about 100.
+const MAX_VALUES: usize = 200;
+/// Of one router over time.
+const MAX_SERIES: i64 = 500;
+/// Routers send every minute. Protects the database from those that do not.
+const MIN_INTERVAL: Duration = Duration::from_secs(20);
+const MAX_POINTS: i64 = 240;
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct Key {
+    name: String,
+    attributes: String,
+    counter: bool,
+}
+
+impl Key {
+    fn attribute(&self, name: &str) -> &str {
+        let mut lines = self.attributes.lines();
+        lines
+            .find_map(|l| l.strip_prefix(name)?.strip_prefix('='))
+            .unwrap_or_default()
+    }
+}
+
+/// What one connection remembers between messages.
+#[derive(Default)]
+pub struct Recorder {
+    /// Known ids. Looked up again every day, which marks them as used.
+    ids: HashMap<Key, i32>,
+    looked_up: Option<Instant>,
+    last: Option<(Instant, Vec<(Key, f64)>)>,
+}
+
+impl Recorder {
+    /// Returns the current state in a few numbers, or `None` if it is too early
+    /// for another one.
+    pub async fn record(
+        &mut self,
+        app: &App,
+        device: i64,
+        uplink: &str,
+        encoded: &[u8],
+    ) -> Result<Option<Summary>, Error> {
+        let now = Instant::now();
+        if matches!(&self.last, Some((at, _)) if now - *at < MIN_INTERVAL) {
+            return Ok(None);
+        }
+        let values = flatten(MetricsData::decode(encoded)?);
+        if values.is_empty() {
+            return Ok(None);
+        }
+        let day = Duration::from_secs(24 * 60 * 60);
+        if self.looked_up.is_none_or(|t| now - t > day) {
+            self.ids.clear();
+            self.looked_up = Some(now);
+        }
+        let (mut series, mut numbers) = (Vec::new(), Vec::new());
+        for (key, value) in &values {
+            let id = match self.ids.get(key) {
+                Some(id) => *id,
+                None => {
+                    let Some(id) = look_up(app, device, key).await? else {
+                        continue;
+                    };
+                    self.ids.insert(key.clone(), id);
+                    id
+                }
+            };
+            series.push(id);
+            numbers.push(*value);
+        }
+        // The time is ours: routers without a clock battery start in the past.
+        sqlx::query(
+            "INSERT INTO sample (device_id, series, value) SELECT id, $2, $3 FROM device
+             WHERE id = $1 ON CONFLICT DO NOTHING",
+        )
+        .bind(device)
+        .bind(series)
+        .bind(numbers)
+        .execute(&app.0.db)
+        .await?;
+        let summary = summarize(
+            &values,
+            uplink,
+            self.last.as_ref().map(|(t, v)| (now - *t, v)),
+        );
+        self.last = Some((now, values));
+        Ok(Some(summary))
+    }
+}
+
+async fn look_up(app: &App, device: i64, key: &Key) -> Result<Option<i32>, sqlx::Error> {
+    sqlx::query_scalar(
+        "INSERT INTO series (device_id, name, attributes, counter)
+         SELECT id, $2, $3, $4 FROM device WHERE id = $1
+         AND ((SELECT count(*) FROM series WHERE device_id = $1) < $5
+              OR EXISTS (SELECT FROM series
+                  WHERE device_id = $1 AND name = $2 AND attributes = $3))
+         ON CONFLICT (device_id, name, attributes)
+         DO UPDATE SET last_used = current_date, counter = $4
+         RETURNING id",
+    )
+    .bind(device)
+    .bind(&key.name)
+    .bind(&key.attributes)
+    .bind(key.counter)
+    .bind(MAX_SERIES)
+    .fetch_optional(&app.0.db)
+    .await
+}
+
+/// Gauges and cumulative counters with their attributes. Anything else is not
+/// sent by the agent and gets dropped.
+fn flatten(data: MetricsData) -> Vec<(Key, f64)> {
+    let resources = data.resource_metrics.into_iter();
+    let metrics = resources
+        .flat_map(|r| r.scope_metrics)
+        .flat_map(|s| s.metrics);
+    let mut found = Vec::new();
+    for metric in metrics {
+        let known = |b: u8| b.is_ascii_alphanumeric() || b == b'.' || b == b'_';
+        if !(1..=64).contains(&metric.name.len()) || !metric.name.bytes().all(known) {
+            continue;
+        }
+        let (points, counter) = match metric.data {
+            Some(metric::Data::Gauge(gauge)) => (gauge.data_points, false),
+            Some(metric::Data::Sum(sum))
+                if sum.aggregation_temporality() == AggregationTemporality::Cumulative =>
+            {
+                let counter = sum.is_monotonic;
+                (sum.data_points, counter)
+            }
+            _ => continue,
+        };
+        for point in points {
+            let Some(value) = number(&point) else {
+                continue;
+            };
+            let key = Key {
+                name: metric.name.clone(),
+                attributes: attributes(point),
+                counter,
+            };
+            found.push((key, value));
+            if found.len() == MAX_VALUES {
+                return found;
+            }
+        }
+    }
+    found
+}
+
+fn number(point: &NumberDataPoint) -> Option<f64> {
+    let value = match point.value? {
+        number_data_point::Value::AsDouble(value) => value,
+        number_data_point::Value::AsInt(value) => value as f64,
+    };
+    value.is_finite().then_some(value)
+}
+
+fn attributes(point: NumberDataPoint) -> String {
+    let mut lines: Vec<String> = (point.attributes.into_iter().take(4))
+        .filter_map(|a| match a.value?.value? {
+            any_value::Value::StringValue(v) => Some(format!("{}={}", clean(&a.key), clean(&v))),
+            _ => None,
+        })
+        .collect();
+    lines.sort();
+    lines.join("\n")
+}
+
+fn summarize(
+    values: &[(Key, f64)],
+    uplink: &str,
+    before: Option<(Duration, &Vec<(Key, f64)>)>,
+) -> Summary {
+    let all = |name: &'static str| values.iter().filter(move |(k, _)| k.name == name);
+    let one = |name| all(name).map(|(_, v)| *v).next();
+    let rate = |direction: &str| {
+        let (key, now) = all("system.network.io").find(|(k, _)| {
+            k.attribute("network.interface.name") == uplink
+                && k.attribute("network.io.direction") == direction
+        })?;
+        let (elapsed, before) = before?;
+        let (_, then) = before.iter().find(|(k, _)| k == key)?;
+        // It starts over when the interface or the router does.
+        (now >= then).then(|| (now - then) / elapsed.as_secs_f64())
+    };
+    Summary {
+        uptime_secs: one("system.uptime").unwrap_or_default(),
+        load: one("system.cpu.load_average.1m").unwrap_or_default(),
+        cpu: one("system.cpu.utilization"),
+        memory_used: one("system.memory.usage").unwrap_or_default(),
+        memory_total: one("system.memory.limit").unwrap_or_default(),
+        temperature: all("hw.temperature").map(|(_, v)| *v).reduce(f64::max),
+        wifi_clients: all("wifi.clients").map(|(_, v)| *v).sum::<f64>() as u32,
+        received_per_sec: rate("receive"),
+        sent_per_sec: rate("transmit"),
+    }
+}
+
+#[derive(sqlx::FromRow)]
+struct Point {
+    id: i32,
+    name: String,
+    attributes: String,
+    counter: bool,
+    at: i64,
+    value: f64,
+}
+
+/// The last hours of a router in at most a few hundred steps. Counters become
+/// rates per second.
+pub async fn query(app: &App, device: i64, hours: i64) -> Result<Metrics, sqlx::Error> {
+    let hours = hours.clamp(1, i64::from(KEEP_DAYS) * 24);
+    let step = (hours * 3600 / MAX_POINTS / 60).max(1) * 60;
+    let points: Vec<Point> = sqlx::query_as(
+        "WITH point AS (
+             SELECT u.id, floor(extract(epoch FROM at) / $3)::bigint * $3 AS at,
+                 avg(u.value) AS average, max(u.value) AS highest
+             FROM sample, unnest(series, value) AS u (id, value)
+             WHERE device_id = $1 AND at > now() - make_interval(hours => $2::int)
+             GROUP BY 1, 2)
+         SELECT series.id, name, attributes, counter, at,
+             CASE WHEN counter THEN highest ELSE average END AS value
+         FROM point JOIN series ON series.id = point.id
+         ORDER BY name, attributes, series.id, at",
+    )
+    .bind(device)
+    .bind(hours)
+    .bind(step)
+    .fetch_all(&app.0.db)
+    .await?;
+    Ok(Metrics {
+        step: step as u32,
+        series: into_series(points, step),
+    })
+}
+
+fn into_series(points: Vec<Point>, step: i64) -> Vec<Series> {
+    let mut all: Vec<Series> = Vec::new();
+    for same in points.chunk_by(|a, b| a.id == b.id) {
+        let first = &same[0];
+        let attributes: BTreeMap<_, _> = (first.attributes.lines())
+            .filter_map(|l| l.split_once('='))
+            .collect();
+        let mut series = Series {
+            name: first.name.clone(),
+            attributes: (attributes.into_iter())
+                .map(|(k, v)| (k.into(), v.into()))
+                .collect(),
+            ..Default::default()
+        };
+        if first.counter {
+            for pair in same.windows(2) {
+                let elapsed = pair[1].at - pair[0].at;
+                let more = pair[1].value - pair[0].value;
+                // After a gap or a restart, nobody knows when it happened.
+                if more >= 0.0 && elapsed <= 3 * step {
+                    series.at.push(pair[1].at);
+                    series.value.push(more / elapsed as f64);
+                }
+            }
+        } else {
+            series.at = same.iter().map(|p| p.at).collect();
+            series.value = same.iter().map(|p| p.value).collect();
+        }
+        all.push(series);
+    }
+    all
+}
+
+/// Deletes what is too old, now and then every hour.
+pub async fn clean_up(app: App) {
+    let mut hourly = tokio::time::interval(Duration::from_secs(60 * 60));
+    loop {
+        hourly.tick().await;
+        for query in [
+            "DELETE FROM sample WHERE at < now() - make_interval(days => $1)",
+            "DELETE FROM series WHERE last_used < current_date - $1 - 1",
+        ] {
+            let result = sqlx::query(query).bind(KEEP_DAYS).execute(&app.0.db).await;
+            if let Err(e) = result {
+                tracing::error!("cannot delete old metrics: {e}");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn point(at: i64, value: f64, counter: bool) -> Point {
+        Point {
+            id: 1,
+            name: "x".into(),
+            attributes: "a=b\nc=d=e".into(),
+            counter,
+            at,
+            value,
+        }
+    }
+
+    #[test]
+    fn counters_become_rates() {
+        let counts = [
+            (0, 100.0),
+            (60, 700.0),
+            (120, 40.0),
+            (180, 640.0),
+            (900, 9e9),
+        ];
+        let points = counts.map(|(at, v)| point(at, v, true)).into();
+        let series = into_series(points, 60);
+        // Without the restart at 120 and the gap before 900.
+        assert_eq!(
+            (&*series[0].at, &*series[0].value),
+            (&[60, 180][..], &[10.0, 10.0][..])
+        );
+        assert_eq!(series[0].attributes["c"], "d=e");
+        let series = into_series(vec![point(0, 5.0, false), point(60, 4.0, false)], 60);
+        assert_eq!(series[0].value, [5.0, 4.0]);
+    }
+}

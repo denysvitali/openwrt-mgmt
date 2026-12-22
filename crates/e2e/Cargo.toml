@@ -11,5 +11,6 @@ rustls.workspace = true
 tungstenite.workspace = true
 
 [dev-dependencies]
+ring.workspace = true
 openwrt-mgmt-server = { path = "../server" }
 tempfile = "3"

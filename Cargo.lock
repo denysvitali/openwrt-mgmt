@@ -1169,6 +1169,7 @@ dependencies = [
  "openwrt-mgmt-proto",
  "openwrt-mgmt-server",
  "rcgen",
+ "ring",
  "rustls",
  "tempfile",
  "tungstenite 0.30.0",

@@ -205,3 +205,51 @@ export function useLoad<T>(load: () => Promise<T>, deps: unknown[]) {
   }, [...deps, again]);
   return { ...state, reload: () => setAgain((n) => n + 1) };
 }
+
+/** Commands to copy. */
+export function Code({ label, text }: { label: string; text: string }) {
+  const pre = useRef<HTMLPreElement>(null);
+  const [result, setResult] = useState<"copied" | "selected">();
+
+  useEffect(() => {
+    if (result !== "copied") return;
+    const timer = setTimeout(() => setResult(undefined), 2500);
+    return () => clearTimeout(timer);
+  }, [result]);
+
+  async function copy() {
+    try {
+      // Missing if the portal is opened over plain HTTP.
+      await navigator.clipboard.writeText(text);
+      setResult("copied");
+    } catch {
+      if (pre.current) getSelection()?.selectAllChildren(pre.current);
+      setResult("selected");
+    }
+  }
+
+  return (
+    <div className="code-block">
+      <div>
+        <span className="muted" role="status">
+          {result === "selected"
+            ? "Cannot copy. The text is selected, copy it yourself."
+            : label}
+          {result === "copied" && (
+            <span className="visually-hidden"> copied</span>
+          )}
+        </span>
+        <button
+          type="button"
+          className="button ghost"
+          aria-label={`Copy ${label}`}
+          onClick={copy}
+        >
+          <Icon name={result === "copied" ? "check" : "copy"} />
+          {result === "copied" ? "Copied" : "Copy"}
+        </button>
+      </div>
+      <pre ref={pre}>{text}</pre>
+    </div>
+  );
+}

@@ -11,6 +11,7 @@ import {
   DeviceDetailSchema,
   EnrollmentTokenSchema,
   LoginRequestSchema,
+  MetricsSchema,
   OverviewSchema,
   PreviewSchema,
   RevisionDetailSchema,
@@ -124,3 +125,12 @@ export const revision = async (device: bigint, number: bigint) =>
 
 export const restore = (device: bigint, number: bigint) =>
   send("POST", `devices/${device}/revisions/${number}/restore`);
+
+export const updateAgent = (device: bigint) =>
+  send("POST", `devices/${device}/update`);
+
+export const setAutoUpdate = (site: bigint, on: boolean) =>
+  send(on ? "PUT" : "DELETE", `sites/${site}/auto-update`);
+
+export const metrics = async (device: bigint, hours: number) =>
+  read(MetricsSchema, await send("GET", `devices/${device}/metrics/${hours}`));

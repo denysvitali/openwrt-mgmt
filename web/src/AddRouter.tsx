@@ -1,16 +1,15 @@
-import { type SubmitEvent, useEffect, useId, useRef, useState } from "react";
+import { type SubmitEvent, useEffect, useId, useState } from "react";
 import type {
   Device,
   EnrollmentToken,
   Site,
 } from "../gen/openwrt_mgmt/portal/v1/portal_pb";
 import "./AddRouter.css";
+import { installCommand } from "./Agent";
 import type { Act } from "./App";
 import * as api from "./api";
-import { Dialog, ErrorNotice, Icon, Key, nameOf, useAction } from "./ui";
+import { Code, Dialog, ErrorNotice, Icon, Key, nameOf, useAction } from "./ui";
 
-const RELEASES = "https://github.com/denysvitali/openwrt-mgmt/releases";
-const INSTALL = "apk add --allow-untrusted /tmp/openwrt-mgmt-agent-*.apk";
 const TOKEN_MS = 60 * 60 * 1000;
 
 const focus = (element: HTMLElement | null) =>
@@ -33,12 +32,15 @@ export function AddRouter({
   setAdding,
   sites,
   devices,
+  latest,
   act,
 }: {
   adding: Adding;
   setAdding: (adding?: Adding) => void;
   sites: Site[];
   devices: Device[];
+  /** Agent version to install. */
+  latest: string;
   act: Act;
 }) {
   const only = sites.length === 1 ? sites[0] : undefined;
@@ -154,15 +156,10 @@ export function AddRouter({
         <li>
           <h3>Install the agent</h3>
           <p>
-            The router needs OpenWrt 25.12. Look up its architecture in{" "}
-            <code>/etc/apk/arch</code>, copy the matching package from the{" "}
-            <a href={RELEASES} target="_blank" rel="noreferrer">
-              releases
-              <span className="visually-hidden"> (opens a new tab)</span>
-            </a>{" "}
-            to <code>/tmp</code> on the router, then run this there:
+            The router needs OpenWrt 25.12 and an internet connection. Run this
+            in a shell on it:
           </p>
-          <Code label="Install command" text={INSTALL} />
+          <Code label="Install command" text={installCommand(latest)} />
         </li>
         <li>
           <h3>Connect it</h3>
@@ -283,53 +280,6 @@ function Found({ device, act }: { device: Device; act: Act }) {
         </button>
       )}
       {error && <ErrorNotice>{error}</ErrorNotice>}
-    </div>
-  );
-}
-
-function Code({ label, text }: { label: string; text: string }) {
-  const pre = useRef<HTMLPreElement>(null);
-  const [result, setResult] = useState<"copied" | "selected">();
-
-  useEffect(() => {
-    if (result !== "copied") return;
-    const timer = setTimeout(() => setResult(undefined), 2500);
-    return () => clearTimeout(timer);
-  }, [result]);
-
-  async function copy() {
-    try {
-      // Missing if the portal is opened over plain HTTP.
-      await navigator.clipboard.writeText(text);
-      setResult("copied");
-    } catch {
-      if (pre.current) getSelection()?.selectAllChildren(pre.current);
-      setResult("selected");
-    }
-  }
-
-  return (
-    <div className="add-router-code">
-      <div>
-        <span className="muted" role="status">
-          {result === "selected"
-            ? "Cannot copy. The text is selected, copy it yourself."
-            : label}
-          {result === "copied" && (
-            <span className="visually-hidden"> copied</span>
-          )}
-        </span>
-        <button
-          type="button"
-          className="button ghost"
-          aria-label={`Copy ${label}`}
-          onClick={copy}
-        >
-          <Icon name={result === "copied" ? "check" : "copy"} />
-          {result === "copied" ? "Copied" : "Copy"}
-        </button>
-      </div>
-      <pre ref={pre}>{text}</pre>
     </div>
   );
 }

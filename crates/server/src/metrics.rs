@@ -29,6 +29,7 @@ async fn metrics(State(app): State<App>) -> Result<String, StatusCode> {
         }
     };
     let report = |plan: &fleet::Plan| app.0.online.report(plan.device.id);
+    let summary = |plan: &fleet::Plan| app.0.online.summary(plan.device.id);
     let yes = |value: bool| Some(f64::from(u8::from(value)));
     gauge(
         "openwrt_mgmt_router_online",
@@ -48,25 +49,32 @@ async fn metrics(State(app): State<App>) -> Result<String, StatusCode> {
     gauge(
         "openwrt_mgmt_router_uptime_seconds",
         "Since the last boot.",
-        &|p| Some(report(p)?.uptime_secs as f64),
+        &|p| Some(summary(p)?.uptime_secs),
     );
     gauge(
         "openwrt_mgmt_router_load1",
         "Load of the last minute.",
-        &|p| Some(f64::from(report(p)?.load_percent) / 100.0),
+        &|p| Some(summary(p)?.load),
     );
     gauge(
         "openwrt_mgmt_router_memory_available_bytes",
         "Memory left for programs.",
-        &|p| Some(report(p)?.memory_available_kib as f64 * 1024.0),
+        &|p| summary(p).map(|s| s.memory_total - s.memory_used),
     );
     gauge(
         "openwrt_mgmt_router_wifi_clients",
         "Devices on Wi-Fi.",
-        &|p| {
-            let points = report(p)?.access_points;
-            Some(points.iter().map(|a| a.stations.len()).sum::<usize>() as f64)
-        },
+        &|p| Some(f64::from(summary(p)?.wifi_clients)),
+    );
+    gauge(
+        "openwrt_mgmt_router_cpu_ratio",
+        "Processor time in use, from 0 to 1.",
+        &|p| summary(p)?.cpu,
+    );
+    gauge(
+        "openwrt_mgmt_router_temperature_celsius",
+        "Of the hottest sensor.",
+        &|p| summary(p)?.temperature,
     );
     Ok(out)
 }

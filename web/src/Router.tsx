@@ -6,11 +6,13 @@ import {
   ReportSchema,
 } from "../gen/openwrt_mgmt/agent/v1/agent_pb";
 import {
+  AgentUpdate,
   ConfigState,
   type Device,
   type Revision,
   RevisionState,
   type SiteDetail,
+  type Summary,
 } from "../gen/openwrt_mgmt/portal/v1/portal_pb";
 import {
   type DeviceSettings,
@@ -20,8 +22,11 @@ import {
   type Reservation,
   ReservationSchema,
 } from "../gen/openwrt_mgmt/settings/v1/settings_pb";
+import { AgentNotice } from "./Agent";
 import type { Act } from "./App";
 import * as api from "./api";
+import { Charts } from "./Charts";
+import { bitRate, bytes, duration, percent } from "./format";
 import { ConfigBadge, Diff, needsReview, Review } from "./Review";
 import "./Router.css";
 import { ReservationForm } from "./Site";
@@ -30,11 +35,13 @@ import { Dialog, ErrorNotice, nameOf, useAction, useLoad } from "./ui";
 export function Router({
   device,
   loadedAt,
+  latest,
   act,
 }: {
   device: Device;
   /** When the device list was loaded. The details are loaded with it. */
   loadedAt?: Date;
+  latest: string;
   act: Act;
 }) {
   const { data, error, reload } = useLoad(
@@ -58,44 +65,52 @@ export function Router({
             <a href={`#sites/${device.siteId}`}>{device.site}</a>
             <span>{device.model || "Unknown model"}</span>
             <span>OpenWrt {device.openwrtRelease || "unknown"}</span>
+            <span>Agent {device.agentVersion || "unknown"}</span>
           </p>
         </div>
       </header>
       {error && <ErrorNotice>{error}</ErrorNotice>}
 
-      {(needsReview(device) || device.config !== ConfigState.UNSPECIFIED) && (
-        <div className="card detail-banner">
-          <p>
-            <ConfigBadge device={device} />{" "}
-            {device.configMessage ||
-              (device.localChanges > 0
-                ? "Managed settings were edited on the router."
-                : EXPLANATIONS[device.config])}
-          </p>
-          {[ConfigState.QUEUED, ConfigState.SENT].includes(device.config) && (
-            <button
-              type="button"
-              className="button"
-              aria-disabled={busy}
-              onClick={() => run(() => act(() => api.cancel(device.id)))}
-            >
-              Cancel
-            </button>
-          )}
-          {needsReview(device) && device.config !== ConfigState.BLOCKED && (
-            <button
-              type="button"
-              className="button primary"
-              onClick={() => setReviewing(true)}
-            >
-              Review changes
-            </button>
-          )}
-        </div>
-      )}
+      {device.agentUpdate !== AgentUpdate.MANUAL &&
+        (needsReview(device) || device.config !== ConfigState.UNSPECIFIED) && (
+          <div className="card detail-banner">
+            <p>
+              <ConfigBadge device={device} />{" "}
+              {device.configMessage ||
+                (device.localChanges > 0
+                  ? "Managed settings were edited on the router."
+                  : EXPLANATIONS[device.config])}
+            </p>
+            {[ConfigState.QUEUED, ConfigState.SENT].includes(device.config) && (
+              <button
+                type="button"
+                className="button"
+                aria-disabled={busy}
+                onClick={() => run(() => act(() => api.cancel(device.id)))}
+              >
+                Cancel
+              </button>
+            )}
+            {needsReview(device) && device.config !== ConfigState.BLOCKED && (
+              <button
+                type="button"
+                className="button primary"
+                onClick={() => setReviewing(true)}
+              >
+                Review changes
+              </button>
+            )}
+          </div>
+        )}
       {cancelError && <ErrorNotice>{cancelError}</ErrorNotice>}
 
-      {device.online && <Health report={report} />}
+      <AgentNotice device={device} latest={latest} act={act} />
+      {device.summary && <Health summary={device.summary} />}
+      <Charts
+        device={device.id}
+        uplink={report.uplinkDevice}
+        loadedAt={loadedAt}
+      />
       {data && (
         <Settings
           // Starts over with what was saved, also by someone else.
@@ -136,35 +151,22 @@ const EXPLANATIONS: Record<ConfigState, string> = {
   [ConfigState.BLOCKED]: "",
 };
 
-function duration(seconds: number) {
-  if (seconds < 3600) return `${Math.floor(seconds / 60)} min`;
-  if (seconds < 172_800) return `${Math.floor(seconds / 3600)} h`;
-  return `${Math.floor(seconds / 86_400)} days`;
-}
-
-function bytes(value: bigint) {
-  const units = ["B", "KB", "MB", "GB", "TB"];
-  let size = Number(value);
-  let unit = 0;
-  while (size >= 1000 && unit < units.length - 1) {
-    size /= 1000;
-    unit += 1;
-  }
-  return `${size >= 10 || unit === 0 ? Math.round(size) : size.toFixed(1)} ${units[unit]}`;
-}
-
-function Health({ report }: { report: Report }) {
-  if (report.uptimeSecs === 0n) return null;
-  const total = Number(report.memoryTotalKib);
-  const used = total - Number(report.memoryAvailableKib);
+function Health({ summary }: { summary: Summary }) {
+  const { cpu, temperature, receivedPerSec, sentPerSec } = summary;
   const facts = [
-    ["Running for", duration(Number(report.uptimeSecs))],
-    ["Load", (report.loadPercent / 100).toFixed(2)],
-    ["Memory used", total ? `${Math.round((used / total) * 100)}%` : "Unknown"],
+    ["Processor", cpu === undefined ? "–" : percent(cpu)],
     [
-      "Wi-Fi clients",
-      report.accessPoints.reduce((n, ap) => n + ap.stations.length, 0),
+      "Memory",
+      `${percent(summary.memoryUsed / summary.memoryTotal)} of ${bytes(summary.memoryTotal)}`,
     ],
+    [
+      "Temperature",
+      temperature === undefined ? "No sensor" : `${Math.round(temperature)} °C`,
+    ],
+    ["Wi-Fi clients", summary.wifiClients],
+    ["Download", receivedPerSec === undefined ? "–" : bitRate(receivedPerSec)],
+    ["Upload", sentPerSec === undefined ? "–" : bitRate(sentPerSec)],
+    ["Running for", duration(summary.uptimeSecs)],
   ];
   return (
     <dl className="card router-health">
@@ -368,7 +370,7 @@ function Clients({
       via: `${ap.ssid}, ${band(ap.frequencyMhz)}`,
       signal: `${station.signalDbm} dBm`,
       // The router's side is the other way around.
-      traffic: `↓ ${bytes(station.txBytes)} ↑ ${bytes(station.rxBytes)}`,
+      traffic: `↓ ${bytes(Number(station.txBytes))} ↑ ${bytes(Number(station.rxBytes))}`,
     })),
     ...report.leases
       .filter((l) => !seen.has(l.mac.toLowerCase()))

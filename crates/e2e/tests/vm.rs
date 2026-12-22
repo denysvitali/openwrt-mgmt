@@ -5,6 +5,7 @@ use openwrt_mgmt_e2e::{FakeServer, section};
 use openwrt_mgmt_proto::settings::{Network, Reservation, SiteSettings};
 use openwrt_mgmt_proto::v1::{Apply, FailureKind, Package, Report, Section};
 use openwrt_mgmt_server::render;
+use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
@@ -50,7 +51,7 @@ fn router_survives_bad_config_and_power_loss() {
     let report = server.wait_for_report(APPLY);
     assert_eq!(report.lan_device, "br-lan");
     assert_eq!(report.lan_address, "192.168.1.1/24");
-    assert!(report.uptime_secs > 0 && report.memory_available_kib > 0);
+    assert_eq!(report.uplink_device, "eth1");
 
     // OpenWrt accepts what the real server makes of an admin's settings.
     let guests = Apply {
@@ -90,6 +91,40 @@ fn router_survives_bad_config_and_power_loss() {
     assert_eq!(vm.run("cat /etc/config/openwrt-mgmt"), settings);
     vm.eventually("pidof openwrt-mgmt-agent");
     assert_ne!(vm.run("pidof openwrt-mgmt-agent"), old);
+
+    // The agent upgrades itself, and goes back if the new one is not what it should be.
+    let version = env!("CARGO_PKG_VERSION");
+    vm.ok(&format!(
+        "uci set openwrt-mgmt.agent.releases=http://{HOST}:{}; uci commit openwrt-mgmt",
+        serve_releases(&root)
+    ));
+    vm.ok("/etc/init.d/openwrt-mgmt restart");
+    let is_installed = |v: &str| format!("apk info -v | grep -x openwrt-mgmt-agent-{v}-r1");
+    let settled = "[ ! -f /etc/openwrt-mgmt/fallback.apk ]";
+    server.upgrade("99.0.1");
+    vm.eventually(&is_installed("99.0.0"));
+    vm.eventually(&is_installed(version));
+    vm.eventually(settled);
+    vm.ok("grep -x 99.0.1 /etc/openwrt-mgmt/upgrade-failed");
+    vm.eventually("logread -e openwrt-mgmt | tail -n 5 | grep connected");
+
+    // The same if the power is cut before that is clear.
+    server.upgrade("99.0.1");
+    vm.eventually(&is_installed("99.0.0"));
+    vm.run("sync");
+    drop(vm);
+    let mut vm = boot();
+    vm.ok(&is_installed(version));
+    vm.ok(settled);
+
+    vm.eventually("logread -e openwrt-mgmt | grep connected");
+    server.upgrade("99.0.0");
+    vm.eventually(&format!("{} && {settled}", is_installed("99.0.0")));
+    vm.ok("[ ! -f /etc/openwrt-mgmt/upgrade-failed ]");
+    assert_eq!(
+        vm.run("cat /etc/config/openwrt-mgmt | grep -v releases"),
+        settings
+    );
 
     // Losing WAN is reverted, although the server would confirm.
     server.desire(apply(3, true), true);
@@ -204,26 +239,55 @@ fn install(vm: &mut Vm, root: &Path, server: &FakeServer) {
     vm.ok("uci commit openwrt-mgmt");
 }
 
-/// Answers every HTTP request with `body`.
+/// The current version, the next one, and one that contains the wrong agent.
+fn serve_releases(root: &Path) -> u16 {
+    let version = env!("CARGO_PKG_VERSION");
+    let mut files = HashMap::new();
+    for (name, content) in [
+        (version, version),
+        ("99.0.0", "99.0.0"),
+        ("99.0.1", "99.0.0"),
+    ] {
+        let file = |version| format!("openwrt-mgmt-agent-{version}-r1-x86_64.apk");
+        let package = fs::read(root.join("target/dist").join(file(content))).unwrap();
+        let hash = ring::digest::digest(&ring::digest::SHA256, &package);
+        let hash: String = hash.as_ref().iter().map(|b| format!("{b:02x}")).collect();
+        let sums = format!("{hash}  {}\n", file(name));
+        files.insert(format!("/v{name}/SHA256SUMS"), sums.into_bytes());
+        files.insert(format!("/v{name}/{}", file(name)), package);
+    }
+    serve(files)
+}
+
 fn serve_file(body: Vec<u8>) -> u16 {
+    serve(HashMap::from([("/".into(), body)]))
+}
+
+/// Answers HTTP requests with the file at that path.
+fn serve(files: HashMap<String, Vec<u8>>) -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     spawn(move || {
         for tcp in listener.incoming().flatten() {
             // The guest retries if this fails.
-            let _ = answer(tcp, &body);
+            let _ = answer(tcp, &files);
         }
     });
     port
 }
 
-fn answer(mut tcp: TcpStream, body: &[u8]) -> std::io::Result<()> {
+fn answer(mut tcp: TcpStream, files: &HashMap<String, Vec<u8>>) -> std::io::Result<()> {
     let mut request = Vec::new();
     while !request.ends_with(b"\r\n\r\n") {
         let mut byte = [0];
         tcp.read_exact(&mut byte)?;
         request.push(byte[0]);
     }
+    let text = String::from_utf8_lossy(&request).into_owned();
+    let path = text.split(' ').nth(1).unwrap_or_default();
+    let Some(body) = files.get(path) else {
+        return write!(tcp, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n");
+    };
     write!(tcp, "HTTP/1.1 200 OK\r\n")?;
     write!(tcp, "Content-Length: {}\r\n", body.len())?;
     write!(tcp, "Connection: close\r\n\r\n")?;

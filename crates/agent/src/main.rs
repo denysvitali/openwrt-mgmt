@@ -2,10 +2,12 @@ mod agent;
 mod conn;
 mod fsops;
 mod identity;
+mod metrics;
 mod policy;
 mod report;
 mod store;
 mod uci;
+mod upgrade;
 
 use agent::Agent;
 use conn::Endpoint;
@@ -22,6 +24,7 @@ usage: openwrt-mgmt-agent run --url wss://HOST/PATH [options]
 
 run      connect to the server and apply its config
 recover  revert an unconfirmed config; for use at boot, before the network starts
+upgrade  replace this agent with release VERSION; started by the agent itself
 
 options:
   --url URL          server address
@@ -30,6 +33,9 @@ options:
   --config-dir DIR   must be on the same filesystem as the state [/etc/config]
   --reload-cmd FILE  [/sbin/reload_config]
   --settle-secs N    wait after a reload before testing the connection [15]
+  --releases URL     where to get upgrades, which are at URL/vVERSION/
+                     [https://github.com/denysvitali/openwrt-mgmt/releases/download]
+  --version VERSION  release to upgrade to
 
 environment:
   ENROLLMENT_TOKEN   lets the server accept a router it does not know yet";
@@ -52,6 +58,8 @@ fn start() -> Result<(), Box<dyn Error>> {
     let mut state = PathBuf::from("/etc/openwrt-mgmt");
     let mut config = PathBuf::from("/etc/config");
     let mut reload = PathBuf::from("/sbin/reload_config");
+    let mut releases = upgrade::RELEASES.to_string();
+    let mut version = String::new();
     let mut settle = Duration::from_secs(15);
     while let Some(flag) = args.next() {
         let value = args.next().ok_or(USAGE)?;
@@ -61,11 +69,17 @@ fn start() -> Result<(), Box<dyn Error>> {
             "--state-dir" => state = value.into(),
             "--config-dir" => config = value.into(),
             "--reload-cmd" => reload = value.into(),
+            "--releases" => releases = value,
+            "--version" => version = value,
             "--settle-secs" => settle = Duration::from_secs(value.parse()?),
             _ => return Err(USAGE.into()),
         }
     }
 
+    let upgrades = upgrade::Source {
+        url: releases,
+        state: state.clone(),
+    };
     match command.as_str() {
         "recover" => {
             let (_, recovered) = Store::open(&state, &config)?;
@@ -88,9 +102,12 @@ fn start() -> Result<(), Box<dyn Error>> {
                 endpoint,
                 reload,
                 settle,
+                upgrades,
+                metrics: Default::default(),
             }
             .run()
         }
+        "upgrade" => upgrades.run(&version),
         _ => Err(USAGE.into()),
     }
 }

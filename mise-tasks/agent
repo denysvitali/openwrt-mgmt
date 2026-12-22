@@ -38,7 +38,8 @@ if [[ $action == package ]]; then
     aarch64) packages=(aarch64_generic aarch64_cortex-a53 aarch64_cortex-a72 aarch64_cortex-a76) ;;
     *) packages=("$arch") ;;
   esac
-  version=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$root/Cargo.toml")-r$usage_release
+  # The VM test sets AGENT_VERSION, which also ends up in the binary, to have something to upgrade to.
+  version=${AGENT_VERSION:-$(sed -n 's/^version = "\(.*\)"$/\1/p' "$root/Cargo.toml")}-r$usage_release
   name=openwrt-mgmt-agent
   dist=$root/target/dist
   stage=$(mktemp -d)

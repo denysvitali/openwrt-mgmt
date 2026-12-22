@@ -1,0 +1,268 @@
+//! Replaces the agent with a newer release, and goes back if that one cannot
+//! connect to the server.
+//!
+//! The server only names a version. The router gets it from its own source and
+//! refuses older ones, so the server can neither supply code nor bring back old
+//! holes. Another process does the work, because the agent gets restarted.
+//!
+//! In the state directory, both are there from before the installation until the
+//! new agent has connected:
+//!
+//! - `fallback.apk`: the old release. The boot script installs it.
+//! - `upgrade-failed`: the version, whether it was rolled back, and the reason.
+
+use crate::agent::VERSION;
+use crate::fsops;
+use openwrt_mgmt_proto::parse_version;
+use openwrt_mgmt_proto::v1::UpgradeFailure;
+use ring::digest::{SHA256, digest};
+use std::error::Error;
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::thread::sleep;
+use std::time::{Duration, Instant};
+
+pub const RELEASES: &str = "https://github.com/denysvitali/openwrt-mgmt/releases/download";
+
+/// In memory. Gone after a reboot, like the process that uses it.
+const DIR: &str = "/tmp/openwrt-mgmt";
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(300);
+const INSTALL_TIMEOUT: Duration = Duration::from_secs(120);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(180);
+
+type Result<T> = std::result::Result<T, Box<dyn Error>>;
+
+pub struct Source {
+    pub url: String,
+    pub state: PathBuf,
+}
+
+fn temporary(name: &str) -> PathBuf {
+    Path::new(DIR).join(name)
+}
+
+/// Leaves a sign that this version reached the server.
+pub fn connected() {
+    let _ = fs::create_dir_all(DIR).and_then(|()| fs::write(temporary("connected"), VERSION));
+}
+
+impl Source {
+    fn failure_file(&self) -> PathBuf {
+        self.state.join("upgrade-failed")
+    }
+
+    fn fallback(&self) -> PathBuf {
+        self.state.join("fallback.apk")
+    }
+
+    pub fn failure(&self) -> Option<UpgradeFailure> {
+        // Not decided yet.
+        if self.fallback().exists() {
+            return None;
+        }
+        let text = fs::read_to_string(self.failure_file()).ok()?;
+        let mut lines = text.splitn(3, '\n');
+        Some(UpgradeFailure {
+            version: lines.next()?.into(),
+            rolled_back: lines.next()? == "1",
+            reason: lines.next()?.trim().into(),
+        })
+    }
+
+    fn write_failure(&self, version: &str, rolled_back: bool, reason: &str) -> Result<()> {
+        let text = format!("{version}\n{}\n{reason}", u8::from(rolled_back));
+        let tmp = self.state.join("upgrade-failed.tmp");
+        fsops::write(&tmp, text.as_bytes())?;
+        Ok(fsops::rename(&tmp, &self.failure_file())?)
+    }
+
+    /// Runs `run` as a service of its own, from a copy of this program.
+    pub fn start(&self, version: &str) -> Result<()> {
+        if parse_version(version) <= parse_version(VERSION) {
+            return Err(format!("{version} is not newer than {VERSION}").into());
+        }
+        let state = self.state.to_str().ok_or("bad state directory")?;
+        if [&self.url, state].iter().any(|v| v.contains(['"', '\\'])) {
+            return Err("quotes in the release URL or state directory".into());
+        }
+        fs::create_dir_all(DIR)?;
+        let program = temporary("upgrade");
+        // Not in place: it is busy if an upgrade is running already.
+        let tmp = temporary("upgrade.tmp");
+        fs::copy("/proc/self/exe", &tmp)?;
+        fs::set_permissions(&tmp, fs::Permissions::from_mode(0o700))?;
+        fs::rename(&tmp, &program)?;
+        let service = format!(
+            r#"{{"name":"openwrt-mgmt-upgrade","instances":{{"upgrade":{{"stderr":true,"command":["{}","upgrade","--version","{version}","--releases","{}","--state-dir","{state}"]}}}}}}"#,
+            program.display(),
+            self.url,
+        );
+        run(
+            Command::new("ubus").args(["call", "service", "add", &service]),
+            INSTALL_TIMEOUT,
+        )
+    }
+
+    pub fn run(&self, version: &str) -> Result<()> {
+        if parse_version(version) <= parse_version(VERSION) {
+            return Err(format!("{version} is not newer than {VERSION}").into());
+        }
+        fsops::remove_file(&self.failure_file())?;
+        let (new, old) = match self.prepare(version) {
+            Ok(packages) => packages,
+            Err(e) => {
+                eprintln!("cannot upgrade to {version}: {e}");
+                return self.write_failure(version, false, &e.to_string());
+            }
+        };
+        // What holds if the power is cut from here on.
+        self.write_failure(version, false, "it was interrupted")?;
+        fsops::rename(&old, &self.fallback())?;
+
+        let result = self.install(&new, version);
+        let _ = fs::remove_file(&new);
+        if let Err(e) = result {
+            eprintln!("going back from {version}: {e}");
+            self.write_failure(version, true, &e.to_string())?;
+            install(&self.fallback())?;
+            return Ok(fsops::remove_file(&self.fallback())?);
+        }
+        // In this order, or losing power in between would look like a failure
+        // that did not happen.
+        fsops::remove_file(&self.failure_file())?;
+        fsops::remove_file(&self.fallback())?;
+        eprintln!("upgraded to {version}");
+        Ok(())
+    }
+
+    /// Gets both packages. The old one ends up on flash.
+    fn prepare(&self, version: &str) -> Result<(PathBuf, PathBuf)> {
+        if self.state.join("txn").exists() {
+            return Err("a config is being applied".into());
+        }
+        let arch = fs::read_to_string("/etc/apk/arch")?;
+        let arch = arch.lines().next().unwrap_or_default().trim();
+        let old = self.download(VERSION, arch)?;
+        let new = self.download(version, arch)?;
+        let kept = self.state.join("fallback.tmp");
+        let content = fs::read(&old)?;
+        let _ = fs::remove_file(&old);
+        if let Err(e) = fsops::write(&kept, &content) {
+            let _ = fs::remove_file(&kept);
+            return Err(format!("no space to keep the old version: {e}").into());
+        }
+        Ok((new, kept))
+    }
+
+    fn download(&self, version: &str, arch: &str) -> Result<PathBuf> {
+        fs::create_dir_all(DIR)?;
+        let name = format!("openwrt-mgmt-agent-{version}-r1-{arch}.apk");
+        let get = |file: &str| -> Result<PathBuf> {
+            let (url, path) = (
+                format!("{}/v{version}/{file}", self.url),
+                temporary(&format!("{version}-{file}")),
+            );
+            let mut wget = Command::new("wget");
+            wget.arg("-q").arg("-O").arg(&path).arg(&url);
+            run(&mut wget, DOWNLOAD_TIMEOUT).map_err(|e| {
+                let _ = fs::remove_file(&path);
+                format!("cannot download {url}: {e}")
+            })?;
+            Ok(path)
+        };
+        let sums = get("SHA256SUMS")?;
+        let text = fs::read_to_string(&sums)?;
+        let _ = fs::remove_file(&sums);
+        let expected = text
+            .lines()
+            .find_map(|l| l.split_once("  ").filter(|(_, file)| *file == name))
+            .ok_or_else(|| format!("release {version} has no package for {arch}"))?;
+        let package = get(&name)?;
+        let hash = digest(&SHA256, &fs::read(&package)?);
+        let hash: String = hash.as_ref().iter().map(|b| format!("{b:02x}")).collect();
+        if hash != expected.0 {
+            let _ = fs::remove_file(&package);
+            return Err(format!("{name} arrived damaged").into());
+        }
+        Ok(package)
+    }
+
+    /// Installs the new agent and waits until it has connected.
+    fn install(&self, package: &Path, version: &str) -> Result<()> {
+        let connected = temporary("connected");
+        let _ = fs::remove_file(&connected);
+        install(package)?;
+        let deadline = Instant::now() + CONNECT_TIMEOUT;
+        while Instant::now() < deadline {
+            // The old agent may leave one more sign while it is replaced.
+            if fs::read_to_string(&connected).is_ok_and(|v| v == version) {
+                return Ok(());
+            }
+            sleep(Duration::from_secs(1));
+        }
+        Err("the new agent did not reach the server".into())
+    }
+}
+
+/// The package's own script restarts the agent. The checksum was compared, so
+/// the missing signature does not matter.
+fn install(package: &Path) -> Result<()> {
+    let mut apk = Command::new("apk");
+    apk.args(["add", "--allow-untrusted", "--no-network"])
+        .arg(package);
+    run(&mut apk, INSTALL_TIMEOUT).map_err(|e| format!("cannot install the package: {e}").into())
+}
+
+fn run(command: &mut Command, timeout: Duration) -> Result<()> {
+    let mut child = command.stdin(Stdio::null()).stdout(Stdio::null()).spawn()?;
+    let deadline = Instant::now() + timeout;
+    loop {
+        match child.try_wait()? {
+            Some(status) if status.success() => return Ok(()),
+            Some(status) => return Err(status.to_string().into()),
+            None if Instant::now() > deadline => {
+                child.kill()?;
+                return Err("timed out".into());
+            }
+            None => sleep(Duration::from_millis(100)),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remembers_failures_only_once_decided() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = Source {
+            url: String::new(),
+            state: dir.path().into(),
+        };
+        assert_eq!(source.failure(), None);
+        source.write_failure("9.0.0", true, "no luck").unwrap();
+        let failure = UpgradeFailure {
+            version: "9.0.0".into(),
+            reason: "no luck".into(),
+            rolled_back: true,
+        };
+        assert_eq!(source.failure(), Some(failure));
+        fs::write(source.fallback(), "").unwrap();
+        assert_eq!(source.failure(), None);
+    }
+
+    #[test]
+    fn only_goes_forward() {
+        let source = Source {
+            url: String::new(),
+            state: "/nonexistent".into(),
+        };
+        for version in ["0.0.1", VERSION, "", "9.0", "9.0.0/../x", "+9.0.0"] {
+            assert!(source.start(version).is_err(), "{version}");
+            assert!(source.run(version).is_err(), "{version}");
+        }
+    }
+}

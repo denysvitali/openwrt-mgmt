@@ -1,5 +1,7 @@
 version: v2
 lint:
+  # Copied from github.com/open-telemetry/opentelemetry-proto v1.12.0.
+  ignore: [opentelemetry]
   use: [STANDARD]
 breaking:
   use: [WIRE]

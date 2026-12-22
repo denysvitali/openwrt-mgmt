@@ -8,6 +8,8 @@ mod fleet;
 mod metrics;
 mod portal;
 pub mod render;
+mod telemetry;
+mod updates;
 mod vault;
 
 use axum::Router;
@@ -93,6 +95,7 @@ pub fn router(app: App) -> Router {
 }
 
 pub use metrics::routes as metrics;
+pub use telemetry::clean_up;
 
 fn random<const N: usize>() -> [u8; N] {
     let mut bytes = [0; N];

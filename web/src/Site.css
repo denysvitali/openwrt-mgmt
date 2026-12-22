@@ -101,3 +101,14 @@
   display: flex;
   gap: 0.5rem;
 }
+.site-updates {
+  display: grid;
+  gap: 0.5rem;
+  padding: 0 1rem 1rem;
+}
+.card.detail-banner > div {
+  display: grid;
+  flex: 1 1 18rem;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.75rem;
+}

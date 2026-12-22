@@ -1,4 +1,4 @@
-use openwrt_mgmt_server::{App, MIGRATOR, metrics, router};
+use openwrt_mgmt_server::{App, MIGRATOR, clean_up, metrics, router};
 use sqlx::PgPool;
 use std::error::Error;
 use tokio::net::TcpListener;
@@ -49,6 +49,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         &password,
         encryption_key.as_deref(),
     )?;
+    tokio::spawn(clean_up(app.clone()));
     if let Ok(address) = std::env::var("METRICS_LISTEN") {
         let listener = TcpListener::bind(&address).await?;
         let metrics = metrics(app.clone());

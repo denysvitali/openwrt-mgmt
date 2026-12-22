@@ -1,0 +1,111 @@
+.charts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(24rem, 100%), 1fr));
+  gap: 1.5rem;
+  padding: 0.25rem 1rem 1.25rem;
+}
+.charts-ranges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.charts-ranges button {
+  min-height: 2rem;
+  padding: 0 0.625rem;
+  font: inherit;
+  font-weight: 550;
+  color: var(--muted);
+  background: none;
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  cursor: pointer;
+}
+.charts-ranges button:hover {
+  color: var(--text);
+}
+.charts-ranges button[aria-pressed="true"] {
+  color: var(--text);
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+.chart {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: 0.25rem;
+  margin: 0;
+}
+.chart figcaption {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  min-height: 2.25rem;
+}
+.chart h3 {
+  margin: 0;
+  font-size: 0.9375rem;
+}
+.chart figcaption .input {
+  width: auto;
+  max-width: 60%;
+}
+.chart-values {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 1rem;
+  font-size: 0.8125rem;
+  font-variant-numeric: tabular-nums;
+}
+.chart-values .muted {
+  margin-left: auto;
+}
+.chart-values > span:nth-child(1) strong {
+  color: var(--accent);
+}
+.chart-values > span:nth-child(2) strong {
+  color: var(--warn);
+}
+.chart-values > span:nth-child(n + 3) strong {
+  color: var(--good);
+}
+.chart-plot {
+  position: relative;
+  background: var(--sunken);
+  border-radius: var(--radius);
+}
+.chart-plot > span {
+  position: absolute;
+  top: 0.125rem;
+  left: 0.5rem;
+  font-size: 0.75rem;
+  pointer-events: none;
+}
+.chart-plot svg {
+  display: block;
+  width: 100%;
+  height: 7.5rem;
+  touch-action: pan-y;
+}
+.chart-plot path {
+  fill: none;
+  stroke: var(--good);
+  stroke-width: 2;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+  vector-effect: non-scaling-stroke;
+}
+.chart-plot path:nth-of-type(1) {
+  stroke: var(--accent);
+}
+.chart-plot path:nth-of-type(2) {
+  stroke: var(--warn);
+}
+.chart-plot line {
+  stroke: var(--border-strong);
+  vector-effect: non-scaling-stroke;
+}

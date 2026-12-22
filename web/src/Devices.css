@@ -365,3 +365,11 @@
 .devices-table .badge {
   margin: 0 0.25rem 0.125rem 0;
 }
+.devices-table .devices-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 0.75rem;
+  margin-top: 0.25rem;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
