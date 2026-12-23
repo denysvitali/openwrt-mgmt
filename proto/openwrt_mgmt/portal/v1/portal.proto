@@ -163,6 +163,8 @@ message Device {
   AgentUpdate agent_update = 18;
   // Why it failed.
   string agent_update_message = 19;
+  // While it is running.
+  AgentUpdateStep agent_update_step = 20;
 }
 
 // The last measurements in short. Bytes, degrees Celsius, seconds.
@@ -179,6 +181,16 @@ message Summary {
   // On the way to the internet.
   optional double received_per_sec = 8;
   optional double sent_per_sec = 9;
+}
+
+enum AgentUpdateStep {
+  // Not running, or the agent is too old to tell.
+  AGENT_UPDATE_STEP_UNSPECIFIED = 0;
+  AGENT_UPDATE_STEP_SAVING_CURRENT = 1;
+  AGENT_UPDATE_STEP_DOWNLOADING = 2;
+  AGENT_UPDATE_STEP_INSTALLING = 3;
+  // The router is away until the new agent connects.
+  AGENT_UPDATE_STEP_RESTARTING = 4;
 }
 
 enum AgentUpdate {

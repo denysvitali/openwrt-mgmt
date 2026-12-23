@@ -6,8 +6,8 @@ use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade, close_
 use axum::response::Response;
 use openwrt_mgmt_proto::portal::Summary;
 use openwrt_mgmt_proto::v1::{
-    AgentMessage, Challenge, Hello, Report, Section, ServerMessage, Status, Welcome, agent_message,
-    option::Value, server_message,
+    AgentMessage, Challenge, Hello, Report, Section, ServerMessage, Status, UpgradeStep, Welcome,
+    agent_message, option::Value, server_message,
 };
 use openwrt_mgmt_proto::{Message as _, signed_content};
 use ring::digest;
@@ -44,6 +44,7 @@ struct Live {
     events: mpsc::UnboundedSender<Event>,
     report: Option<Report>,
     summary: Option<Summary>,
+    upgrade_step: UpgradeStep,
 }
 
 pub enum Event {
@@ -64,6 +65,7 @@ impl Online {
             events,
             report: None,
             summary: None,
+            upgrade_step: UpgradeStep::Unspecified,
         };
         self.connections.lock().unwrap().insert(device, live);
         (id, receiver)
@@ -106,6 +108,18 @@ impl Online {
 
     pub fn summary(&self, device: i64) -> Option<Summary> {
         self.connections.lock().unwrap().get(&device)?.summary
+    }
+
+    fn set_upgrade_step(&self, device: i64, step: UpgradeStep) {
+        if let Some(live) = self.connections.lock().unwrap().get_mut(&device) {
+            live.upgrade_step = step;
+        }
+    }
+
+    /// `None` if the router is not connected.
+    pub fn upgrade_step(&self, device: i64) -> Option<UpgradeStep> {
+        let connections = self.connections.lock().unwrap();
+        Some(connections.get(&device)?.upgrade_step)
     }
 
     pub fn disconnect(&self, device: i64) {
@@ -359,6 +373,9 @@ async fn serve(
                             .await?;
                         store_report(app, device, report).await?;
                         update = true;
+                    }
+                    Some(agent_message::Body::UpgradeProgress(progress)) if approved => {
+                        app.0.online.set_upgrade_step(device, progress.step());
                     }
                     Some(agent_message::Body::Metrics(metrics)) if approved => {
                         let recorded = recorder.record(app, device, &uplink, &metrics).await?;

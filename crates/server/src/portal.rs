@@ -12,7 +12,7 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use openwrt_mgmt_proto::portal::{
-    AddSiteRequest, ConfigState, Device, EnrollmentToken, Overview, Site,
+    AddSiteRequest, AgentUpdate, ConfigState, Device, EnrollmentToken, Overview, Site,
 };
 use std::collections::HashMap;
 
@@ -154,6 +154,10 @@ async fn overview(
             summary: app.0.online.summary(row.id),
             agent_update: agent_update.into(),
             agent_update_message,
+            agent_update_step: match agent_update {
+                AgentUpdate::Running => updates::step(&app, row.id).into(),
+                _ => 0,
+            },
             local_changes: report.local_changes.len() as u32,
             site: row.site,
             approved: row.approved,

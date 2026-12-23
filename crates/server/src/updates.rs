@@ -8,8 +8,8 @@
 
 use crate::App;
 use openwrt_mgmt_proto::parse_version;
-use openwrt_mgmt_proto::portal::AgentUpdate;
-use openwrt_mgmt_proto::v1::{Upgrade, UpgradeFailure, server_message::Body};
+use openwrt_mgmt_proto::portal::{AgentUpdate, AgentUpdateStep};
+use openwrt_mgmt_proto::v1::{Upgrade, UpgradeFailure, UpgradeStep, server_message::Body};
 use std::collections::HashMap;
 
 pub const LATEST: &str = env!("CARGO_PKG_VERSION");
@@ -19,7 +19,7 @@ type Error = Box<dyn std::error::Error + Send + Sync>;
 /// Older agents do not know how to replace themselves.
 const MIN_PROTOCOL: i64 = 2;
 /// Agents give up sooner.
-const IN_PROGRESS: &str = "o.update_sent = $2 AND o.update_sent_at > now() - interval '20 minutes'";
+const IN_PROGRESS: &str = "o.update_error = '' AND o.update_sent = $2 AND o.update_sent_at > now() - interval '20 minutes'";
 
 pub fn is_outdated(version: &str) -> bool {
     parse_version(version).is_some_and(|v| Some(v) < parse_version(LATEST))
@@ -57,7 +57,8 @@ pub async fn next(app: &App, device: i64) -> Result<Option<Body>, Error> {
          WHERE device.id = $1 AND protocol_version >= $3
          AND NOT EXISTS (SELECT FROM revision WHERE device_id = $1 AND state = 'sent')
          AND (update_requested OR (auto_update
-             AND (update_sent <> $2 OR update_sent_at < now() - interval '1 hour')
+             AND (update_sent <> $2 OR update_sent_at < now() - interval '1 hour'
+                 OR (update_error <> '' AND update_sent_at < now() - interval '10 minutes'))
              AND NOT EXISTS (SELECT FROM device o WHERE o.org_id = device.org_id AND o.approved AND o.update_failed = $2)
              AND (EXISTS (SELECT FROM device o WHERE o.org_id = device.org_id AND o.approved AND o.agent_version = $2)
                  OR NOT EXISTS (SELECT FROM device o WHERE o.org_id = device.org_id AND o.approved AND {IN_PROGRESS}))))"
@@ -93,6 +94,17 @@ struct Row {
     update_requested: bool,
     updating: bool,
     update_error: String,
+}
+
+/// How far a running update is, as far as the router tells.
+pub fn step(app: &App, device: i64) -> AgentUpdateStep {
+    match app.0.online.upgrade_step(device) {
+        None => AgentUpdateStep::Restarting,
+        Some(UpgradeStep::Unspecified) => AgentUpdateStep::Unspecified,
+        Some(UpgradeStep::SavingCurrent) => AgentUpdateStep::SavingCurrent,
+        Some(UpgradeStep::Downloading) => AgentUpdateStep::Downloading,
+        Some(UpgradeStep::Installing) => AgentUpdateStep::Installing,
+    }
 }
 
 /// For the portal: where the update of each router stands.

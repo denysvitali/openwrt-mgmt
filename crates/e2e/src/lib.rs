@@ -3,7 +3,8 @@
 use openwrt_mgmt_proto::Message as _;
 use openwrt_mgmt_proto::v1::{
     AgentMessage, Apply, Challenge, Confirm, Option as ConfigOption, Report, Section,
-    ServerMessage, Status, Upgrade, Welcome, agent_message, option::Value, server_message::Body,
+    ServerMessage, Status, Upgrade, UpgradeStep, Welcome, agent_message, option::Value,
+    server_message::Body,
 };
 use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
 use rustls::pki_types::PrivatePkcs8KeyDer;
@@ -22,6 +23,7 @@ struct State {
     statuses: Vec<Status>,
     report: Option<Report>,
     upgrade: Option<String>,
+    steps: Vec<UpgradeStep>,
 }
 
 /// Sends the desired revision to an agent that does not have it, and confirms
@@ -64,6 +66,11 @@ impl FakeServer {
     /// Tells the agent once to upgrade.
     pub fn upgrade(&self, version: &str) {
         self.state.lock().unwrap().upgrade = Some(version.into());
+    }
+
+    /// The steps of upgrades so far.
+    pub fn upgrade_steps(&self) -> Vec<UpgradeStep> {
+        self.state.lock().unwrap().steps.clone()
     }
 
     /// Waits for the first report since the server started.
@@ -148,6 +155,10 @@ fn serve(
                     Some(agent_message::Body::Status(status)) => status,
                     Some(agent_message::Body::Report(report)) => {
                         state.lock().unwrap().report = Some(report);
+                        continue;
+                    }
+                    Some(agent_message::Body::UpgradeProgress(progress)) => {
+                        state.lock().unwrap().steps.push(progress.step());
                         continue;
                     }
                     Some(agent_message::Body::Metrics(_)) | None => continue,

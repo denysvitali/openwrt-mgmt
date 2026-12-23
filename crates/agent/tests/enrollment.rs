@@ -768,8 +768,15 @@ async fn agents_update_one_after_the_other(db: PgPool) {
     turn_on().await;
     let first = told().await;
     assert_eq!(first.len(), 1);
+    // As if it were still at it. A router that failed holds up nobody.
+    set("update_error = ''").await;
     turn_on().await;
     assert_eq!(told().await, first);
+    set(&format!(
+        "update_error = 'not there' WHERE id = {}",
+        first[0]
+    ))
+    .await;
     let states_now = states().await;
     assert!(states_now.contains(&Available) && states_now.contains(&Failed));
 
@@ -789,6 +796,22 @@ async fn agents_update_one_after_the_other(db: PgPool) {
     server.change(Method::POST, &path, ()).await;
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert_eq!(told().await, [a_id, b_id]);
+
+    // A failed download is tried again soon, unlike an update that is under way.
+    let since = async || -> Vec<i64> {
+        let query = "SELECT id FROM device WHERE update_sent_at > now() - interval '5 minutes'";
+        sqlx::query_scalar(query).fetch_all(&db).await.unwrap()
+    };
+    let earlier = "update_sent_at = now() - interval '15 minutes'";
+    set(&format!("update_failed = '', update_error = '', {earlier}")).await;
+    turn_on().await;
+    assert!(since().await.is_empty());
+    set(&format!(
+        "update_error = 'not there yet', {earlier}, update_failed = ''"
+    ))
+    .await;
+    turn_on().await;
+    assert_eq!(since().await.len(), 1);
 
     // Once it works on one, everyone gets it.
     set("update_failed = '', update_error = '', update_sent = ''").await;

@@ -67,6 +67,15 @@ jobs:
       - run: helm lint --strict charts/openwrt-mgmt --set hostname=example.com
       - run: mise run image
         timeout-minutes: 30
+      # Servers tell routers to install the agent of their own version, so it has
+      # to be there first. For the commit of a release, that is still being built.
+      - if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        timeout-minutes: 40
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)
+          until curl -fsSL -o /dev/null "https://github.com/$GITHUB_REPOSITORY/releases/download/v$version/SHA256SUMS"; do
+            sleep 20
+          done
       # A release only adds its version, because its commit may not be the newest.
       - if: github.event_name == 'push'
         run: |

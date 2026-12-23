@@ -3,7 +3,7 @@
 
 use openwrt_mgmt_e2e::{FakeServer, section};
 use openwrt_mgmt_proto::settings::{Network, Reservation, SiteSettings};
-use openwrt_mgmt_proto::v1::{Apply, FailureKind, Package, Report, Section};
+use openwrt_mgmt_proto::v1::{Apply, FailureKind, Package, Report, Section, UpgradeStep};
 use openwrt_mgmt_server::render;
 use std::collections::HashMap;
 use std::fs::{self, File};
@@ -121,6 +121,9 @@ fn router_survives_bad_config_and_power_loss() {
     server.upgrade("99.0.0");
     vm.eventually(&format!("{} && {settled}", is_installed("99.0.0")));
     vm.ok("[ ! -f /etc/openwrt-mgmt/upgrade-failed ]");
+    // It looks once a second, so a quick one can be missed.
+    let steps = server.upgrade_steps();
+    assert!(steps.contains(&UpgradeStep::Installing), "{steps:?}");
     assert_eq!(
         vm.run("cat /etc/config/openwrt-mgmt | grep -v releases"),
         settings

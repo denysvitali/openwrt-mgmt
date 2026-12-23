@@ -5,7 +5,9 @@ use crate::identity::Identity;
 use crate::metrics::Collector;
 use crate::store::Store;
 use crate::{report, upgrade};
-use openwrt_mgmt_proto::v1::{Apply, Status, agent_message, server_message::Body};
+use openwrt_mgmt_proto::v1::{
+    Apply, Status, UpgradeProgress, UpgradeStep, agent_message, server_message::Body,
+};
 use openwrt_mgmt_proto::{Message, PROTOCOL_VERSION};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -72,7 +74,18 @@ impl Agent {
         mut connection: Connection,
     ) -> Result<Option<Connection>, Box<dyn std::error::Error>> {
         let mut reported: Option<Instant> = None;
+        let mut shown = UpgradeStep::Unspecified;
         loop {
+            let step = upgrade::step();
+            if connection.approved && step != shown {
+                shown = step;
+                if step == UpgradeStep::Unspecified {
+                    // It failed, or this would be the new agent. Say why.
+                    reported = None;
+                }
+                let progress = UpgradeProgress { step: step.into() };
+                connection.send_body(agent_message::Body::UpgradeProgress(progress))?;
+            }
             if connection.approved && reported.is_none_or(|t| t.elapsed() > REPORT_INTERVAL) {
                 reported = Some(Instant::now());
                 let mut report = report::collect(&self.store);

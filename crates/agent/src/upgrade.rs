@@ -14,7 +14,7 @@
 use crate::agent::VERSION;
 use crate::fsops;
 use openwrt_mgmt_proto::parse_version;
-use openwrt_mgmt_proto::v1::UpgradeFailure;
+use openwrt_mgmt_proto::v1::{UpgradeFailure, UpgradeStep};
 use ring::digest::{SHA256, digest};
 use std::error::Error;
 use std::fs;
@@ -46,6 +46,21 @@ fn temporary(name: &str) -> PathBuf {
 /// Leaves a sign that this version reached the server.
 pub fn connected() {
     let _ = fs::create_dir_all(DIR).and_then(|()| fs::write(temporary("connected"), VERSION));
+}
+
+/// How far the other process is.
+pub fn step() -> UpgradeStep {
+    let step = fs::read_to_string(temporary("step")).unwrap_or_default();
+    let step = step.parse().ok().and_then(|n: i32| n.try_into().ok());
+    step.unwrap_or_default()
+}
+
+/// Only for show, so it does not matter if this fails.
+fn set_step(step: UpgradeStep) {
+    let _ = match step {
+        UpgradeStep::Unspecified => fs::remove_file(temporary("step")),
+        _ => fs::write(temporary("step"), (step as i32).to_string()),
+    };
 }
 
 impl Source {
@@ -115,6 +130,12 @@ impl Source {
         if parse_version(version) <= parse_version(VERSION) {
             return Err(format!("{version} is not newer than {VERSION}").into());
         }
+        let result = self.replace(version);
+        set_step(UpgradeStep::Unspecified);
+        result
+    }
+
+    fn replace(&self, version: &str) -> Result<()> {
         fsops::remove_file(&self.failure_file())?;
         let (new, old) = match self.prepare(version) {
             Ok(packages) => packages,
@@ -127,6 +148,7 @@ impl Source {
         self.write_failure(version, false, "it was interrupted")?;
         fsops::rename(&old, &self.fallback())?;
 
+        set_step(UpgradeStep::Installing);
         let result = self.install(&new, version);
         let _ = fs::remove_file(&new);
         if let Err(e) = result {
@@ -148,9 +170,12 @@ impl Source {
         if self.state.join("txn").exists() {
             return Err("a config is being applied".into());
         }
+        fs::create_dir_all(DIR)?;
         let arch = fs::read_to_string("/etc/apk/arch")?;
         let arch = arch.lines().next().unwrap_or_default().trim();
+        set_step(UpgradeStep::SavingCurrent);
         let old = self.download(VERSION, arch)?;
+        set_step(UpgradeStep::Downloading);
         let new = self.download(version, arch)?;
         let kept = self.state.join("fallback.tmp");
         let content = fs::read(&old)?;
@@ -163,7 +188,6 @@ impl Source {
     }
 
     fn download(&self, version: &str, arch: &str) -> Result<PathBuf> {
-        fs::create_dir_all(DIR)?;
         let name = format!("openwrt-mgmt-agent-{version}-r1-{arch}.apk");
         let get = |file: &str| -> Result<PathBuf> {
             let (url, path) = (

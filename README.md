@@ -29,7 +29,8 @@ For a database: `docker run -d -p 5432:5432 -e POSTGRES_PASSWORD=postgres postgr
 with TLS and WebSocket support in front, and do not expose it directly.
 
 Pushing a `vX.Y.Z` tag runs the tests, then publishes the server, its Helm chart and the agent for all architectures. **Routers install it by themselves** once a
-server with that version runs. Release soon after changing the version in `Cargo.toml`: until then they try to get it once an hour.
+server with that version runs. Push the tag together with the commit that changes the version in `Cargo.toml`:
+the `main` image of that commit waits until the release is there.
 
 ## Logging in
 
