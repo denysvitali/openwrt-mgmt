@@ -272,19 +272,63 @@ impl<'a> Own<'a> {
             .ok_or_else(|| format!("The firewall of this router has no zone with its LAN, {lan}"))
     }
 
-    /// The firewall zone of the internet: the one called wan, or the only one
-    /// that hides what is behind it.
+    fn interfaces_in<'b>(&'b self, zone: &'b Section) -> impl Iterator<Item = &'b Section> {
+        let names = values(zone, "network");
+        self.interfaces().filter(move |s| names.contains(&&*s.name))
+    }
+
+    /// The firewall zone of the internet: the one called wan, the only one with a
+    /// way out, or the only one that hides what is behind it. Zones can be left
+    /// over from the defaults, without a network that exists.
     pub fn internet_zone(&self) -> Result<&str> {
         const WAN: &str = "wan";
-        if self.zones.is_empty() || self.zones.iter().any(|z| scalar(z, "name") == WAN) {
+        let used = self.zones.iter().filter(|zone| {
+            !values(zone, "device").is_empty() || self.interfaces_in(zone).next().is_some()
+        });
+        let used: Vec<&Section> = used.collect();
+        if self.zones.is_empty() || used.iter().any(|z| scalar(z, "name") == WAN) {
             return Ok(WAN);
         }
-        let mut hiding = self.zones.iter().filter(|z| scalar(z, "masq") == "1");
-        match (hiding.next(), hiding.next()) {
-            (Some(zone), None) => Ok(scalar(zone, "name")),
-            _ => Err("The firewall of this router has no zone called wan, for the internet".into()),
+        let only = |matches: &dyn Fn(&Section) -> bool| {
+            let mut zones = used.iter().filter(|z| matches(z));
+            zones.next().filter(|_| zones.next().is_none())
+        };
+        let zone = only(&|zone| self.interfaces_in(zone).any(has_way_out))
+            .or_else(|| only(&|zone| scalar(zone, "masq") == "1"))
+            .ok_or(
+                "Cannot tell which firewall zone of this router leads to the internet. Call it \
+                 wan, under Firewall.",
+            )?;
+        let name = scalar(zone, "name");
+        // Whoever may use the internet could reach everything on the LAN.
+        if self.lan_zone() == Ok(name) {
+            return Err(
+                "This router reaches the internet through its LAN. Make it an access \
+                        point, under Network."
+                    .into(),
+            );
         }
+        Ok(name)
     }
+}
+
+/// Whether a network leads further, judging by its config.
+fn has_way_out(interface: &Section) -> bool {
+    const ASK: [&str; 10] = [
+        "dhcp",
+        "dhcpv6",
+        "pppoe",
+        "pppoa",
+        "ppp",
+        "3g",
+        "qmi",
+        "mbim",
+        "ncm",
+        "modemmanager",
+    ];
+    let has_gateway = !scalar(interface, "gateway").is_empty();
+    let asks = ASK.contains(&scalar(interface, "proto"));
+    has_gateway || asks && scalar(interface, "defaultroute") != "0"
 }
 
 #[cfg(test)]
@@ -393,6 +437,48 @@ mod tests {
         let gone = choice(5, "guest");
         let error = Own::new(&gone, &router).find(5, "Guests").unwrap_err();
         assert!(error.contains("another one for Guests"), "{error}");
+    }
+
+    #[test]
+    fn finds_the_zone_of_the_internet() {
+        let device = choice(0, "VLAN30");
+        // Changes one option of a section, and finds the zone then.
+        let zone = |changes: &[(&str, &str, &str, &str)]| {
+            let mut router = gateway();
+            for (package, section, option, value) in changes {
+                let mut packages = router.config.iter_mut();
+                let package = packages.find(|p| p.name == *package).unwrap();
+                let called = |s: &&mut Section| s.name == *section || scalar(s, "name") == *section;
+                let section = package.sections.iter_mut().find(called).unwrap();
+                section.options.retain(|o| o.name != *option);
+                let new = crate::samples::section("", "", &[(option, value)]);
+                section.options.extend(new.options);
+            }
+            let own = Own::new(&device, &router);
+            own.internet_zone().map(String::from)
+        };
+        // The one called wan has no network that exists.
+        assert_eq!(zone(&[]), Ok("uplink".into()));
+        assert_eq!(
+            zone(&[("firewall", "wan", "network", "wan VLAN40")]),
+            Ok("wan".into())
+        );
+        assert_eq!(
+            zone(&[("firewall", "wan", "device", "wwan0")]),
+            Ok("wan".into())
+        );
+        // Some hide everything behind the router's address.
+        let fixed = ("network", "VLAN40", "proto", "static");
+        let hides = ("firewall", "home", "masq", "1");
+        let gateway = ("network", "VLAN40", "gateway", "192.0.2.1");
+        assert_eq!(zone(&[fixed]), Ok("uplink".into()));
+        assert_eq!(zone(&[fixed, hides, gateway]), Ok("uplink".into()));
+        let error = zone(&[fixed, hides]).unwrap_err();
+        assert!(error.contains("Call it wan"), "{error}");
+
+        // Nothing may get into the LAN because it is on the way.
+        let error = zone(&[fixed, ("network", "VLAN30", "gateway", "10.1.30.9")]).unwrap_err();
+        assert!(error.contains("access point"), "{error}");
     }
 
     #[test]

@@ -330,7 +330,10 @@ async fn device(
     let device = load_device(&app, id).await?;
     // Without the key, there are none.
     let site = open_site(&app, device.site).await.unwrap_or_default();
-    let networks = networks(&site, &Own::new(&device.settings, &device.report));
+    let own = Own::new(&device.settings, &device.report);
+    let networks = networks(&site, &own);
+    let lan_zone = own.lan_zone().unwrap_or_default().into();
+    let internet_zone = own.internet_zone().unwrap_or_default().into();
     let mut settings = device.settings;
     edits::hide_secrets(&mut settings);
     let revisions: Vec<RevisionRow> = sqlx::query_as(
@@ -374,6 +377,8 @@ async fn device(
         full_control: device.full_control,
         revisions: revisions.into_iter().map(revision).collect(),
         networks,
+        lan_zone,
+        internet_zone,
     }))
 }
 

@@ -2,7 +2,7 @@ import { Group, SimpleGrid, Stack, Text } from "@mantine/core";
 import type { Report } from "../../gen/openwrt_mgmt/agent/v1/agent_pb";
 import type { Device } from "../../gen/openwrt_mgmt/portal/v1/portal_pb";
 import { Charts } from "../Charts";
-import { bitRate, bytes, duration, percent } from "../format";
+import { bitRate, bytes, downUp, duration, percent } from "../format";
 import { Facts, Key, Section, Stat, Stats, Status } from "../ui";
 import type { TabProps } from "./Edit";
 import { Ports } from "./Ports";
@@ -76,7 +76,10 @@ function Gauges({ device, detail }: Pick<TabProps, "device" | "detail">) {
         about={
           summary.wifiClients > 0 &&
           summary.wifiDownloadPerSec !== undefined &&
-          `↓ ${bitRate(summary.wifiDownloadPerSec)} ↑ ${bitRate(summary.wifiUploadPerSec ?? 0)}`
+          downUp(
+            bitRate(summary.wifiDownloadPerSec),
+            bitRate(summary.wifiUploadPerSec ?? 0),
+          )
         }
       />
       <Stat label="Running for" value={duration(summary.uptimeSecs)} />

@@ -124,7 +124,7 @@ export function System(props: TabProps) {
         items={(report?.packages ?? []).map((p) => ({
           name: p.name,
           about: (
-            <Text size="xs" c="dimmed">
+            <Text size="xs" c="dimmed" truncate title={p.version}>
               {p.version}
             </Text>
           ),
@@ -164,7 +164,7 @@ function Names({
         >
           {shown.map(({ name, about }) => (
             <Group key={name} justify="space-between" wrap="nowrap" gap="xs">
-              <Text size="sm" truncate title={name}>
+              <Text size="sm" truncate title={name} flex="none" maw="70%">
                 {name}
               </Text>
               {about}

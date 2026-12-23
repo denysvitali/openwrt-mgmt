@@ -6,7 +6,7 @@ import {
   IconShield,
 } from "@tabler/icons-react";
 import { Status } from "../ui";
-import { type Entry, isOn, mainZones, names, one } from "./config";
+import { type Entry, isOn, names, one } from "./config";
 import { EntryCard, EntryList, type Field, type TabProps } from "./Edit";
 
 const POLICIES = [
@@ -64,6 +64,18 @@ function Policy({ entry, name }: { entry: Entry; name: string }) {
   );
 }
 
+/** Zones can be about networks that are long gone. */
+function Networks({ entry, known }: { entry: Entry; known: string[] }) {
+  const all = one(entry, "network").split(" ").filter(Boolean);
+  const there = all.filter((name) => known.includes(name));
+  if (there.length) return there.join(", ");
+  return (
+    <Text size="sm" c="dimmed" title={all.join(", ")}>
+      {all.length ? "None that exist" : "None"}
+    </Text>
+  );
+}
+
 /** Rules can be about several protocols, and call the same thing differently. */
 const protocol = (entry: Entry) => {
   const value = one(entry, "proto").toLowerCase();
@@ -74,7 +86,8 @@ const protocol = (entry: Entry) => {
 export function Firewall(props: TabProps) {
   const { detail } = props;
   const zoneNames = names(detail, "zone");
-  const { lan, wan } = mainZones(detail);
+  const networks = names(detail, "interface");
+  const { lanZone: lan, internetZone: wan } = detail;
   const zones = zoneNames.map((value) => ({ value, label: value }));
   const zone = (value: string, none: string) =>
     value === "*" ? "Anywhere" : value || none;
@@ -121,7 +134,13 @@ export function Firewall(props: TabProps) {
               label: "Port on the device",
               placeholder: "The same",
             },
-            { name: "src", label: "From", kind: "select", choices: zones },
+            {
+              name: "src",
+              label: "From",
+              kind: "select",
+              choices: zones,
+              required: true,
+            },
             { name: "dest", label: "To", kind: "select", choices: zones },
             {
               name: "src_ip",
@@ -161,7 +180,7 @@ export function Firewall(props: TabProps) {
         empty="Rules are exceptions from what the zones say."
         icon={() => <IconListCheck size={18} />}
         toggle={TOGGLE}
-        start={{ src: [wan], proto: ["tcp udp"], target: ["ACCEPT"] }}
+        start={{ src: [wan || lan], proto: ["tcp udp"], target: ["ACCEPT"] }}
         kind={{
           of: ["firewall", "rule"],
           noun: "rule",
@@ -272,7 +291,7 @@ export function Firewall(props: TabProps) {
               name: "network",
               label: "Networks",
               kind: "list",
-              suggestions: names(detail, "interface"),
+              suggestions: networks,
             },
             policy("input", "Connections to the router itself"),
             policy("output", "Connections from the router"),
@@ -293,7 +312,10 @@ export function Firewall(props: TabProps) {
           ],
         }}
         columns={[
-          { title: "Networks", cell: (e) => one(e, "network") || "None" },
+          {
+            title: "Networks",
+            cell: (e) => <Networks entry={e} known={networks} />,
+          },
           {
             title: "To the router",
             cell: (e) => <Policy entry={e} name="input" />,

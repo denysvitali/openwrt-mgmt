@@ -246,14 +246,14 @@ export const names = (
 export const lanOf = ({ networks }: DeviceDetail) =>
   networks[0]?.interface ?? "lan";
 
-/** The firewall zones of the LAN and of the internet, to start with. */
-export function mainZones(detail: DeviceDetail) {
-  const zones = entries(detail, "firewall", "zone");
-  const lan = zones.find((z) =>
-    one(z, "network").split(" ").includes(lanOf(detail)),
+/** The device of the LAN, and the one below it if that is a VLAN. */
+export function lanDevices(detail: DeviceDetail) {
+  const lan = entries(detail, "network", "interface").find(
+    (e) => e.name === lanOf(detail),
   );
-  const wan =
-    zones.find((z) => one(z, "name") === "wan") ??
-    zones.find((z) => isOn(one(z, "masq"), false));
-  return { lan: one(lan, "name") || "lan", wan: one(wan, "name") || "wan" };
+  const device = one(lan, "device");
+  const vlan = entries(detail, "network", "device").find(
+    (e) => one(e, "name") === device,
+  );
+  return [device, one(vlan, "ifname") || device.replace(/\.\d+$/, "")];
 }

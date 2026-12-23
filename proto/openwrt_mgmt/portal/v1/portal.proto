@@ -369,6 +369,10 @@ message DeviceDetail {
   bool full_control = 4;
   // The networks of the site and what the router has for them. The LAN is first.
   repeated SiteNetwork networks = 5;
+  // What the firewall of the router calls the zones of the LAN and of the
+  // internet. Empty if that is not clear.
+  string lan_zone = 6;
+  string internet_zone = 7;
 }
 
 message SiteNetwork {

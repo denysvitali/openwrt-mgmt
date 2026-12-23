@@ -33,7 +33,7 @@ import {
 } from "../gen/openwrt_mgmt/settings/v1/settings_pb";
 import { type Act, Loading } from "./App";
 import * as api from "./api";
-import { band, bytes, duration } from "./format";
+import { band, bytes, downUp, duration } from "./format";
 import { ReservationForm } from "./Site";
 import {
   Dialog,
@@ -176,7 +176,10 @@ function Place({ client }: { client: Client }) {
 const signal = ({ wifi }: Client) => wifi && `${wifi.signalDbm} dBm`;
 const traffic = ({ wifi }: Client) =>
   wifi &&
-  `↓ ${bytes(Number(wifi.downloadedBytes))} ↑ ${bytes(Number(wifi.uploadedBytes))}`;
+  downUp(
+    bytes(Number(wifi.downloadedBytes)),
+    bytes(Number(wifi.uploadedBytes)),
+  );
 const since = ({ wifi }: Client) =>
   wifi && duration(Number(wifi.connectedSecs));
 

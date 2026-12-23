@@ -101,7 +101,14 @@ export function Dhcp(props: TabProps) {
         columns={[
           {
             title: "Addresses",
-            cell: (e) => (isOn(one(e, "ignore"), false) ? "Off" : range(e)),
+            cell: (e) => {
+              if (isOn(one(e, "ignore"), false)) return "Off";
+              // Such as the one of the lan, on a router without one.
+              const used = networks.some(
+                (n) => n.value === one(e, "interface"),
+              );
+              return used ? range(e) : "No such network";
+            },
           },
           { title: "Valid for", cell: (e) => one(e, "leasetime") },
           {

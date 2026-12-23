@@ -103,7 +103,8 @@ open "OpenWrt" one, so those are adopted too, and turned off.
 Real routers do not look like the default config. The LAN may have another name, or be one of several VLANs on one bridge. So an admin says which
 of a router's networks is the LAN of the site, and which it has already of the others. The server never guesses: until that is clear,
 nothing can be applied, because Wi-Fi in a network that does not exist is on the air and leads nowhere. It looks at the config and not
-at the state, as what a router gets must not depend on a cable.
+at the state, as what a router gets must not depend on a cable. Firewall zones are found by the networks in them: `lan` and `wan` are often
+left over from the defaults, without any.
 
 ### Changing a router's own config
 

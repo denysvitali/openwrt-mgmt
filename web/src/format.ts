@@ -16,6 +16,10 @@ export const bytes = (value: number) =>
 export const bitRate = (value: number) =>
   scaled(value * 8, ["bit/s", "kbit/s", "Mbit/s", "Gbit/s"]);
 
+/** Traffic both ways. A line may only end between the two. */
+export const downUp = (down: string, up: string) =>
+  [`↓ ${down}`, `↑ ${up}`].map((t) => t.replaceAll(" ", "\u00a0")).join(" ");
+
 export const percent = (value: number) => `${Math.round(value * 100)}%`;
 
 export function duration(seconds: number) {

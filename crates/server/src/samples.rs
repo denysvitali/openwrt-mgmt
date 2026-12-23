@@ -121,6 +121,9 @@ pub fn gateway() -> Report {
             package(
                 "firewall",
                 vec![
+                    // Left over from the defaults.
+                    zone("lan", "", "0"),
+                    zone("wan", "wan wan6", "1"),
                     zone("home", "VLAN30", "0"),
                     zone("things", "VLAN20", "0"),
                     zone("uplink", "VLAN40", "1"),

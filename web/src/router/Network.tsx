@@ -23,7 +23,14 @@ import type { SiteNetwork } from "../../gen/openwrt_mgmt/portal/v1/portal_pb";
 import { OwnNetworkSchema } from "../../gen/openwrt_mgmt/settings/v1/settings_pb";
 import { bytes, duration, linkSpeed } from "../format";
 import { CanEdit, ErrorNotice, List, Section, Status, useAction } from "../ui";
-import { type Entry, lanOf, names, one, type Values } from "./config";
+import {
+  type Entry,
+  lanDevices,
+  lanOf,
+  names,
+  one,
+  type Values,
+} from "./config";
 import { EntryList, type Field, save, type TabProps } from "./Edit";
 import { Ports } from "./Ports";
 
@@ -33,6 +40,12 @@ const PROTOCOLS: Record<string, string> = {
   dhcpv6: "Automatic IPv6 (DHCPv6)",
   pppoe: "Login at the provider (PPPoE)",
   none: "No address",
+};
+
+const DEVICES: Record<string, string> = {
+  "": "Port",
+  bridge: "Bridge",
+  "8021q": "VLAN",
 };
 
 const has =
@@ -149,6 +162,7 @@ export function Network(props: TabProps) {
   const { device, detail } = props;
   const report = detail.report;
   const lan = lanOf(detail);
+  const [lanDevice, lanBridge] = lanDevices(detail);
   const networks = names(detail, "interface").map((value) => ({
     value,
     label: value,
@@ -272,7 +286,7 @@ export function Network(props: TabProps) {
         empty="There are no bridges or devices with settings of their own."
         start={{ type: ["bridge"] }}
         icon={() => <IconPlugConnected size={18} />}
-        fixed={(e) => one(e, "name") === report?.lanDevice}
+        fixed={(e) => [lanDevice, lanBridge].includes(one(e, "name"))}
         kind={{
           of: ["network", "device"],
           noun: "device",
@@ -288,11 +302,10 @@ export function Network(props: TabProps) {
               name: "type",
               label: "Kind",
               kind: "select",
-              choices: [
-                { value: "", label: "Existing port" },
-                { value: "bridge", label: "Bridge" },
-                { value: "8021q", label: "VLAN" },
-              ],
+              choices: Object.entries(DEVICES).map(([value, label]) => ({
+                value,
+                label,
+              })),
             },
             {
               name: "ports",
@@ -336,8 +349,17 @@ export function Network(props: TabProps) {
           ],
         }}
         columns={[
-          { title: "Kind", cell: (e) => one(e, "type") || "port" },
-          { title: "Ports", cell: (e) => one(e, "ports") },
+          {
+            title: "Kind",
+            cell: (e) => DEVICES[one(e, "type")] ?? one(e, "type"),
+          },
+          {
+            title: "Ports",
+            cell: (e) =>
+              one(e, "vid")
+                ? `${one(e, "ifname")}, VLAN ${one(e, "vid")}`
+                : one(e, "ports"),
+          },
           { title: "MAC address", cell: (e) => one(e, "macaddr") },
         ]}
       />
@@ -345,7 +367,7 @@ export function Network(props: TabProps) {
         {...props}
         title="VLANs on bridges"
         empty="Splits the ports of a bridge into separate networks. Once there is one, the bridge only lets through what is listed."
-        start={{ device: [report?.lanDevice || "br-lan"] }}
+        start={{ device: [lanBridge || "br-lan"] }}
         icon={() => <IconArrowsSplit2 size={18} />}
         warning={() => (
           <Alert color="orange" icon={<IconInfoCircle size={20} />}>

@@ -561,12 +561,12 @@ export function Stat({
       <Text size="xs" c="dimmed">
         {label}
       </Text>
-      <Group gap={6} align="baseline" wrap="nowrap">
+      <Group gap="0 6px" align="baseline">
         <Text fz={20} fw={600} lh={1.4} className="number">
           {value}
         </Text>
         {about && (
-          <Text size="xs" c="dimmed" truncate>
+          <Text size="xs" c="dimmed">
             {about}
           </Text>
         )}

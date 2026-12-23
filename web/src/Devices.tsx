@@ -29,7 +29,7 @@ import {
 import { AgentBadge } from "./Agent";
 import type { Act } from "./App";
 import * as api from "./api";
-import { ago, bitRate, percent } from "./format";
+import { ago, bitRate, downUp, percent } from "./format";
 import { ConfigBadge, needsReview } from "./Review";
 import {
   ErrorNotice,
@@ -331,7 +331,7 @@ function traffic({ accessPoint, summary }: Device) {
   const [down, up] = accessPoint
     ? [summary?.wifiDownloadPerSec, summary?.wifiUploadPerSec]
     : [summary?.receivedPerSec, summary?.sentPerSec];
-  return down !== undefined && `↓ ${bitRate(down)} ↑ ${bitRate(up ?? 0)}`;
+  return down !== undefined && downUp(bitRate(down), bitRate(up ?? 0));
 }
 
 const RouterList = ({ devices }: { devices: Device[] }) => (
