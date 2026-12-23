@@ -13,6 +13,7 @@
 
 use crate::agent::VERSION;
 use crate::fsops;
+use crate::system::free_storage;
 use openwrt_mgmt_proto::parse_version;
 use openwrt_mgmt_proto::v1::{UpgradeFailure, UpgradeStep};
 use ring::digest::{Context, SHA256};
@@ -102,6 +103,11 @@ impl Source {
         self.state.join("fallback.apk")
     }
 
+    /// What the old version takes on flash until the new one has proved that it works.
+    pub fn fallback_size(&self) -> u64 {
+        fs::metadata(self.fallback()).map_or(0, |m| m.len())
+    }
+
     pub fn failure(&self) -> Option<UpgradeFailure> {
         // Not decided yet.
         if self.fallback().exists() {
@@ -172,6 +178,7 @@ impl Source {
         let (new, old) = match self.prepare(version) {
             Ok(packages) => packages,
             Err(e) => {
+                let _ = fs::remove_file(temporary("new.apk"));
                 eprintln!("cannot upgrade to {version}: {e}");
                 return self.write_failure(version, false, &e.to_string());
             }
@@ -217,6 +224,11 @@ impl Source {
         if let Err(e) = fsops::write(&kept, &content) {
             let _ = fs::remove_file(&kept);
             return Err(format!("no space to keep the old version: {e}").into());
+        }
+        // Installed, it takes even more than its package.
+        if free_storage() < fs::metadata(&new)?.len() {
+            let _ = fs::remove_file(&kept);
+            return Err("not enough flash is free for the new version".into());
         }
         Ok((new, kept))
     }
@@ -264,13 +276,13 @@ impl Source {
 }
 
 impl Published {
-    pub fn is_at(&self, path: &Path) -> bool {
-        hash_of(path).is_ok_and(|hash| hash == self.hash)
+    pub fn hash(&self) -> &str {
+        &self.hash
     }
 
     pub fn download(&self, to: &Path) -> Result<()> {
         fetch(&self.url, to)?;
-        if !self.is_at(to) {
+        if hash_of(to)? != self.hash {
             let _ = fs::remove_file(to);
             return Err(format!("{} arrived damaged", self.url).into());
         }
@@ -279,7 +291,7 @@ impl Published {
 }
 
 /// In parts, as it may be too much to have in memory twice.
-fn hash_of(path: &Path) -> io::Result<String> {
+pub fn hash_of(path: &Path) -> io::Result<String> {
     let mut file = File::open(path)?;
     let mut context = Context::new(&SHA256);
     let mut buffer = [0; 8192];

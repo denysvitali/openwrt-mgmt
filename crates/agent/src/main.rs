@@ -29,7 +29,7 @@ usage: openwrt-mgmt-agent run --url wss://HOST/PATH [options]
 run        connect to the server and apply its config
 recover    revert an unconfirmed config; for use at boot, before the network starts
 upgrade    replace this agent with a newer one; started by the agent itself
-tailscale  run Tailscale from memory; started by the agent itself
+tailscale  run the small Tailscale; started by the agent itself
 
 options:
   --url URL          server address

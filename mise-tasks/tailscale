@@ -18,8 +18,20 @@ features+=,health,ipnbus,unixsocketidentity,tailnetlock
 # packet could end up in the log of the router.
 features+=,logtail
 
+# Inlining makes a program larger, and only what the traffic goes through has to be fast.
+flags=()
+for package in tailscale.com/{client,cmd,control,feature,ipn}/... \
+  net/http/... crypto/{tls,x509}/... encoding/json/... fmt reflect \
+  github.com/{fxamacker,klauspost}/...; do
+  flags+=("-gcflags=$package=-l")
+done
+
 cd "$root/tailscale"
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+mkdir -m 755 "$stage/image"
 tags=$(go tool featuretags --min --add="$features")
+go build -o "$stage/strip" ./strip
 read -r version source < <(go list -m -f '{{slice .Version 1}} {{.Dir}}' tailscale.com)
 
 case $arch in
@@ -31,27 +43,28 @@ case $arch in
   mipsel) export GOARCH=mipsle GOMIPS=softfloat ;;
 esac
 export GOOS=linux CGO_ENABLED=0
-stage=$(mktemp -d)
-trap 'rm -rf "$stage"' EXIT
-chmod 755 "$stage"
 stamp="-X tailscale.com/version.shortStamp=$version -X tailscale.com/version.longStamp=$version"
-go build -trimpath -buildvcs=false -tags "$tags" -ldflags "-s -w -buildid= $stamp" \
-  -o "$stage/tailscaled" tailscale.com/cmd/tailscaled
-ln -s tailscaled "$stage/tailscale"
-install -m 644 "$source/LICENSE" "$source/licenses/tailscale.md" "$stage"
+go build -trimpath -buildvcs=false -tags "$tags" -ldflags "-s -w -buildid= $stamp" "${flags[@]}" \
+  -o "$stage/image/tailscaled" tailscale.com/cmd/tailscaled
+"$stage/strip" "$stage/image/tailscaled"
+ln -s tailscaled "$stage/image/tailscale"
+install -m 644 "$source/LICENSE" "$source/licenses/tailscale.md" "$stage/image"
 
 dist=$root/target/dist
 mkdir -p "$dist"
 # Compressed with xz, the only thing that every OpenWrt kernel can unpack. The same
 # input gives the same file, so that routers can tell whether anything has changed.
-docker run --rm -v "$stage:/stage:ro" -v "$dist:/dist" "$ALPINE" sh -euc '
+# For fragments, the kernel would keep another 768 KB of memory.
+docker run --rm -v "$stage/image:/stage:ro" -v "$dist:/dist" "$ALPINE" sh -euc '
   apk add --quiet --no-cache squashfs-tools
   mksquashfs /stage "/dist/$1" -noappend -quiet -no-progress -comp xz -b 256K -Xdict-size 100% \
-    -all-root -no-xattrs -mkfs-time 0 -all-time 0
+    -no-fragments -all-root -no-xattrs -mkfs-time 0 -all-time 0
   chown "$2" "/dist/$1"
 ' sh "$name" "$(id -u):$(id -g)"
 
 size=$(stat -c %s "$dist/$name")
 echo "$arch: Tailscale $version, $size bytes"
-# Routers keep it in memory.
-((size <= 6 * 1024 * 1024)) || { echo "over the 6 MiB budget" >&2; exit 1; }
+# On routers with MIPS it has to fit on 16 MB of flash, next to OpenWrt and an update of
+# the agent. The others have more.
+[[ $arch == mips* ]] && budget=4200000 || budget=5000000
+((size <= budget)) || { echo "over the budget of $budget bytes" >&2; exit 1; }

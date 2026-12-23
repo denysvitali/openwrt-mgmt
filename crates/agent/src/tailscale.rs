@@ -1,7 +1,7 @@
 //! Installs Tailscale and keeps it as the server wants it.
 //!
-//! It is OpenWrt's package if there is room for it. Otherwise, it runs from
-//! memory, see `tailscaled.rs`.
+//! It is OpenWrt's package if there is room for it, and otherwise a smaller one,
+//! see `tailscaled.rs`.
 //!
 //! Its routes go before the router's own, so it can cut off the server as well
 //! as any config can. It is not part of the transaction, because it keeps its
@@ -14,7 +14,8 @@
 //! - `tailscale`: a hash of the settings that were dealt with, and why they do
 //!   not work, if so. Missing if the server never set it up.
 //! - `tailscale-pending`: the hash while they are live but unconfirmed.
-//! - `tailscale-in-memory`: there if it starts from memory after a reboot.
+//! - `tailscale-in-memory`: there if the small one starts again after a reboot.
+//!   At first, it always ran from memory.
 
 use crate::report::run;
 use crate::system::{free_storage, items, text};
@@ -246,8 +247,8 @@ impl Manager {
         None
     }
 
-    /// After a restart of the agent: a change that was not confirmed goes. What
-    /// runs from memory comes back, without waiting for the server.
+    /// After a restart of the agent: a change that was not confirmed goes. The small
+    /// one comes back, without waiting for the server.
     pub fn resume(&self) {
         if let Some(change) = self.interrupted() {
             self.give_up(&change, INTERRUPTED);
@@ -309,9 +310,9 @@ impl Manager {
 
     /// What is going on, for the portal.
     fn progress(&self) -> String {
-        match &self.job {
-            Some(_) => self.progress.lock().unwrap().clone(),
-            None => tailscaled::step(),
+        match tailscaled::step() {
+            step if step.is_empty() => self.progress.lock().unwrap().clone(),
+            step => step,
         }
     }
 
@@ -335,6 +336,7 @@ impl Manager {
         let hash = hash(wanted.as_ref());
         // If this is interrupted, what has worked before may start again.
         let pending = (!self.works_with(&hash)).then(|| hash.clone());
+        let is_fine = pending.is_none() && !self.is_stuck && is_installed();
         let progress = self.progress.clone();
         let source = self.source.clone();
         let thread = std::thread::spawn(move || {
@@ -349,7 +351,7 @@ impl Manager {
                 fsops::write(&file, hash.as_bytes()).map_err(|e| e.to_string())
             };
             let result = match &wanted {
-                Some(settings) => set_up(settings, &source, show, &mut touch),
+                Some(settings) => set_up(settings, &source, is_fine, show, &mut touch),
                 None => take_down(&source, show, &mut touch),
             };
             if result.is_err() && pending.is_some() && !is_packaged() && !answers() {
@@ -383,14 +385,19 @@ impl Manager {
                 .problems
                 .push(format!("It cannot start yet: {problem}"));
         }
-        status.in_memory = !is_packaged() && (tailscaled::is_in_use() || !has_room_for_package());
+        status.small = !is_packaged() && (tailscaled::is_in_use() || !has_room_for_package());
+        status.in_memory = status.small && tailscaled::is_in_memory(&self.source);
         status.progress = self.progress();
         status.failure = self.settled().map(|(_, f)| f).unwrap_or_default();
         self.is_stuck =
             status.state == "Stopped" || status.state == "NeedsLogin" && status.auth_url.is_empty();
+        let is_in_between = match status.state.as_str() {
+            // It does not answer yet, for example after a reboot.
+            "" => tailscaled::is_in_use() && tailscaled::problem().is_none(),
+            state => ["NoState", "Starting", "NeedsLogin", "NeedsMachineAuth"].contains(&state),
+        };
         self.impatient = self.job.is_some()
-            || self.settled().is_some_and(|(_, f)| f.is_empty())
-                && ["NeedsLogin", "NeedsMachineAuth", "Starting"].contains(&&*status.state);
+            || is_in_between && self.settled().is_some_and(|(_, f)| f.is_empty());
         status
     }
 }
@@ -398,23 +405,25 @@ impl Manager {
 /// At boot, before Tailscale starts: keeps it off if it was never confirmed. Also
 /// before the agent is removed, without which nothing looks after this.
 pub fn recover(source: Source) -> io::Result<()> {
-    tailscaled::remove();
     let manager = Manager::new(source);
-    let Some(change) = manager.interrupted() else {
-        return Ok(());
-    };
-    for entry in fs::read_dir("/etc/rc.d").into_iter().flatten().flatten() {
-        let name = entry.file_name();
-        if name
-            .to_string_lossy()
-            .trim_start_matches(|c: char| c == 'S' || c.is_numeric())
-            == "tailscale"
-        {
-            fsops::remove_file(&entry.path())?;
+    if let Some(change) = manager.interrupted() {
+        for entry in fs::read_dir("/etc/rc.d").into_iter().flatten().flatten() {
+            let name = entry.file_name();
+            if name
+                .to_string_lossy()
+                .trim_start_matches(|c: char| c == 'S' || c.is_numeric())
+                == "tailscale"
+            {
+                fsops::remove_file(&entry.path())?;
+            }
         }
+        let _ = tailscaled::disable(&manager.source);
+        manager.record(&change, INTERRUPTED);
     }
-    let _ = tailscaled::disable(&manager.source);
-    manager.record(&change, INTERRUPTED);
+    // At boot, it is not in use yet, and its image stays if it is about to start.
+    if tailscaled::is_in_use() || !tailscaled::is_enabled(&manager.source) {
+        tailscaled::remove();
+    }
     Ok(())
 }
 
@@ -423,6 +432,7 @@ type Result = std::result::Result<(), String>;
 fn set_up(
     settings: &Tailscale,
     source: &Source,
+    is_fine: bool,
     show: impl Fn(&str),
     touch: &mut impl FnMut() -> Result,
 ) -> Result {
@@ -437,7 +447,10 @@ fn set_up(
         )?;
     }
     if !is_packaged() {
-        tailscaled::prepare(source, &show)?;
+        let is_new = tailscaled::prepare(source, &show)?;
+        if is_fine && !is_new {
+            return Ok(());
+        }
     }
     show("Connecting");
     touch()?;
@@ -520,9 +533,14 @@ fn start(source: &Source) -> Result {
     } else {
         tailscaled::start(source)?;
     }
-    let deadline = Instant::now() + COMMAND_TIMEOUT;
+    let started = Instant::now();
+    let mut ready = started;
     while !answers() {
-        if Instant::now() > deadline {
+        if !tailscaled::step().is_empty() && started.elapsed() < INSTALL_TIMEOUT {
+            // Writing it to flash may take minutes.
+            ready = Instant::now();
+        }
+        if ready.elapsed() > COMMAND_TIMEOUT {
             return Err(tailscaled::problem().unwrap_or("Tailscale does not start".into()));
         }
         sleep(Duration::from_secs(1));

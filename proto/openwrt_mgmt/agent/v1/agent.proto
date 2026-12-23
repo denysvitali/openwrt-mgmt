@@ -206,9 +206,12 @@ message TailscaleStatus {
   // Why the last change did not work. Tailscale is down if it cut the router
   // off from the server.
   string failure = 10;
-  // OpenWrt's package does not fit on the flash, so Tailscale runs from memory,
-  // or would do so. The router gets it again after each restart.
+  // The small one does not fit on the flash either, so it is in memory, or would
+  // be. The router gets it again after each restart.
   bool in_memory = 11;
+  // It is the small one of this project, or would be, because OpenWrt's package
+  // does not fit on the flash.
+  bool small = 12;
 }
 
 message TailscalePeer {

@@ -6,7 +6,7 @@ use crate::fleet::{self, Change, Plan};
 use crate::http::{Body, Error, Proto, Result, missing, refuse};
 use crate::orgs::check_name;
 use crate::own::Own;
-use crate::review::{review, tailscale_in_memory};
+use crate::review::{review, room_for_tailscale};
 use crate::telemetry::Subject;
 use crate::vault::Vault;
 use crate::{App, edits, history, import, render, telemetry, updates};
@@ -227,7 +227,7 @@ async fn preview(State(app): State<App>, SiteId(id): SiteId) -> Result<Proto<Pre
                     change.summary = review.summary;
                     change.warnings = review.warnings;
                     if wanted.tailscale.is_some() {
-                        let note = tailscale_in_memory(&now);
+                        let note = room_for_tailscale(&now);
                         change
                             .warnings
                             .extend(note.map(|n| n.unwrap_or_else(|e| e)));
@@ -345,7 +345,7 @@ async fn device(
     let networks = networks(&site, &own);
     let lan_zone = own.lan_zone().unwrap_or_default().into();
     let internet_zone = own.internet_zone().unwrap_or_default().into();
-    let tailscale_problem = tailscale_in_memory(&device.report).and_then(|r| r.err());
+    let tailscale_problem = room_for_tailscale(&device.report).and_then(|r| r.err());
     let mut settings = device.settings;
     edits::hide_secrets(&mut settings);
     let revisions: Vec<RevisionRow> = sqlx::query_as(

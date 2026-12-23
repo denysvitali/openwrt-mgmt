@@ -44,6 +44,7 @@ const STATES: Record<string, [string, string]> = {
   NeedsLogin: ["orange", "Waits for a login"],
   NeedsMachineAuth: ["orange", "Waits for approval in the tailnet"],
   Starting: ["blue", "Starting"],
+  NoState: ["blue", "Starting"],
   Stopped: ["gray", "Turned off"],
 };
 
@@ -140,7 +141,7 @@ export function Tailscale({ device, detail, act }: TabProps) {
               noRoom
                 ? `${noRoom} Another router of the site can offer its networks instead.`
                 : detail.fullControl
-                  ? `Tailscale connects your devices over an encrypted private network, without opening ports. ${status.inMemory ? "It does not fit on the flash of this router, so it runs from memory, and the router downloads it again after each restart." : "The router installs it by itself."}`
+                  ? `Tailscale connects your devices over an encrypted private network, without opening ports. ${installs(status)}`
                   : "Update the agent of this router to set up Tailscale from here."
             }
           >
@@ -176,9 +177,12 @@ export function Tailscale({ device, detail, act }: TabProps) {
                   ].join(", ") ||
                     "Only the router itself"),
               ],
-              ["Version", status.version],
               [
-                "Runs from",
+                "Version",
+                status.small ? `${status.version}, small build` : status.version,
+              ],
+              [
+                "Stored in",
                 status.inMemory &&
                   "Memory, downloaded again after each restart",
               ],
@@ -236,6 +240,14 @@ export function Tailscale({ device, detail, act }: TabProps) {
       )}
     </>
   );
+}
+
+function installs(status: TailscaleStatus) {
+  if (status.inMemory)
+    return "It does not fit on the flash of this router, so it will be in memory, and the router downloads it again after each restart.";
+  if (status.small)
+    return "The router installs a small build of it by itself, which takes 4 MB of flash and about 15 MB of memory.";
+  return "The router installs it by itself.";
 }
 
 function State({ status }: { status: TailscaleStatus }) {

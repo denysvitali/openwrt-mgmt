@@ -74,8 +74,10 @@ pub const PROTOCOL_VERSION: u32 = 3;
 /// What OpenWrt's package of Tailscale needs on flash. It takes about half of
 /// this, but a full flash breaks more than Tailscale.
 pub const TAILSCALE_STORAGE: u64 = 24 * 1024 * 1024;
-/// Where that does not fit, it runs from memory, and has to find this much.
-pub const TAILSCALE_MEMORY: u64 = 32 * 1024 * 1024;
+/// What the small one of this project has to find in memory before the first start.
+pub const TAILSCALE_MEMORY: u64 = 26 * 1024 * 1024;
+/// What it needs there on top if its image does not fit on the flash either.
+pub const TAILSCALE_IMAGE: u64 = 5 * 1024 * 1024;
 
 /// The numbers of a version: 1.2.3 is a release, and 1.2.3.4 the fourth change to
 /// the agent since then. `None` for anything else, so that a version is safe to

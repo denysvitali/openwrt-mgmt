@@ -6,7 +6,7 @@ use crate::own::{Own, from_site, is_from_site};
 use crate::render::{UNSET, band_names, band_of, is_off, original, scalar, texts, values};
 use openwrt_mgmt_proto::settings::{Band, DeviceSettings, SiteSettings};
 use openwrt_mgmt_proto::v1::{Apply, Report, Section, Tailscale};
-use openwrt_mgmt_proto::{TAILSCALE_MEMORY, TAILSCALE_STORAGE, policy};
+use openwrt_mgmt_proto::{TAILSCALE_IMAGE, TAILSCALE_MEMORY, TAILSCALE_STORAGE, policy};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Default)]
@@ -581,9 +581,9 @@ impl<'a> Reviewer<'a> {
     }
 }
 
-/// How Tailscale gets onto a router with too little storage for it, or why it
-/// cannot, going by what the router said last. `None` if there is nothing to say.
-pub fn tailscale_in_memory(router: &Report) -> Option<Result<String, String>> {
+/// What to know before Tailscale gets onto a router where OpenWrt's package does not
+/// fit, or why it cannot, going by what the router said last.
+pub fn room_for_tailscale(router: &Report) -> Option<Result<String, String>> {
     let mb = |bytes: u64| format!("{:.0} MB", bytes as f64 / 1_000_000.0);
     let system = router.system.as_ref().filter(|s| s.storage_total > 0)?;
     let (storage, memory) = (system.storage_available, system.memory_available);
@@ -591,23 +591,28 @@ pub fn tailscale_in_memory(router: &Report) -> Option<Result<String, String>> {
     if !status.version.is_empty() || storage >= TAILSCALE_STORAGE {
         return None;
     }
-    let no_room = "Tailscale does not fit on the flash of this router";
+    if !status.small && !status.in_memory {
+        let problem = "OpenWrt's Tailscale does not fit on this router. A newer version of its \
+                       agent comes with a smaller one.";
+        return Some(Err(problem.into()));
+    }
     // Agents refuse it with less.
-    Some(if !status.in_memory {
-        Err(format!(
-            "{no_room}. A newer version of its agent can run it from memory instead."
-        ))
-    } else if memory < TAILSCALE_MEMORY {
-        Err(format!(
-            "{no_room}. To run it from memory, {} of that would have to be free, but only {} are.",
-            mb(TAILSCALE_MEMORY),
+    let needed = match status.in_memory {
+        true => TAILSCALE_MEMORY + TAILSCALE_IMAGE,
+        false => TAILSCALE_MEMORY,
+    };
+    if memory < needed {
+        return Some(Err(format!(
+            "Tailscale needs {} of free memory to start, and this router has {}.",
+            mb(needed),
             mb(memory)
-        ))
-    } else {
+        )));
+    }
+    status.in_memory.then(|| {
         Ok(format!(
-            "{no_room}, so it will run from memory. It takes up to {} of the {} that are free, \
-             and the router downloads it again after each restart.",
-            mb(TAILSCALE_MEMORY),
+            "Tailscale does not fit on the flash of this router, so it will be in memory. It takes \
+             about 20 MB of the {} that are free, and the router downloads it again after each \
+             restart.",
             mb(memory)
         ))
     })
@@ -875,7 +880,7 @@ mod tests {
     #[test]
     fn says_if_there_is_little_room_for_tailscale() {
         let with = |storage, memory, status: TailscaleStatus| {
-            tailscale_in_memory(&Report {
+            room_for_tailscale(&Report {
                 system: Some(System {
                     storage_total: 8_200_000,
                     storage_available: storage,
@@ -886,15 +891,22 @@ mod tests {
                 ..Default::default()
             })
         };
-        let in_memory = || TailscaleStatus {
-            in_memory: true,
+        let small = || TailscaleStatus {
+            small: true,
             ..Default::default()
         };
-        let text = with(6_800_000, 43_000_000, in_memory()).unwrap().unwrap();
-        assert!(text.contains("34 MB of the 43 MB"), "{text}");
-        let text = with(6_800_000, 20_000_000, in_memory());
+        let in_memory = || TailscaleStatus {
+            in_memory: true,
+            ..small()
+        };
+        assert_eq!(with(6_800_000, 30_000_000, small()), None);
+        let text = with(6_800_000, 20_000_000, small()).unwrap().unwrap_err();
+        assert!(text.contains("27 MB") && text.contains("20 MB"), "{text}");
+        let text = with(4_000_000, 43_000_000, in_memory()).unwrap().unwrap();
+        assert!(text.contains("of the 43 MB"), "{text}");
+        let text = with(4_000_000, 30_000_000, in_memory());
         let text = text.unwrap().unwrap_err();
-        assert!(text.contains("34 MB") && text.contains("20 MB"), "{text}");
+        assert!(text.contains("33 MB") && text.contains("30 MB"), "{text}");
         let text = with(6_800_000, 43_000_000, Default::default());
         assert!(text.unwrap().unwrap_err().contains("newer version"));
 
@@ -905,7 +917,7 @@ mod tests {
             ..in_memory()
         };
         assert_eq!(with(6_800_000, 9_000_000, installed), None);
-        assert_eq!(tailscale_in_memory(&gateway()), None);
+        assert_eq!(room_for_tailscale(&gateway()), None);
     }
 
     #[test]

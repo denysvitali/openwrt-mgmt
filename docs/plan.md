@@ -53,7 +53,7 @@ router: agent (procd) --outbound WSS--> server (axum) --> Postgres
     web/            portal, a React app
     crates/e2e      fake server, OpenWrt VM test
     openwrt/        files and scripts of the router package
-    tailscale/      which Tailscale is built for small routers
+    tailscale/      which Tailscale is built for small routers, and what makes it smaller
 
 ### The server renders, the agent stays dumb
 
@@ -143,14 +143,19 @@ guard of its own: after each change, a new connection to the server has to work,
 power cut in the middle. If the server is gone for 10 minutes, the router tries once without Tailscale and then with it, and turns it off if
 only the first works. It never takes DNS or an exit node from the tailnet, and never offers a shell.
 
-OpenWrt's package takes 30 MB of flash, which small routers do not have. They run the same program from memory instead, in a build with only the
-features that are used here. It is an image of 5 MB that stays compressed and is mounted from there, so only what is in use gets
-unpacked, and the kernel can drop that again. UPX would need 18 MB that it cannot drop. On flash, the image would take the space that an
-agent update needs. So the router downloads it again after each restart, without help from the server, which may only be reachable through Tailscale.
-If memory runs out, Tailscale is what the kernel ends first. It has to find 34 MB before the first start, so 128 MB of RAM are usually enough, and 64 MB are not.
+OpenWrt's package takes 30 MB of flash, which small routers do not have. They get a build of the same program that has only the features used
+here, no line numbers for stack traces, and is only optimized for speed where the traffic goes through. It is an image of 4 MB that is mounted
+as it is, so only what is in use gets unpacked, and the kernel can drop that again. UPX would need 18 MB that it cannot drop. If memory runs out,
+Tailscale is what the kernel ends first. It takes about 15 MB and has to find 27 MB before the first start, so 128 MB of RAM are usually enough, and
+64 MB are not.
 
-The images are published with each version of the agent, and checked like the agent itself. The same sources give the same file, so
-Tailscale only restarts after an agent update that brings another one.
+The image is on flash if that leaves the 2.3 MB that an agent update needs for a while. Then 16 MB of flash are usually enough. Otherwise, it is in
+memory, and the router downloads it again after each restart. It does so without help from the server, which may only be reachable through Tailscale.
+A new image is always complete in memory before it takes the place of the one before, as flash has no room for both.
+
+The images are published with each version of the agent, and checked like the agent itself. The checksum is in the name of the file, and the router
+compares it at each start, as flash wears out. The same sources give the same image, so Tailscale only restarts after an agent update that brings
+another one.
 
 ### Rolling out
 
@@ -258,8 +263,8 @@ Status: done, with charts of the last 30 days, a list of all clients, and alerts
 Status: Google login, orgs, roles and API keys work. Left: roles per site, the restore drill.
 
 **6. The whole router.** Its state and config, changes to it, import into a site, Tailscale.
-Status: works on the VM, including the installation of Tailscale, and in tests with routers set up like a real pair without a `lan`. Tailscale from memory
-also works on an emulated big-endian MIPS with 128 MB of RAM, as an exit node in a tailnet of Headscale. Left: a change on a real router, and a login to a real tailnet.
+Status: works on the VM, including the installation of Tailscale, and in tests with routers set up like a real pair without a `lan`. The small Tailscale
+also works on an emulated big-endian MIPS with 128 MB of RAM and 8 MB of JFFS2, as an exit node in a tailnet of Headscale. Left: a change on a real router, and a login to a real tailnet.
 
 **Not now:** firmware upgrades (later through `owut`), WireGuard mesh, RADIUS, captive portal, topology map, OpenWISP import.
 
