@@ -16,6 +16,7 @@ import {
   merged,
   named,
   share,
+  type Time,
 } from "./Chart";
 import { bitRate, dbm, percent } from "./format";
 import { nameOf } from "./ui";
@@ -24,8 +25,6 @@ import { nameOf } from "./ui";
 const SIGNAL = { min: -100, max: -30, format: dbm };
 const RETRIES = "Sent again";
 const LOSSES = "Lost";
-
-type Time = { step: number; hours: number };
 
 /** The air around a router, and how well its clients hear it. */
 export function RadioCharts({
@@ -113,6 +112,7 @@ function Radio({
         title="Channel"
         lines={get("wifi.channel", "Channel")}
         {...time}
+        max={4}
         format={(n) => String(Math.round(n))}
       />
     </>
@@ -219,6 +219,7 @@ function Link({
           ...speed("wifi.client.receive.bitrate", "Upload"),
         ]}
         {...time}
+        max={1000}
       />
     </>
   );

@@ -593,61 +593,69 @@ tr:hover .list-name :is(a, button) {
   justify-content: space-between;
 }
 
-/* Text for machines */
-
-.key span:not(:last-child) {
-  margin-right: 0.4em;
-}
-
-.code {
-  margin: 0;
-  padding: var(--mantine-spacing-sm) var(--mantine-spacing-md);
-  overflow-x: auto;
-  font-family: var(--mantine-font-family-monospace);
-  font-size: var(--mantine-font-size-xs);
-  line-height: 1.7;
-}
-
-.diff {
-  white-space: pre-wrap;
-}
-
-.diff > * {
-  display: block;
-  padding-left: 2ch;
-  text-indent: -2ch;
-}
-
-.diff .added {
-  color: var(--added);
-}
-
-.diff .removed {
-  color: var(--removed);
-}
-
 /* Charts */
 
 .chart {
+  display: flex;
+  flex-direction: column;
   margin: 0;
   min-width: 0;
 }
 
+/* Leaves room for the values at the right and the times below. */
 .chart-plot {
   position: relative;
-  border-bottom: 1px solid var(--line);
+  /* In line with the chart next to it, which may have more text above. */
+  margin: auto 64px 24px 0;
+  color: var(--mantine-color-dimmed);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  line-height: 16px;
+  white-space: nowrap;
 }
 
-/* Lines at the top and in the middle, with their values */
-.chart-mark {
+.chart-plot > span {
   position: absolute;
+  pointer-events: none;
+}
+
+.chart-mark {
   right: 0;
   left: 0;
-  border-top: 1px dashed var(--line);
-  color: var(--mantine-color-dimmed);
-  font-size: 10px;
-  text-align: right;
-  pointer-events: none;
+  border-top: 1px solid var(--line);
+}
+
+.chart-mark > span {
+  position: absolute;
+  top: -8px;
+  left: calc(100% + 8px);
+}
+
+.chart-time {
+  top: 0;
+  bottom: 0;
+  border-left: 1px solid var(--line);
+}
+
+.chart-time > span {
+  position: absolute;
+  top: calc(100% + 6px);
+  transform: translateX(-50%);
+}
+
+.chart-before {
+  top: calc(50% - 8px);
+  padding: 0 6px;
+  background: var(--card);
+  transform: translateX(-50%);
+}
+
+.chart-plot > .chart-at {
+  top: calc(100% + 4px);
+  padding: 2px 6px;
+  border-radius: var(--mantine-radius-sm);
+  background: var(--mantine-color-text);
+  color: var(--card);
 }
 
 .chart svg {
@@ -681,6 +689,39 @@ tr:hover .list-name :is(a, button) {
   margin-right: 6px;
   border-radius: 2px;
   background: var(--color);
+}
+
+/* Text for machines */
+
+.key span:not(:last-child) {
+  margin-right: 0.4em;
+}
+
+.code {
+  margin: 0;
+  padding: var(--mantine-spacing-sm) var(--mantine-spacing-md);
+  overflow-x: auto;
+  font-family: var(--mantine-font-family-monospace);
+  font-size: var(--mantine-font-size-xs);
+  line-height: 1.7;
+}
+
+.diff {
+  white-space: pre-wrap;
+}
+
+.diff > * {
+  display: block;
+  padding-left: 2ch;
+  text-indent: -2ch;
+}
+
+.diff .added {
+  color: var(--added);
+}
+
+.diff .removed {
+  color: var(--removed);
 }
 
 /* Sockets on the back of the router, in the color of their speed */

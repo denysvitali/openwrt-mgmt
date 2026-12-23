@@ -14,6 +14,7 @@ import {
   line,
   Measurements,
   named,
+  type Time,
 } from "./Chart";
 import { bitRate, milliseconds, percent } from "./format";
 
@@ -57,7 +58,7 @@ function All({
   device: Device;
   uplink: string;
   data: Metrics;
-  time: { step: number; hours: number };
+  time: Time;
   chosen: string;
   setChosen: (value: string) => void;
 }) {
@@ -121,6 +122,9 @@ function All({
               ]
         }
         {...time}
+        // Bytes, shown as bits.
+        unit={1 / 8}
+        max={1000 / 8}
         format={bitRate}
       >
         <NativeSelect

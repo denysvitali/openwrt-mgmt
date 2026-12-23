@@ -5,7 +5,8 @@ function scaled(value: number, units: string[]) {
     size /= 1000;
     unit += 1;
   }
-  const short = size >= 10 || unit === 0 ? Math.round(size) : size.toFixed(1);
+  const short =
+    size >= 10 || unit === 0 ? Math.round(size) : Number(size.toFixed(1));
   return `${short} ${units[unit]}`;
 }
 
