@@ -265,10 +265,10 @@ impl<'a> Own<'a> {
 
     /// The firewall zone of the LAN.
     pub fn lan_zone(&self) -> Result<&str> {
+        let lan = self.find(0, "")?.unwrap_or(LAN);
         if self.zones.is_empty() {
             return Ok(LAN);
         }
-        let lan = self.name(0).unwrap_or(LAN);
         let zone = (self.zones.iter()).find(|z| values(z, "network").contains(&lan));
         zone.map(|z| scalar(z, "name"))
             .ok_or_else(|| format!("The firewall of this router has no zone with its LAN, {lan}"))
@@ -279,11 +279,15 @@ impl<'a> Own<'a> {
         self.interfaces().filter(move |s| names.contains(&&*s.name))
     }
 
-    /// The firewall zone of the internet: the one called wan, the only one with a
-    /// way out, or the only one that hides what is behind it. Zones can be left
-    /// over from the defaults, without a network that exists.
-    pub fn internet_zone(&self) -> Result<&str> {
+    /// The firewall zone that leads to the internet: the one called wan, the only
+    /// one with a way out, or the only one that hides what is behind it. Zones can
+    /// be left over from the defaults, without a network that exists.
+    pub fn way_out(&self) -> Result<&str> {
         const WAN: &str = "wan";
+        // Whatever is left of a wan, an access point does not use it.
+        if self.device.access_point && self.lan().is_some_and(has_way_out) {
+            return self.lan_zone();
+        }
         let used = self.zones.iter().filter(|zone| {
             !values(zone, "device").is_empty() || self.interfaces_in(zone).next().is_some()
         });
@@ -301,12 +305,17 @@ impl<'a> Own<'a> {
                 "Cannot tell which firewall zone of this router leads to the internet. Call it \
                  wan, under Firewall.",
             )?;
-        let name = scalar(zone, "name");
-        // Whoever may use the internet could reach everything on the LAN.
-        if self.lan_zone() == Ok(name) {
+        Ok(scalar(zone, "name"))
+    }
+
+    /// The same for guests. Whoever may use the internet could reach everything on
+    /// the LAN if that is on the way.
+    pub fn internet_zone(&self) -> Result<&str> {
+        let zone = self.way_out()?;
+        if self.lan_zone() == Ok(zone) {
             return Err(BEHIND_LAN.into());
         }
-        Ok(name)
+        Ok(zone)
     }
 
     /// Only one router of a site can hand out addresses.
@@ -485,6 +494,32 @@ mod tests {
         // Nothing may get into the LAN because it is on the way.
         let error = zone(&[fixed, ("network", "VLAN30", "gateway", "10.1.30.9")]).unwrap_err();
         assert!(error.contains("access point"), "{error}");
+    }
+
+    #[test]
+    fn an_access_point_goes_out_through_its_lan() {
+        let mut router = access_point();
+        let zones = |router: &Report, access_point| {
+            let device = DeviceSettings {
+                access_point,
+                ..Default::default()
+            };
+            let own = Own::new(&device, router);
+            (
+                own.way_out().map(String::from),
+                own.internet_zone().map_err(|_| ()).map(String::from),
+            )
+        };
+        assert_eq!(zones(&router, true), (Ok("lan".into()), Err(())));
+        assert_eq!(zones(&router, false), (Ok("lan".into()), Err(())));
+
+        // It used to be a gateway, and still has a wan without a cable.
+        let wan = [("device", "eth1"), ("proto", "dhcp")];
+        let wan = crate::samples::section("interface", "wan", &wan);
+        router.config[0].sections.push(wan);
+        assert_eq!(zones(&router, true), (Ok("lan".into()), Err(())));
+        let wan = Ok("wan".to_string());
+        assert_eq!(zones(&router, false), (wan, Ok("wan".into())));
     }
 
     #[test]

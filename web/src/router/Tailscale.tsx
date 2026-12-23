@@ -47,11 +47,23 @@ const STATES: Record<string, [string, string]> = {
   Stopped: ["gray", "Turned off"],
 };
 
+const NO_ROOM = "No room for Tailscale";
+
 export function Tailscale({ device, detail, act }: TabProps) {
   const [editing, setEditing] = useState(false);
   const wanted = detail.settings?.tailscale;
   const status = detail.report?.tailscale ?? create(TailscaleStatusSchema);
+  const noRoom = detail.tailscaleProblem;
   const { busy, error, run } = useAction();
+  const set = (change: (old: Wanted) => Wanted | undefined) =>
+    run(() =>
+      act(() =>
+        save(device.id, (s) => ({
+          ...s,
+          tailscale: s.tailscale && change(s.tailscale),
+        })),
+      ),
+    );
   const isRunning = status.state !== "";
   const edit = (
     <Button
@@ -68,7 +80,26 @@ export function Tailscale({ device, detail, act }: TabProps) {
 
   return (
     <>
-      {status.failure && (
+      {noRoom && wanted && (
+        <Alert
+          color="orange"
+          icon={<IconAlertTriangle size={20} />}
+          title={NO_ROOM}
+        >
+          <Stack gap="sm" align="flex-start">
+            {noRoom}
+            <Button
+              className="edits"
+              size="xs"
+              loading={busy}
+              onClick={() => set(() => undefined)}
+            >
+              Remove its settings
+            </Button>
+          </Stack>
+        </Alert>
+      )}
+      {status.failure && !noRoom && (
         <Alert
           color="red"
           icon={<IconAlertTriangle size={20} />}
@@ -81,20 +112,8 @@ export function Tailscale({ device, detail, act }: TabProps) {
                 className="edits"
                 size="xs"
                 loading={busy}
-                onClick={() =>
-                  run(() =>
-                    act(() =>
-                      save(device.id, (s) => ({
-                        ...s,
-                        tailscale: s.tailscale && {
-                          ...s.tailscale,
-                          // Has to be applied like any other change.
-                          attempt: s.tailscale.attempt + 1,
-                        },
-                      })),
-                    ),
-                  )
-                }
+                // Has to be applied like any other change.
+                onClick={() => set((t) => ({ ...t, attempt: t.attempt + 1 }))}
               >
                 Try again
               </Button>
@@ -116,14 +135,16 @@ export function Tailscale({ device, detail, act }: TabProps) {
         <Card>
           <EmptyState
             icon={<IconTopologyStar3 />}
-            title="Reach this router from anywhere"
+            title={noRoom ? NO_ROOM : "Reach this router from anywhere"}
             description={
-              detail.fullControl
-                ? "Tailscale connects your devices over an encrypted private network, without opening ports. The router installs it by itself and needs about 24 MB of free storage."
-                : "Update the agent of this router to set up Tailscale from here."
+              noRoom
+                ? `${noRoom} Another router of the site can offer its networks instead.`
+                : detail.fullControl
+                  ? "Tailscale connects your devices over an encrypted private network, without opening ports. The router installs it by itself."
+                  : "Update the agent of this router to set up Tailscale from here."
             }
           >
-            <EmptyState.Actions>{edit}</EmptyState.Actions>
+            {!noRoom && <EmptyState.Actions>{edit}</EmptyState.Actions>}
           </EmptyState>
         </Card>
       ) : (

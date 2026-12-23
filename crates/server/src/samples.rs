@@ -56,6 +56,11 @@ fn wifi(name: &str, radio: &str, ssid: &str, network: &str) -> Section {
     section("wifi-iface", name, &options)
 }
 
+fn zone(name: &str, network: &str, masq: &str) -> Section {
+    let options = [("name", name), ("network", network), ("masq", masq)];
+    section("zone", "", &options)
+}
+
 pub fn gateway() -> Report {
     let interface = |name, proto, device, address| {
         let mut options = vec![("proto", proto), ("device", device)];
@@ -67,13 +72,6 @@ pub fn gateway() -> Report {
     let vlan = |vlan, ports| {
         let options = [("device", "br-lan"), ("vlan", vlan), ("ports", ports)];
         section("bridge-vlan", "", &options)
-    };
-    let zone = |name, network, masq| {
-        section(
-            "zone",
-            "",
-            &[("name", name), ("network", network), ("masq", masq)],
-        )
     };
     let pool = |name| section("dhcp", name, &[("interface", name), ("start", "100")]);
     let mut spare = wifi("default_radio0", "radio0", "Office", "VLAN30");
@@ -149,13 +147,20 @@ pub fn access_point() -> Report {
         ],
         lan_device: "br-lan".into(),
         uplink_device: "br-lan".into(),
-        config: vec![package(
-            "network",
-            vec![
-                section("device", "", &bridge),
-                section("interface", "lan", &lan),
-            ],
-        )],
+        config: vec![
+            package(
+                "network",
+                vec![
+                    section("device", "", &bridge),
+                    section("interface", "lan", &lan),
+                ],
+            ),
+            // The defaults, although there is no wan.
+            package(
+                "firewall",
+                vec![zone("lan", "lan", "0"), zone("wan", "wan wan6", "1")],
+            ),
+        ],
         ..Default::default()
     }
 }

@@ -92,7 +92,7 @@ The page of a router shows all of its config, and changes it one option at a tim
 Undoing a change that was applied already does not bring back the old value. "History" does: there, a router goes back to any earlier
 state, also to the one before the first change. Only passwords cannot come back, because the server never gets to see them.
 
-Tailscale is installed from OpenWrt's repositories and needs 24 MB of free storage. Use an auth key, or log in with the link that shows up
+Tailscale is installed from OpenWrt's repositories and needs 25 MB of free storage. Use an auth key, or log in with the link that shows up
 after applying. If the router loses this server because of it, it turns Tailscale off again.
 
 ## Alerts

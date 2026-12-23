@@ -6,7 +6,7 @@ use crate::fleet::{self, Change, Plan};
 use crate::http::{Body, Error, Proto, Result, missing, refuse};
 use crate::orgs::check_name;
 use crate::own::Own;
-use crate::review::review;
+use crate::review::{review, tailscale_problem};
 use crate::vault::Vault;
 use crate::{App, edits, history, import, render, telemetry, updates};
 use axum::extract::{Path, State};
@@ -204,8 +204,8 @@ async fn preview(State(app): State<App>, SiteId(id): SiteId) -> Result<Proto<Pre
     let changes = (plans.iter())
         .filter(|plan| plan.device.approved)
         .filter_map(|plan| {
-            let local_changes = app.0.online.report(plan.device.id).unwrap_or_default();
-            let local_changes = local_changes.local_changes;
+            let mut now = app.0.online.report(plan.device.id).unwrap_or_default();
+            let local_changes = std::mem::take(&mut now.local_changes);
             let mut change = PlannedChange {
                 device_id: plan.device.id,
                 name: plan.device.hostname.clone(),
@@ -221,6 +221,9 @@ async fn preview(State(app): State<App>, SiteId(id): SiteId) -> Result<Proto<Pre
                     let review = review(&site, &plan.settings, &plan.report, &before, wanted);
                     change.summary = review.summary;
                     change.warnings = review.warnings;
+                    if wanted.tailscale.is_some() {
+                        change.warnings.extend(tailscale_problem(&now));
+                    }
                     if plan.full_control() {
                         change.duplicates = review.duplicates;
                     }
@@ -334,6 +337,7 @@ async fn device(
     let networks = networks(&site, &own);
     let lan_zone = own.lan_zone().unwrap_or_default().into();
     let internet_zone = own.internet_zone().unwrap_or_default().into();
+    let tailscale_problem = tailscale_problem(&device.report).unwrap_or_default();
     let mut settings = device.settings;
     edits::hide_secrets(&mut settings);
     let revisions: Vec<RevisionRow> = sqlx::query_as(
@@ -379,6 +383,7 @@ async fn device(
         networks,
         lan_zone,
         internet_zone,
+        tailscale_problem,
     }))
 }
 

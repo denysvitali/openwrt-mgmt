@@ -373,6 +373,8 @@ message DeviceDetail {
   // internet. Empty if that is not clear.
   string lan_zone = 6;
   string internet_zone = 7;
+  // Why the router cannot install Tailscale, if so.
+  string tailscale_problem = 8;
 }
 
 message SiteNetwork {

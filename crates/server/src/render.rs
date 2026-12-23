@@ -452,7 +452,11 @@ fn add_tailscale(out: &mut Output, tailscale: &Tailscale, own: &Own) -> Result<(
         forward("mgto", own.lan_zone()?, "tailscale");
     }
     if tailscale.advertise_exit_node {
-        forward("mgtw", "tailscale", own.internet_zone()?);
+        // Tailscale itself keeps those who only want the internet out of the LAN.
+        let way_out = own.way_out()?;
+        if tailscale.advertise_routes.is_empty() || own.lan_zone() != Ok(way_out) {
+            forward("mgtw", "tailscale", way_out);
+        }
     }
     Ok(())
 }
@@ -935,6 +939,32 @@ mod tests {
         assert_eq!(text(&packages), include_str!("golden/access_point.txt"));
     }
 
+    #[test]
+    fn an_access_point_can_be_an_exit_node() {
+        let router = crate::samples::access_point();
+        let config = |access_point, routes: &[&str]| {
+            let device = DeviceSettings {
+                access_point,
+                tailscale: Some(Tailscale {
+                    advertise_exit_node: true,
+                    advertise_routes: routes.iter().map(|r| r.to_string()).collect(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            text(&render(&Default::default(), &device, &router, &[], 1).unwrap())
+        };
+        // Its LAN is the way to the internet, also if nobody said what it is.
+        for access_point in [true, false] {
+            let config = config(access_point, &[]);
+            assert!(config.contains("firewall.mgtw.dest='lan'"), "{config}");
+        }
+        // Once is enough.
+        let config = config(true, &["10.1.30.0/24"]);
+        assert!(config.contains("firewall.mgti.dest='lan'"), "{config}");
+        assert!(!config.contains("mgtw"), "{config}");
+    }
+
     /// Otherwise every router would show changes to apply forever.
     #[test]
     fn stays_the_same_once_applied() {
@@ -992,6 +1022,52 @@ mod tests {
         ] {
             assert!(config.contains(line), "{line} {config}");
         }
+    }
+
+    /// Nobody may be told to do what they have done already.
+    #[test]
+    fn following_the_advice_helps() {
+        let everything = DeviceSettings {
+            tailscale: Some(Tailscale {
+                advertise_routes: vec!["10.1.30.0/24".into()],
+                advertise_exit_node: true,
+                accept_routes: true,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let (mut gateway, mut ap) = (everything.clone(), everything);
+        let own = |network, interface: &str| OwnNetwork {
+            network,
+            interface: interface.into(),
+        };
+        let advice = |gateway: &DeviceSettings, ap: &DeviceSettings| {
+            let gateways = if ap.access_point { 1 } else { 2 };
+            let routers = [
+                (gateway, crate::samples::gateway()),
+                (ap, crate::samples::access_point()),
+            ];
+            routers.map(|(device, router)| {
+                let config = render(&site(), device, &router, &[], gateways);
+                config.err().unwrap_or_default()
+            })
+        };
+        let [first, second] = advice(&gateway, &ap);
+        assert!(
+            first.contains("Choose which of its networks is the LAN"),
+            "{first}"
+        );
+        assert!(second.contains("Make it an access point"), "{second}");
+
+        ap.access_point = true;
+        assert!(advice(&gateway, &ap)[1].is_empty());
+        gateway.own_networks.push(own(0, "VLAN30"));
+        let [first, second] = advice(&gateway, &ap);
+        assert!(first.contains("Choose that one for Guests"), "{first}");
+        assert_eq!(second, "");
+
+        gateway.own_networks.push(own(1, "VLAN20"));
+        assert_eq!(advice(&gateway, &ap), ["", ""]);
     }
 
     #[test]

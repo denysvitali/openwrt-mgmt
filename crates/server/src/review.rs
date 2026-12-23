@@ -581,6 +581,23 @@ impl<'a> Reviewer<'a> {
     }
 }
 
+/// Why a router cannot install Tailscale, going by what it said last.
+pub fn tailscale_problem(router: &Report) -> Option<String> {
+    // Agents refuse it with less.
+    const NEEDED: u64 = 24 * 1024 * 1024;
+    const MB: f64 = 1_000_000.0;
+    let is_installed = (router.tailscale.as_ref()).is_some_and(|t| !t.version.is_empty());
+    let system = router.system.as_ref().filter(|s| s.storage_total > 0)?;
+    (!is_installed && system.storage_available < NEEDED).then(|| {
+        format!(
+            "Tailscale needs {:.0} MB of free storage, and this router has {:.1} MB, so it \
+             cannot be installed.",
+            NEEDED as f64 / MB,
+            system.storage_available as f64 / MB
+        )
+    })
+}
+
 fn security(network: &Section) -> &'static str {
     match scalar(network, "encryption").split('+').next() {
         Some("" | "none") => "no password",
@@ -676,7 +693,7 @@ mod tests {
     use openwrt_mgmt_proto::settings::{
         Action, Edit, Network, OwnNetwork, Radio, Reservation, Security, Wifi,
     };
-    use openwrt_mgmt_proto::v1::Package;
+    use openwrt_mgmt_proto::v1::{Package, System, TailscaleStatus};
 
     fn site() -> SiteSettings {
         let wifi = |id, ssid: &str, bands: &[Band], network| Wifi {
@@ -838,6 +855,30 @@ mod tests {
                 "No longer manages the router's own Wi-Fi Things, which stays off",
             ]
         );
+    }
+
+    #[test]
+    fn says_if_there_is_no_room_for_tailscale() {
+        let problem = |free, version: &str| {
+            tailscale_problem(&Report {
+                system: Some(System {
+                    storage_total: 8_200_000,
+                    storage_available: free,
+                    ..Default::default()
+                }),
+                tailscale: Some(TailscaleStatus {
+                    version: version.into(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })
+        };
+        let text = problem(6_800_000, "").unwrap();
+        assert!(text.contains("25 MB") && text.contains("6.8 MB"), "{text}");
+        assert_eq!(problem(30_000_000, ""), None);
+        // It is there already, or the router is offline.
+        assert_eq!(problem(6_800_000, "1.92.3"), None);
+        assert_eq!(tailscale_problem(&gateway()), None);
     }
 
     #[test]
