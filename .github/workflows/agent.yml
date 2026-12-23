@@ -1,4 +1,5 @@
-# Packages the agent for all architectures, as artifacts called agent-*.
+# Packages the agent for all architectures, with its Tailscale, as artifacts called
+# agent-*.
 name: Agent
 
 on:
@@ -24,7 +25,9 @@ jobs:
         with:
           key: ${{ matrix.arch }}
           workspaces: . -> target/${{ matrix.arch }}
-      - run: mise run agent package ${{ matrix.arch }}
+      - run: |
+          mise run agent package ${{ matrix.arch }}
+          mise run tailscale ${{ matrix.arch }}
         env:
           AGENT_VERSION: ${{ inputs.version }}
       - uses: actions/upload-artifact@v7

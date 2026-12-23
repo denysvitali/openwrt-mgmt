@@ -53,6 +53,7 @@ router: agent (procd) --outbound WSS--> server (axum) --> Postgres
     web/            portal, a React app
     crates/e2e      fake server, OpenWrt VM test
     openwrt/        files and scripts of the router package
+    tailscale/      which Tailscale is built for small routers
 
 ### The server renders, the agent stays dumb
 
@@ -139,7 +140,17 @@ imported, or its devices could not join anymore. The router sends its Wi-Fi pass
 
 Part of a revision, but set up after the revision is confirmed, because installing it takes longer than a rollback may wait. It has a
 guard of its own: after each change, a new connection to the server has to work, or it is turned off. The same happens at boot after a
-power cut in the middle, and once if the server is gone for 10 minutes. It never takes DNS or an exit node from the tailnet, and never offers a shell.
+power cut in the middle. If the server is gone for 10 minutes, the router tries once without Tailscale and then with it, and turns it off if
+only the first works. It never takes DNS or an exit node from the tailnet, and never offers a shell.
+
+OpenWrt's package takes 30 MB of flash, which small routers do not have. They run the same program from memory instead, in a build with only the
+features that are used here. It is an image of 5 MB that stays compressed and is mounted from there, so only what is in use gets
+unpacked, and the kernel can drop that again. UPX would need 18 MB that it cannot drop. On flash, the image would take the space that an
+agent update needs. So the router downloads it again after each restart, without help from the server, which may only be reachable through Tailscale.
+If memory runs out, Tailscale is what the kernel ends first. It has to find 34 MB before the first start, so 128 MB of RAM are usually enough, and 64 MB are not.
+
+The images are published with each version of the agent, and checked like the agent itself. The same sources give the same file, so
+Tailscale only restarts after an agent update that brings another one.
 
 ### Rolling out
 
@@ -205,7 +216,7 @@ Mantine draws it, with charts of our own and no other library for routes or stat
 
 A compromised server can reconfigure every router, so limit what it can ask for:
 
-- No remote shell and no arbitrary exec in the protocol. Tailscale is the one thing it can have installed, from OpenWrt's own repositories.
+- No remote shell and no arbitrary exec in the protocol. Tailscale is the one thing it can have installed, from OpenWrt's own repositories or this one's releases.
 - It could still open the firewall, ask for Wi-Fi passwords, or bring routers into a tailnet of its own. That is the price of managing these.
 - The agent has its own allowlist of UCI packages **and options**. Some UCI options run scripts (firewall includes, for example), so a package allowlist alone is not enough.
 - Settings and revisions contain passwords and keys. They are encrypted, with `ENCRYPTION_KEY` held outside the database, and the portal never gets the keys back, not even in diffs.
@@ -238,7 +249,8 @@ Status: done, with charts of the last 30 days, a list of all clients, and alerts
 Status: Google login, orgs, roles and API keys work. Left: roles per site, the restore drill.
 
 **6. The whole router.** Its state and config, changes to it, import into a site, Tailscale.
-Status: works on the VM, including the installation of Tailscale, and in tests with routers set up like a real pair without a `lan`. Left: a change on a real router, and a login to a real tailnet.
+Status: works on the VM, including the installation of Tailscale, and in tests with routers set up like a real pair without a `lan`. Tailscale from memory
+also works on an emulated big-endian MIPS with 128 MB of RAM, as an exit node in a tailnet of Headscale. Left: a change on a real router, and a login to a real tailnet.
 
 **Not now:** firmware upgrades (later through `owut`), WireGuard mesh, RADIUS, captive portal, topology map, OpenWISP import.
 

@@ -4,7 +4,7 @@
 use openwrt_mgmt_e2e::{FakeServer, section};
 use openwrt_mgmt_proto::settings::{Network, Reservation, SiteSettings};
 use openwrt_mgmt_proto::v1::{
-    Apply, FailureKind, Package, Report, Section, Tailscale, UpgradeStep,
+    Apply, FailureKind, Package, Report, Section, Tailscale, TailscaleStatus, UpgradeStep,
 };
 use openwrt_mgmt_server::render;
 use std::collections::HashMap;
@@ -28,6 +28,8 @@ const HOST: &str = "10.0.2.2";
 const RELEASE: &str = "98.0.0";
 /// The same agent once more, as if it came after that release.
 const ROLLING: &str = "98.0.0.1";
+/// Whether Tailscale is there without a package.
+const IN_MEMORY: &str = "grep ' /tmp/openwrt-mgmt/tailscale squashfs ro,' /proc/mounts";
 
 #[test]
 #[ignore = "needs QEMU and an image, use `mise run e2e`"]
@@ -134,22 +136,25 @@ fn router_survives_bad_config_and_power_loss() {
     vm.run("sync");
     drop(vm);
     let mut vm = boot();
-    vm.ok(&is_installed(RELEASE));
-    vm.ok(settled);
+    // The shell may be there before the boot script is done.
+    vm.eventually(&format!("{} && {settled}", is_installed(RELEASE)));
 
     vm.eventually("logread -e openwrt-mgmt | grep connected");
     server.upgrade(ROLLING);
     vm.eventually(&format!("{} && {settled}", is_installed(ROLLING)));
     vm.ok("[ ! -f /etc/openwrt-mgmt/upgrade-failed ]");
+    vm.eventually("[ ! -f /tmp/openwrt-mgmt/upgrade ]");
     // It looks once a second, so a quick one can be missed.
     let steps = server.upgrade_steps();
     assert!(steps.contains(&UpgradeStep::Installing), "{steps:?}");
     assert_eq!(vm.run("cat /etc/config/openwrt-mgmt"), settings);
 
+    runs_tailscale_from_memory(&mut vm, &server);
+
     // Losing WAN is reverted, although the server would confirm.
-    server.desire(apply(7, true), true);
+    server.desire(with_tailscale(apply(8, true)), true);
     let failure = server.wait_for(APPLY, |s| s.last_failure.is_some());
-    assert_eq!(failure.applied_revision, 6);
+    assert_eq!(failure.applied_revision, 7);
     assert_eq!(
         failure.last_failure.unwrap().kind(),
         FailureKind::RolledBack
@@ -161,12 +166,12 @@ fn router_survives_bad_config_and_power_loss() {
     );
 
     // The same, with the power cut while the bad config is live.
-    server.desire(apply(8, true), true);
+    server.desire(with_tailscale(apply(9, true)), true);
     vm.wait_until_wan_is_cut();
     drop(vm);
     let mut vm = boot();
     let failure = server.wait_for(APPLY, |s| {
-        s.last_failure.as_ref().is_some_and(|f| f.revision == 8)
+        s.last_failure.as_ref().is_some_and(|f| f.revision == 9)
     });
     assert_eq!(
         failure.last_failure.unwrap().kind(),
@@ -186,8 +191,16 @@ fn router_survives_bad_config_and_power_loss() {
         .unwrap_or_else(|| panic!("{now}"));
     assert!(added.trim_start().starts_with("config interface 'guest'"));
 
+    // What was in memory is there again. It leaves nothing behind when it goes.
+    vm.eventually(&format!("pidof tailscaled && {IN_MEMORY}"));
+    server.desire(apply(10, false), true);
+    server.wait_for(APPLY, |s| s.applied_revision == 10);
+    vm.eventually("grep -x off /etc/openwrt-mgmt/tailscale");
+    vm.eventually("! ls /tmp/openwrt-mgmt/*.img && ! ls /etc/openwrt-mgmt/tailscale-*");
+    vm.ok(&format!("! pidof tailscaled && ! {IN_MEMORY}"));
+
     // Removing the agent does not leave an unconfirmed config behind.
-    server.desire(apply(9, true), true);
+    server.desire(apply(11, true), true);
     vm.wait_until_wan_is_cut();
     vm.ok("apk del openwrt-mgmt-agent");
     assert!(vm.run("uci get network.wan.proto").contains("dhcp"));
@@ -284,18 +297,19 @@ fn changes_own_config(vm: &mut Vm, server: &FakeServer, report: &Report) {
     assert_eq!(report.local_changes, [""; 0]);
 }
 
-/// With the real thing, up to where someone would have to log in.
-fn sets_up_tailscale(vm: &mut Vm, server: &FakeServer) {
-    let with = Apply {
-        revision: 4,
+fn with_tailscale(apply: Apply) -> Apply {
+    Apply {
         tailscale: Some(Tailscale {
             hostname: "attic".into(),
             advertise_routes: vec!["192.168.7.0/24".into()],
             ..Default::default()
         }),
-        ..Default::default()
-    };
-    server.desire(with, true);
+        ..apply
+    }
+}
+
+/// With the real thing, up to where someone would have to log in.
+fn wait_for_login(vm: &mut Vm, server: &FakeServer) -> TailscaleStatus {
     let report = server.wait_for_report(INSTALL, |r| {
         let tailscale = r.tailscale.clone().unwrap_or_default();
         !tailscale.auth_url.is_empty() || !tailscale.failure.is_empty()
@@ -307,6 +321,16 @@ fn sets_up_tailscale(vm: &mut Vm, server: &FakeServer) {
     vm.eventually(
         "[ -f /etc/openwrt-mgmt/tailscale ] && [ ! -f /etc/openwrt-mgmt/tailscale-pending ]",
     );
+    tailscale
+}
+
+fn sets_up_tailscale(vm: &mut Vm, server: &FakeServer) {
+    let with = Apply {
+        revision: 4,
+        ..Default::default()
+    };
+    server.desire(with_tailscale(with), true);
+    assert!(!wait_for_login(vm, server).in_memory);
     vm.ok("ls /etc/rc.d/S*tailscale");
 
     let without = Apply {
@@ -317,6 +341,25 @@ fn sets_up_tailscale(vm: &mut Vm, server: &FakeServer) {
     server.wait_for(APPLY, |s| s.applied_revision == 5);
     vm.eventually("! pidof tailscaled && ! ls /etc/rc.d/S*tailscale");
     vm.eventually("grep -x off /etc/openwrt-mgmt/tailscale");
+}
+
+/// Like on a router with too little storage for OpenWrt's package.
+fn runs_tailscale_from_memory(vm: &mut Vm, server: &FakeServer) {
+    vm.ok("apk del tailscale");
+    // Its space gets free once the agent does not ask it for its status anymore.
+    vm.eventually("! pidof tailscale tailscaled");
+    let free = "$(df -m / | awk 'END { print $4 }')";
+    vm.ok(&format!(
+        "dd if=/dev/zero of=/filler bs=1M count=$(({free} - 16))"
+    ));
+    server.desire(with_tailscale(apply(7, false)), true);
+    assert!(wait_for_login(vm, server).in_memory);
+    vm.ok(&format!("pidof tailscaled && {IN_MEMORY}"));
+    vm.ok("! apk info -e tailscale");
+    println!(
+        "{}",
+        vm.run("free; grep VmRSS /proc/$(pidof tailscaled)/status")
+    );
 }
 
 fn guest_network(router: &Report) -> Vec<Package> {
@@ -397,26 +440,29 @@ fn package(root: &Path, version: &str, release: u32) -> Vec<u8> {
     fs::read(root.join(dir).join(name)).unwrap()
 }
 
-/// The version a router has, this build, the next one, and one that contains the
-/// wrong agent.
+/// The version a router has, this build, the next one with its Tailscale, and one
+/// that contains the wrong agent.
 fn serve_releases(root: &Path, old: &str) -> u16 {
-    let mut files = HashMap::new();
-    for (dir, sums, name, content) in [
-        (format!("v{old}"), "SHA256SUMS", old, old),
-        (format!("v{RELEASE}"), "SHA256SUMS", RELEASE, RELEASE),
-        ("rolling".into(), "SHA256SUMS-98.0.0.1", ROLLING, ROLLING),
-        ("v99.0.0".into(), "SHA256SUMS", "99.0.0", ROLLING),
-    ] {
-        let name = format!("openwrt-mgmt-agent-{name}-r1-x86_64.apk");
-        let package = package(root, content, 1);
-        let hash = ring::digest::digest(&ring::digest::SHA256, &package);
+    let mut files: HashMap<String, Vec<u8>> = HashMap::new();
+    let mut publish = |dir: &str, sums: &str, name: String, content: Vec<u8>| {
+        let hash = ring::digest::digest(&ring::digest::SHA256, &content);
         let hash: String = hash.as_ref().iter().map(|b| format!("{b:02x}")).collect();
-        files.insert(
-            format!("/{dir}/{sums}"),
-            format!("{hash}  {name}\n").into_bytes(),
-        );
-        files.insert(format!("/{dir}/{name}"), package);
+        let list = files.entry(format!("/{dir}/{sums}")).or_default();
+        list.extend(format!("{hash}  {name}\n").into_bytes());
+        files.insert(format!("/{dir}/{name}"), content);
+    };
+    for (dir, sums, version, content) in [
+        (&*format!("v{old}"), "SHA256SUMS", old, old),
+        (&*format!("v{RELEASE}"), "SHA256SUMS", RELEASE, RELEASE),
+        ("rolling", "SHA256SUMS-98.0.0.1", ROLLING, ROLLING),
+        ("v99.0.0", "SHA256SUMS", "99.0.0", ROLLING),
+    ] {
+        let name = format!("openwrt-mgmt-agent-{version}-r1-x86_64.apk");
+        publish(dir, sums, name, package(root, content, 1));
     }
+    let image = format!("openwrt-mgmt-tailscale-{ROLLING}-r1-x86_64.img");
+    let content = fs::read(root.join("target/dist").join(&image)).unwrap();
+    publish("rolling", "SHA256SUMS-98.0.0.1", image, content);
     serve(files)
 }
 

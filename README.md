@@ -19,6 +19,7 @@ mise run lint
 mise run web                # build the portal, needed before a plain `cargo build`
 mise run test               # needs Postgres in DATABASE_URL, with a role that may create databases
 mise run agent build x86_64 # or mips, mipsel, aarch64, armv7
+mise run tailscale x86_64   # the small Tailscale for routers without room for OpenWrt's package, needs Docker
 mise run image              # build the server image and check that it starts, needs Docker
 mise run e2e                # OpenWrt in QEMU: upgrade the last release, lose WAN, lose power, recover
 ```
@@ -92,8 +93,9 @@ The page of a router shows all of its config, and changes it one option at a tim
 Undoing a change that was applied already does not bring back the old value. "History" does: there, a router goes back to any earlier
 state, also to the one before the first change. Only passwords cannot come back, because the server never gets to see them.
 
-Tailscale is installed from OpenWrt's repositories and needs 25 MB of free storage. Use an auth key, or log in with the link that shows up
-after applying. If the router loses this server because of it, it turns Tailscale off again.
+Tailscale is installed from OpenWrt's repositories if the router has 25 MB of free storage. Otherwise, the router runs a smaller build of it from
+memory. That needs 34 MB of free memory, and the router downloads it again after each restart (5 MB). Use an auth key, or log in with the link
+that shows up after applying. If the router loses this server because of it, it turns Tailscale off again.
 
 ## Alerts
 
@@ -131,5 +133,6 @@ apk add --allow-untrusted /tmp/openwrt-mgmt-agent-*.apk # not signed yet
 
 The same command upgrades the agent and keeps its settings. From 0.2.0 on, agents do that themselves, unless turned off for the
 site: the router downloads the version that fits the server from GitHub, and goes back if the new agent does not work. To use
-a mirror, set `openwrt-mgmt.agent.releases` on the router to what replaces `https://github.com/.../releases/download`.
+a mirror, set `openwrt-mgmt.agent.releases` on the router to what replaces `https://github.com/.../releases/download`. The
+small Tailscale comes from there as well.
 A firmware upgrade removes the package but keeps the settings and the router's identity, so install it again afterwards.

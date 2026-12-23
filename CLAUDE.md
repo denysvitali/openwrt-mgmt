@@ -7,6 +7,7 @@ Design and phases: `docs/plan.md`. Keep it current when a decision changes. Comm
 - File operations in a transaction go through `fsops`, so the power-loss test covers them.
 - New UCI options the server may set go into `crates/proto/src/policy.rs`, which the agent enforces. Leave out anything that runs scripts or loads files. Other options and passwords are reported without a value.
 - Agent budget: 3 MiB stripped, 8 MB idle RSS.
+- Small routers run the Tailscale of `tailscale/go.mod` from memory, and only get a newer one with the agent. So look for one before each release, and check what it needs with `mise run tailscale mips`.
 - Site settings never touch a router's own networks, only an admin's edits to one router (`edits.rs`) do, option by option. Not every router has a `lan`: ask `own.rs`.
 - Rendered config must stay the same once applied, or every router shows changes forever. What it takes from the router's own config is stored with the revision (`render::replaced`), so that `history.rs` can bring it back.
 - Orgs must never reach each other. Handlers take `SiteId` and `DeviceId`, not raw ids, and lists filter by `org_id`. New routes go into the list in `crates/server/tests/accounts.rs`.

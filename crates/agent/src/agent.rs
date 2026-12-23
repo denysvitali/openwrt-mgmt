@@ -28,8 +28,10 @@ const REPORT_INTERVAL: Duration = Duration::from_secs(60);
 /// While someone is waiting in the portal. The server takes ten a minute.
 const QUICK_REPORT_INTERVAL: Duration = Duration::from_secs(15);
 const RELOAD_TIMEOUT: Duration = Duration::from_secs(30);
-/// Also how long to try without Tailscale.
+/// How long to try with new settings of Tailscale, or without it.
 const TAILSCALE_TIMEOUT: Duration = Duration::from_secs(120);
+/// It sets its routes in the background.
+const TAILSCALE_SETTLE: Duration = Duration::from_secs(5);
 /// How long the server is gone before Tailscale becomes a suspect.
 const SUSPECT_AFTER: Duration = Duration::from_secs(600);
 
@@ -53,6 +55,12 @@ impl Agent {
         let mut offline: Option<Instant> = None;
         let mut suspected = false;
         loop {
+            // Otherwise, a change that cuts the connection would never be reverted.
+            if connection.is_none()
+                && let Some(Step::Verify(change)) = self.tailscale.finish()
+            {
+                connection = self.verify_tailscale(change);
+            }
             let started = Instant::now();
             let live = match connection.take() {
                 Some(live) => Ok(live),
@@ -66,7 +74,7 @@ impl Agent {
             } else if since.elapsed() > SUSPECT_AFTER
                 // Once per outage: usually it is the server that is gone.
                 && !suspected
-                && self.tailscale.is_suspect(self.store.tailscale())
+                && self.tailscale.is_suspect()
             {
                 suspected = true;
                 connection = self.try_without_tailscale();
@@ -222,9 +230,11 @@ impl Agent {
 
     /// Tailscale has changed. It stays if the server can still be reached.
     fn verify_tailscale(&mut self, change: Change) -> Option<Connection> {
-        let connection = self.reach_server(TAILSCALE_TIMEOUT);
+        let connection = self.reach_server();
         match &connection {
             Some(_) => self.tailscale.settle(&change),
+            // It has worked like this before, so something else may be wrong.
+            None if self.tailscale.is_known(&change) => return self.try_without_tailscale(),
             None => self.tailscale.revert(&change),
         }
         connection
@@ -234,17 +244,24 @@ impl Agent {
     fn try_without_tailscale(&mut self) -> Option<Connection> {
         eprintln!("trying to reach the server without tailscale");
         self.tailscale.down();
-        let connection = self.reach_server(TAILSCALE_TIMEOUT);
-        match &connection {
-            Some(_) => self.tailscale.blame(self.store.tailscale()),
-            None => self.tailscale.up(),
+        let works_without = self.reach_server().is_some();
+        self.tailscale.up();
+        if !works_without {
+            return None;
+        }
+        // Or the server has just come back.
+        let connection = self.reach_server();
+        if connection.is_none() {
+            self.tailscale.blame();
         }
         connection
     }
 
-    /// Opens a new connection and waits until the server answers on it.
-    fn reach_server(&self, timeout: Duration) -> Option<Connection> {
-        let deadline = Instant::now() + timeout;
+    /// After a change of Tailscale: opens a new connection and waits until the
+    /// server answers on it.
+    fn reach_server(&self) -> Option<Connection> {
+        sleep(TAILSCALE_SETTLE);
+        let deadline = Instant::now() + TAILSCALE_TIMEOUT;
         while let Some(left) = left(deadline) {
             let status = self.status(None);
             let greeted = (self.endpoint)

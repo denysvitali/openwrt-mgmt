@@ -1,5 +1,8 @@
 //! Installs Tailscale and keeps it as the server wants it.
 //!
+//! It is OpenWrt's package if there is room for it. Otherwise, it runs from
+//! memory, see `tailscaled.rs`.
+//!
 //! Its routes go before the router's own, so it can cut off the server as well
 //! as any config can. It is not part of the transaction, because it keeps its
 //! settings itself, but follows the same rule: a change stays only if a new
@@ -11,44 +14,50 @@
 //! - `tailscale`: a hash of the settings that were dealt with, and why they do
 //!   not work, if so. Missing if the server never set it up.
 //! - `tailscale-pending`: the hash while they are live but unconfirmed.
+//! - `tailscale-in-memory`: there if it starts from memory after a reboot.
 
-use crate::fsops;
 use crate::report::run;
 use crate::system::{free_storage, items, text};
-use openwrt_mgmt_proto::Message;
+use crate::upgrade::{Source, temporary};
+use crate::{fsops, tailscaled};
 use openwrt_mgmt_proto::v1::{Tailscale, TailscalePeer, TailscaleStatus};
+use openwrt_mgmt_proto::{Message, TAILSCALE_STORAGE};
 use ring::digest::{SHA256, digest};
 use serde_json::Value;
 use std::fs::{self, File};
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread::{JoinHandle, sleep};
 use std::time::{Duration, Instant};
 
+/// Of OpenWrt's package.
 const PROGRAM: &str = "/usr/sbin/tailscale";
 const SERVICE: &str = "/etc/init.d/tailscale";
-const DIR: &str = "/tmp/openwrt-mgmt";
-/// It takes about half of this. A full flash breaks more than Tailscale.
-const MIN_STORAGE: u64 = 24 * 1024 * 1024;
-const INSTALL_TIMEOUT: Duration = Duration::from_secs(600);
-const COMMAND_TIMEOUT: Duration = Duration::from_secs(60);
-/// Links to log in do not work forever.
-const NEW_LINK_AFTER: Duration = Duration::from_secs(600);
+pub const INSTALL_TIMEOUT: Duration = Duration::from_secs(600);
+pub const COMMAND_TIMEOUT: Duration = Duration::from_secs(60);
+/// When to try something again that no setting can change. Links to log in do not
+/// work for much longer either.
+const AGAIN_AFTER: Duration = Duration::from_secs(600);
 const MAX_PEERS: usize = 100;
 
-pub const CUT_OFF: &str = "It cut the router off from the server, so it was turned off";
+const CUT_OFF: &str = "It cut the router off from the server, so it was turned off";
+const NEEDED: &str = "The router needs it to reach the server, so it was turned on again";
+const INTERRUPTED: &str = "It was interrupted, try again";
 
 pub struct Manager {
-    state: PathBuf,
+    source: Source,
     job: Option<Job>,
     /// Of the running job, for the portal.
     progress: Arc<Mutex<String>>,
     shown: String,
+    /// Why Tailscale is not there, although its settings are fine.
+    problem: String,
     last_job: Option<Instant>,
-    /// Someone has to log in, but there is no link to do so.
-    needs_link: bool,
+    /// It is off, or waits for a login without a link for it. Setting it up again
+    /// helps.
+    is_stuck: bool,
     impatient: bool,
 }
 
@@ -88,42 +97,80 @@ fn hash(settings: Option<&Tailscale>) -> String {
     )
 }
 
-fn installed() -> bool {
+fn is_packaged() -> bool {
     Path::new(PROGRAM).exists()
 }
 
+fn is_installed() -> bool {
+    is_packaged() || tailscaled::is_in_use()
+}
+
+fn program() -> &'static str {
+    match is_packaged() {
+        true => PROGRAM,
+        false => tailscaled::PROGRAM,
+    }
+}
+
+fn has_room_for_package() -> bool {
+    free_storage() >= TAILSCALE_STORAGE
+}
+
 impl Manager {
-    pub fn new(state: &Path) -> Self {
+    pub fn new(source: Source) -> Self {
         Self {
-            state: state.into(),
+            source,
             job: None,
             progress: Arc::default(),
             shown: String::new(),
+            problem: String::new(),
             last_job: None,
-            needs_link: false,
+            is_stuck: false,
             impatient: false,
         }
     }
 
     /// The hash and the failure of the last change.
     fn settled(&self) -> Option<(String, String)> {
-        let text = fs::read_to_string(self.state.join("tailscale")).ok()?;
+        let text = fs::read_to_string(self.source.state.join("tailscale")).ok()?;
         let (hash, failure) = text.split_once('\n')?;
         Some((hash.into(), failure.into()))
     }
 
     fn write_settled(&self, hash: &str, failure: &str) -> io::Result<()> {
-        let tmp = self.state.join("tailscale.tmp");
+        let tmp = self.source.state.join("tailscale.tmp");
         fsops::write(&tmp, format!("{hash}\n{failure}").as_bytes())?;
-        fsops::rename(&tmp, &self.state.join("tailscale"))?;
-        fsops::remove_file(&self.state.join("tailscale-pending"))
+        fsops::rename(&tmp, &self.source.state.join("tailscale"))?;
+        fsops::remove_file(&self.source.state.join("tailscale-pending"))
     }
 
+    /// Whether the settings of a change are those that were in use before it.
+    pub fn is_known(&self, change: &Change) -> bool {
+        self.works_with(&change.hash)
+    }
+
+    fn works_with(&self, hash: &str) -> bool {
+        (self.settled()).is_some_and(|(settled, failure)| settled == hash && failure.is_empty())
+    }
+
+    /// The server can still be reached.
     pub fn settle(&mut self, change: &Change) {
+        if self.is_known(change) {
+            // The settings are not to blame, so this is tried again.
+            if !change.failure.is_empty() {
+                eprintln!("tailscale: {}", change.failure);
+            }
+            self.problem.clone_from(&change.failure);
+            return;
+        }
         self.record(&change.hash, &change.failure);
+        if change.hash == hash(None) && change.failure.is_empty() {
+            // Not earlier, as it might have been needed again.
+            tailscaled::remove();
+        }
     }
 
-    fn record(&mut self, hash: &str, failure: &str) {
+    fn record(&self, hash: &str, failure: &str) {
         if !failure.is_empty() {
             eprintln!("tailscale: {failure}");
         }
@@ -133,53 +180,83 @@ impl Manager {
     }
 
     /// The server cannot be reached since the change.
-    pub fn revert(&mut self, change: &Change) {
+    pub fn revert(&self, change: &Change) {
         if change.hash == hash(None) {
-            // Perhaps the server is only there with it.
-            if let Err(e) = service("enable").and_then(|()| service("start")) {
-                eprintln!("{e}");
-            }
-            sleep(Duration::from_secs(5));
             self.up();
+            self.record(&change.hash, NEEDED);
         } else {
-            self.down();
+            self.give_up(&change.hash, CUT_OFF);
         }
-        self.record(&change.hash, CUT_OFF);
+    }
+
+    /// Stays off until the settings change.
+    fn give_up(&self, hash: &str, reason: &str) {
+        self.down();
+        if let Err(e) = tailscaled::disable(&self.source) {
+            eprintln!("cannot disable tailscale: {e}");
+        }
+        // Even while it is off, it takes memory.
+        tailscaled::remove();
+        self.record(hash, reason);
     }
 
     pub fn down(&self) {
         if let Err(e) = tailscale(&["down", "--accept-risk=all"]) {
             eprintln!("cannot turn off tailscale, stopping it: {e}");
-            let _ = service("stop");
+            let _ = stop(&self.source);
         }
     }
 
     /// With the settings it has.
     pub fn up(&self) {
-        if let Err(e) = tailscale(&["up", "--timeout=30s"]) {
-            eprintln!("cannot turn on tailscale: {e}");
+        // With any flag, it would insist on all the others that it was set up with.
+        // It is on even if this gives up waiting for a connection.
+        let result =
+            start(&self.source).and_then(|()| execute(program(), &["up"], Duration::from_secs(30)));
+        if let Err(e) = result {
+            eprintln!("tailscale is not up yet: {e}");
         }
     }
 
     /// Whether it runs because of the server, and could be in the way.
-    pub fn is_suspect(&self, wanted: Option<&Tailscale>) -> bool {
-        let settled = self.settled();
-        wanted.is_some()
-            && self.job.is_none()
-            && settled.is_some_and(|(h, failure)| h == hash(wanted) && failure.is_empty())
+    pub fn is_suspect(&self) -> bool {
+        self.job.is_none()
+            && (self.settled())
+                .is_some_and(|(settled, failure)| settled != hash(None) && failure.is_empty())
     }
 
-    pub fn blame(&mut self, wanted: Option<&Tailscale>) {
-        self.record(&hash(wanted), CUT_OFF);
+    /// The server can only be reached without it.
+    pub fn blame(&self) {
+        if let Some((settled, _)) = self.settled() {
+            self.give_up(&settled, CUT_OFF);
+        }
     }
 
-    /// After a restart of the agent: a change that was not confirmed goes.
-    pub fn resume(&mut self) {
-        if let Ok(pending) = fs::read_to_string(self.state.join("tailscale-pending")) {
-            if pending != hash(None) {
-                self.down();
-            }
-            self.record(&pending, "It was interrupted, try again");
+    /// The hash of a change that was live when the agent stopped.
+    fn interrupted(&self) -> Option<String> {
+        let pending = self.source.state.join("tailscale-pending");
+        let change = fs::read_to_string(&pending).ok()?;
+        if change != hash(None) {
+            return Some(change);
+        }
+        // Turning it off just starts over.
+        if let Err(e) = fsops::remove_file(&pending) {
+            eprintln!("cannot record the state of tailscale: {e}");
+        }
+        None
+    }
+
+    /// After a restart of the agent: a change that was not confirmed goes. What
+    /// runs from memory comes back, without waiting for the server.
+    pub fn resume(&self) {
+        if let Some(change) = self.interrupted() {
+            self.give_up(&change, INTERRUPTED);
+        }
+        if tailscaled::is_enabled(&self.source)
+            && !is_packaged()
+            && let Err(e) = tailscaled::start(&self.source)
+        {
+            eprintln!("cannot start tailscale: {e}");
         }
     }
 
@@ -192,27 +269,16 @@ impl Manager {
         self.impatient
     }
 
-    /// Starts what there is to do and looks after it. Call this all the time.
+    /// Starts what there is to do and looks after it. Call this all the time while
+    /// the server can be reached.
     pub fn tick(&mut self, wanted: Option<&Tailscale>) -> Step {
-        if let Some(job) = self.job.take_if(|job| job.thread.is_finished()) {
-            self.progress.lock().unwrap().clear();
-            let outcome = job.thread.join().unwrap_or_else(|_| Outcome {
-                failure: "The agent failed".into(),
-                untouched: false,
-            });
-            if outcome.untouched {
-                self.record(&job.hash, &outcome.failure);
-                return Step::Changed;
-            }
-            return Step::Verify(Change {
-                hash: job.hash,
-                failure: outcome.failure,
-            });
+        if let Some(step) = self.finish() {
+            return step;
         }
         if self.job.is_none() && self.has_work(wanted) {
             self.start(wanted.cloned());
         }
-        let progress = self.progress.lock().unwrap().clone();
+        let progress = self.progress();
         if progress != self.shown {
             self.shown = progress;
             return Step::Changed;
@@ -220,14 +286,46 @@ impl Manager {
         Step::Nothing
     }
 
+    /// What comes after a job, if one has just finished. Also call this without a
+    /// connection to the server, as that may be what the job has changed.
+    pub fn finish(&mut self) -> Option<Step> {
+        let job = self.job.take_if(|job| job.thread.is_finished())?;
+        self.progress.lock().unwrap().clear();
+        let outcome = job.thread.join().unwrap_or_else(|_| Outcome {
+            failure: "The agent failed".into(),
+            untouched: false,
+        });
+        self.problem.clear();
+        let change = Change {
+            hash: job.hash,
+            failure: outcome.failure,
+        };
+        if !outcome.untouched {
+            return Some(Step::Verify(change));
+        }
+        self.settle(&change);
+        Some(Step::Changed)
+    }
+
+    /// What is going on, for the portal.
+    fn progress(&self) -> String {
+        match &self.job {
+            Some(_) => self.progress.lock().unwrap().clone(),
+            None => tailscaled::step(),
+        }
+    }
+
     fn has_work(&self, wanted: Option<&Tailscale>) -> bool {
         match (wanted, self.settled()) {
             (None, None) => false,
-            (wanted, Some((settled, failure))) if settled == hash(wanted) => {
-                let link =
-                    self.needs_link && self.last_job.is_none_or(|t| t.elapsed() > NEW_LINK_AFTER);
+            (wanted, Some((settled, _))) if settled == hash(wanted) => {
                 // A firmware upgrade removes the package.
-                wanted.is_some() && failure.is_empty() && (link || !installed())
+                wanted.is_some()
+                    && self.works_with(&settled)
+                    && self.last_job.is_none_or(|t| t.elapsed() > AGAIN_AFTER)
+                    && (self.is_stuck
+                        || !is_installed()
+                        || !is_packaged() && tailscaled::is_outdated())
             }
             _ => true,
         }
@@ -235,19 +333,30 @@ impl Manager {
 
     fn start(&mut self, wanted: Option<Tailscale>) {
         let hash = hash(wanted.as_ref());
-        let pending = (self.state.join("tailscale-pending"), hash.clone());
+        // If this is interrupted, what has worked before may start again.
+        let pending = (!self.works_with(&hash)).then(|| hash.clone());
         let progress = self.progress.clone();
+        let source = self.source.clone();
         let thread = std::thread::spawn(move || {
             let show = |step: &str| *progress.lock().unwrap() = step.into();
             let mut untouched = true;
             let mut touch = || {
                 untouched = false;
-                fsops::write(&pending.0, pending.1.as_bytes()).map_err(|e| e.to_string())
+                let Some(hash) = &pending else {
+                    return Ok(());
+                };
+                let file = source.state.join("tailscale-pending");
+                fsops::write(&file, hash.as_bytes()).map_err(|e| e.to_string())
             };
             let result = match &wanted {
-                Some(settings) => set_up(settings, show, &mut touch),
-                None => take_down(show, &mut touch),
+                Some(settings) => set_up(settings, &source, show, &mut touch),
+                None => take_down(&source, show, &mut touch),
             };
+            if result.is_err() && pending.is_some() && !is_packaged() && !answers() {
+                // Or it would come up later, when nobody checks what that breaks.
+                let _ = tailscaled::disable(&source);
+                tailscaled::remove();
+            }
             Outcome {
                 failure: result.err().unwrap_or_default(),
                 untouched,
@@ -259,16 +368,26 @@ impl Manager {
 
     pub fn status(&mut self) -> TailscaleStatus {
         let mut status = TailscaleStatus::default();
-        if installed() {
-            let json = run(PROGRAM, &["status", "--json"]);
+        if is_installed() {
+            let json = run(program(), &["status", "--json"]);
             status = parse(&serde_json::from_str(&json).unwrap_or_default());
             if status.version.is_empty() {
                 status.version = "unknown".into();
             }
         }
-        status.progress = self.progress.lock().unwrap().clone();
+        if !self.problem.is_empty() {
+            status.problems.push(self.problem.clone());
+        }
+        if let Some(problem) = tailscaled::problem() {
+            status
+                .problems
+                .push(format!("It cannot start yet: {problem}"));
+        }
+        status.in_memory = !is_packaged() && (tailscaled::is_in_use() || !has_room_for_package());
+        status.progress = self.progress();
         status.failure = self.settled().map(|(_, f)| f).unwrap_or_default();
-        self.needs_link = status.state == "NeedsLogin" && status.auth_url.is_empty();
+        self.is_stuck =
+            status.state == "Stopped" || status.state == "NeedsLogin" && status.auth_url.is_empty();
         self.impatient = self.job.is_some()
             || self.settled().is_some_and(|(_, f)| f.is_empty())
                 && ["NeedsLogin", "NeedsMachineAuth", "Starting"].contains(&&*status.state);
@@ -276,10 +395,12 @@ impl Manager {
     }
 }
 
-/// At boot, before Tailscale starts: keeps it off if it was never confirmed.
-pub fn recover(state: &Path) -> io::Result<()> {
-    let mut manager = Manager::new(state);
-    let Ok(pending) = fs::read_to_string(state.join("tailscale-pending")) else {
+/// At boot, before Tailscale starts: keeps it off if it was never confirmed. Also
+/// before the agent is removed, without which nothing looks after this.
+pub fn recover(source: Source) -> io::Result<()> {
+    tailscaled::remove();
+    let manager = Manager::new(source);
+    let Some(change) = manager.interrupted() else {
         return Ok(());
     };
     for entry in fs::read_dir("/etc/rc.d").into_iter().flatten().flatten() {
@@ -292,22 +413,20 @@ pub fn recover(state: &Path) -> io::Result<()> {
             fsops::remove_file(&entry.path())?;
         }
     }
-    manager.record(&pending, "It was interrupted, try again");
+    let _ = tailscaled::disable(&manager.source);
+    manager.record(&change, INTERRUPTED);
     Ok(())
 }
 
 type Result = std::result::Result<(), String>;
 
-fn set_up(settings: &Tailscale, show: impl Fn(&str), touch: &mut impl FnMut() -> Result) -> Result {
-    if !installed() {
-        let free = free_storage();
-        if free < MIN_STORAGE {
-            return Err(format!(
-                "Not enough storage: it needs {} MB, and {} MB are free",
-                MIN_STORAGE / 1_000_000,
-                free / 1_000_000
-            ));
-        }
+fn set_up(
+    settings: &Tailscale,
+    source: &Source,
+    show: impl Fn(&str),
+    touch: &mut impl FnMut() -> Result,
+) -> Result {
+    if !is_installed() && has_room_for_package() {
         show("Installing");
         execute("apk", &["--wait", "60", "update"], INSTALL_TIMEOUT)?;
         // From OpenWrt's own repositories, whose signatures apk checks.
@@ -317,30 +436,24 @@ fn set_up(settings: &Tailscale, show: impl Fn(&str), touch: &mut impl FnMut() ->
             INSTALL_TIMEOUT,
         )?;
     }
+    if !is_packaged() {
+        tailscaled::prepare(source, &show)?;
+    }
     show("Connecting");
     touch()?;
-    service("enable")?;
-    service("start")?;
-    let deadline = Instant::now() + COMMAND_TIMEOUT;
-    while run(PROGRAM, &["status", "--json"]).is_empty() {
-        if Instant::now() > deadline {
-            return Err("Tailscale does not start".into());
-        }
-        sleep(Duration::from_secs(1));
-    }
+    start(source)?;
 
     let mut arguments = arguments(settings);
     // Not on the command line, where every process can see it.
-    let key = Path::new(DIR).join("tailscale-key");
+    let key = temporary("tailscale-key");
     if !settings.auth_key.is_empty() {
-        fs::create_dir_all(DIR).map_err(|e| e.to_string())?;
         fsops::write(&key, settings.auth_key.as_bytes()).map_err(|e| e.to_string())?;
         arguments.push(format!("--auth-key=file:{}", key.display()));
     }
     let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
     let result = tailscale(&arguments);
     let _ = fs::remove_file(&key);
-    let json = run(PROGRAM, &["status", "--json"]);
+    let json = run(program(), &["status", "--json"]);
     let state = parse(&serde_json::from_str(&json).unwrap_or_default()).state;
     match state.as_str() {
         "Running" | "Starting" | "NeedsMachineAuth" => result.or_else(|e| {
@@ -378,8 +491,8 @@ fn arguments(settings: &Tailscale) -> Vec<String> {
     arguments
 }
 
-fn take_down(show: impl Fn(&str), touch: &mut impl FnMut() -> Result) -> Result {
-    if !installed() {
+fn take_down(source: &Source, show: impl Fn(&str), touch: &mut impl FnMut() -> Result) -> Result {
+    if !is_installed() {
         return Ok(());
     }
     show("Turning off");
@@ -388,26 +501,60 @@ fn take_down(show: impl Fn(&str), touch: &mut impl FnMut() -> Result) -> Result 
         // It may not run. Stopping it is what counts.
         eprintln!("{e}");
     }
-    service("stop")?;
-    service("disable")
+    stop(source)
 }
 
-fn service(action: &str) -> Result {
-    execute(SERVICE, &[action], COMMAND_TIMEOUT)
+fn answers() -> bool {
+    !run(program(), &["status", "--json"]).is_empty()
+}
+
+/// Makes sure that it runs, and does so again after a reboot.
+fn start(source: &Source) -> Result {
+    if is_packaged() {
+        execute(SERVICE, &["enable"], COMMAND_TIMEOUT)?;
+        // Even if it runs, starting it would remove its firewall rules.
+        if answers() {
+            return Ok(());
+        }
+        execute(SERVICE, &["start"], COMMAND_TIMEOUT)?;
+    } else {
+        tailscaled::start(source)?;
+    }
+    let deadline = Instant::now() + COMMAND_TIMEOUT;
+    while !answers() {
+        if Instant::now() > deadline {
+            return Err(tailscaled::problem().unwrap_or("Tailscale does not start".into()));
+        }
+        sleep(Duration::from_secs(1));
+    }
+    Ok(())
+}
+
+/// Also keeps it from starting after a reboot.
+fn stop(source: &Source) -> Result {
+    tailscaled::disable(source)?;
+    if tailscaled::is_in_use() {
+        tailscaled::stop();
+    }
+    if is_packaged() {
+        execute(SERVICE, &["stop"], COMMAND_TIMEOUT)?;
+        execute(SERVICE, &["disable"], COMMAND_TIMEOUT)?;
+    }
+    Ok(())
 }
 
 fn tailscale(arguments: &[&str]) -> Result {
-    execute(PROGRAM, arguments, COMMAND_TIMEOUT)
+    execute(program(), arguments, COMMAND_TIMEOUT)
 }
 
 /// Fails with the last thing the command said.
-fn execute(command: &str, arguments: &[&str], timeout: Duration) -> Result {
+pub fn execute(command: &str, arguments: &[&str], timeout: Duration) -> Result {
     let name = command.rsplit('/').next().unwrap_or_default();
     let action = arguments
         .iter()
         .find(|a| a.starts_with(char::is_alphabetic));
     let what = format!("{name} {}", action.unwrap_or(&""));
-    let log = Path::new(DIR).join("tailscale.log");
+    let log = temporary(&format!("{name}.log"));
     let failed = |reason: &str| {
         let said = fs::read(&log).unwrap_or_default();
         let said = String::from_utf8_lossy(&said);
@@ -416,7 +563,7 @@ fn execute(command: &str, arguments: &[&str], timeout: Duration) -> Result {
         Err(format!("{what} failed: {last}"))
     };
     let output = || -> io::Result<(File, File)> {
-        fs::create_dir_all(DIR)?;
+        fs::create_dir_all(temporary(""))?;
         let file = File::create(&log)?;
         Ok((file.try_clone()?, file))
     };
@@ -508,26 +655,58 @@ mod tests {
         assert_eq!(parse(&Value::Null), TailscaleStatus::default());
     }
 
+    fn manager(dir: &Path) -> Manager {
+        Manager::new(Source {
+            url: String::new(),
+            state: dir.into(),
+        })
+    }
+
+    fn change(settings: Option<&Tailscale>, failure: &str) -> Change {
+        Change {
+            hash: hash(settings),
+            failure: failure.into(),
+        }
+    }
+
     #[test]
     fn deals_with_each_change_once() {
         let dir = tempfile::tempdir().unwrap();
-        let mut manager = Manager::new(dir.path());
+        let mut manager = manager(dir.path());
         let mut wanted = Tailscale::default();
         // Never ours, so not ours to turn off.
-        assert!(!manager.has_work(None));
+        assert!(!manager.has_work(None) && !manager.is_suspect());
         assert!(manager.has_work(Some(&wanted)));
-        assert!(!manager.is_suspect(Some(&wanted)));
 
-        manager.record(&hash(Some(&wanted)), "");
-        assert!(manager.is_suspect(Some(&wanted)));
-        assert!(manager.has_work(None));
+        manager.settle(&change(Some(&wanted), ""));
+        assert!(manager.has_work(None) && manager.is_suspect());
         // What did not work stays off until the settings change.
-        manager.blame(Some(&wanted));
-        assert!(!manager.has_work(Some(&wanted)) && !manager.is_suspect(Some(&wanted)));
+        manager.blame();
+        assert!(!manager.has_work(Some(&wanted)) && !manager.is_suspect());
         wanted.attempt += 1;
         assert!(manager.has_work(Some(&wanted)));
-        manager.record(&hash(None), "");
-        assert!(!manager.has_work(None));
+        manager.settle(&change(None, ""));
+        assert!(!manager.has_work(None) && !manager.is_suspect());
+    }
+
+    #[test]
+    fn tries_again_with_settings_that_have_worked() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut manager = manager(dir.path());
+        let wanted = Tailscale::default();
+        manager.settle(&change(Some(&wanted), ""));
+        // For example without a connection after a firmware upgrade.
+        manager.settle(&change(Some(&wanted), "no download"));
+        assert_eq!(manager.problem, "no download");
+        assert!(manager.has_work(Some(&wanted)));
+        assert_eq!(manager.settled().unwrap().1, "");
+
+        let other = Tailscale {
+            accept_routes: true,
+            ..Default::default()
+        };
+        manager.settle(&change(Some(&other), "no download"));
+        assert!(!manager.has_work(Some(&other)));
     }
 
     #[test]
@@ -535,9 +714,17 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let wanted = Tailscale::default();
         let pending = dir.path().join("tailscale-pending");
+        let manager = manager(dir.path());
         fs::write(&pending, hash(Some(&wanted))).unwrap();
-        recover(dir.path()).unwrap();
-        assert!(!pending.exists());
-        assert!(!Manager::new(dir.path()).has_work(Some(&wanted)));
+        fs::write(dir.path().join("tailscale-in-memory"), "").unwrap();
+        recover(manager.source.clone()).unwrap();
+        assert!(!pending.exists() && !tailscaled::is_enabled(&manager.source));
+        assert!(!manager.has_work(Some(&wanted)));
+
+        // Turning it off is done again instead.
+        manager.record(&hash(Some(&wanted)), "");
+        fs::write(&pending, hash(None)).unwrap();
+        recover(manager.source.clone()).unwrap();
+        assert!(!pending.exists() && manager.has_work(None));
     }
 }

@@ -99,7 +99,7 @@ export function Tailscale({ device, detail, act }: TabProps) {
           </Stack>
         </Alert>
       )}
-      {status.failure && !noRoom && (
+      {status.failure && !noRoom && !status.progress && (
         <Alert
           color="red"
           icon={<IconAlertTriangle size={20} />}
@@ -140,7 +140,7 @@ export function Tailscale({ device, detail, act }: TabProps) {
               noRoom
                 ? `${noRoom} Another router of the site can offer its networks instead.`
                 : detail.fullControl
-                  ? "Tailscale connects your devices over an encrypted private network, without opening ports. The router installs it by itself."
+                  ? `Tailscale connects your devices over an encrypted private network, without opening ports. ${status.inMemory ? "It does not fit on the flash of this router, so it runs from memory, and the router downloads it again after each restart." : "The router installs it by itself."}`
                   : "Update the agent of this router to set up Tailscale from here."
             }
           >
@@ -177,9 +177,14 @@ export function Tailscale({ device, detail, act }: TabProps) {
                     "Only the router itself"),
               ],
               ["Version", status.version],
+              [
+                "Runs from",
+                status.inMemory &&
+                  "Memory, downloaded again after each restart",
+              ],
             ]}
           />
-          {status.problems.length > 0 && (
+          {status.problems.length > 0 && !status.progress && (
             <Alert color="orange" icon={<IconAlertTriangle size={20} />}>
               <Bullets size="sm">
                 {status.problems.map((problem) => (

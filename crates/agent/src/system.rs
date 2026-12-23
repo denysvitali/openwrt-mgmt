@@ -62,10 +62,6 @@ fn number(value: &Value) -> u64 {
 fn system(board: &Value, info: &Value, meminfo: &str) -> System {
     let sysctl =
         |name: &str| first_number(&read(&format!("/proc/sys/net/netfilter/{name}"))) as u32;
-    let memory = |key: &str| {
-        let line = meminfo.lines().find_map(|l| l.strip_prefix(key));
-        first_number(line.unwrap_or_default()) as u64 * 1024
-    };
     System {
         kernel: text(&board["kernel"]),
         processor: text(&board["system"]),
@@ -77,13 +73,31 @@ fn system(board: &Value, info: &Value, meminfo: &str) -> System {
         load: (read("/proc/loadavg").split(' ').take(3))
             .filter_map(|n| n.parse().ok())
             .collect(),
-        memory_total: memory("MemTotal:"),
-        memory_available: memory("MemAvailable:"),
+        memory_total: memory(meminfo, TOTAL),
+        memory_available: memory(meminfo, AVAILABLE),
         storage_total: number(&info["root"]["total"]) * 1024,
         storage_available: number(&info["root"]["avail"]) * 1024,
         connections: sysctl("nf_conntrack_count"),
         max_connections: sysctl("nf_conntrack_max"),
     }
+}
+
+const TOTAL: &str = "MemTotal:";
+const AVAILABLE: &str = "MemAvailable:";
+
+/// In bytes.
+fn memory(meminfo: &str, key: &str) -> u64 {
+    let line = meminfo.lines().find_map(|l| l.strip_prefix(key));
+    first_number(line.unwrap_or_default()) as u64 * 1024
+}
+
+pub fn total_memory() -> u64 {
+    memory(&read("/proc/meminfo"), TOTAL)
+}
+
+/// What programs can still get, with what the kernel would drop for them.
+pub fn free_memory() -> u64 {
+    memory(&read("/proc/meminfo"), AVAILABLE)
 }
 
 /// What can still be stored on flash, in bytes.

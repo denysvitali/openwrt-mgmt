@@ -108,7 +108,7 @@ jobs:
           gh release view rolling --json assets --jq '.assets[].name' >../assets
           sed -n 's/^SHA256SUMS-//p' ../assets | sort -V | tail -n 10 >../keep
           while read -r name; do
-            version=${name#SHA256SUMS-} version=${version#openwrt-mgmt-agent-}
+            version=${name#SHA256SUMS-} version=${version#openwrt-mgmt-*-}
             grep -qxF "${version%%-r1-*}" ../keep || gh release delete-asset rolling "$name" --yes
           done <../assets
         env:

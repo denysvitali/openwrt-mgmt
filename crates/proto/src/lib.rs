@@ -71,6 +71,12 @@ pub static DESCRIPTORS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/descri
 /// must not get them.
 pub const PROTOCOL_VERSION: u32 = 3;
 
+/// What OpenWrt's package of Tailscale needs on flash. It takes about half of
+/// this, but a full flash breaks more than Tailscale.
+pub const TAILSCALE_STORAGE: u64 = 24 * 1024 * 1024;
+/// Where that does not fit, it runs from memory, and has to find this much.
+pub const TAILSCALE_MEMORY: u64 = 32 * 1024 * 1024;
+
 /// The numbers of a version: 1.2.3 is a release, and 1.2.3.4 the fourth change to
 /// the agent since then. `None` for anything else, so that a version is safe to
 /// use in a URL.

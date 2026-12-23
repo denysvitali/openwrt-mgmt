@@ -494,17 +494,24 @@ fn sanitize_state(report: &mut Report) {
         fix(&mut tailscale.name);
         fix(&mut tailscale.tailnet);
         fix(&mut tailscale.progress);
-        tailscale.failure = (tailscale.failure.chars())
-            .filter(|c| !c.is_control())
-            .take(400)
-            .collect();
+        // With what programs have said, which can be longer.
+        tailscale.problems.truncate(10);
+        for text in tailscale
+            .problems
+            .iter_mut()
+            .chain([&mut tailscale.failure])
+        {
+            *text = (text.chars())
+                .filter(|c| !c.is_control())
+                .take(400)
+                .collect();
+        }
         // The portal makes a link of it.
         let url = &tailscale.auth_url;
         if !url.starts_with("https://") || url.len() > 512 || url.contains(char::is_whitespace) {
             tailscale.auth_url.clear();
         }
         all(&mut tailscale.addresses, 8);
-        all(&mut tailscale.problems, 10);
         tailscale.peers.truncate(100);
         for peer in &mut tailscale.peers {
             fix(&mut peer.name);

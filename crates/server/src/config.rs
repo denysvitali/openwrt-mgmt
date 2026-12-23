@@ -6,7 +6,7 @@ use crate::fleet::{self, Change, Plan};
 use crate::http::{Body, Error, Proto, Result, missing, refuse};
 use crate::orgs::check_name;
 use crate::own::Own;
-use crate::review::{review, tailscale_problem};
+use crate::review::{review, tailscale_in_memory};
 use crate::vault::Vault;
 use crate::{App, edits, history, import, render, telemetry, updates};
 use axum::extract::{Path, State};
@@ -222,7 +222,10 @@ async fn preview(State(app): State<App>, SiteId(id): SiteId) -> Result<Proto<Pre
                     change.summary = review.summary;
                     change.warnings = review.warnings;
                     if wanted.tailscale.is_some() {
-                        change.warnings.extend(tailscale_problem(&now));
+                        let note = tailscale_in_memory(&now);
+                        change
+                            .warnings
+                            .extend(note.map(|n| n.unwrap_or_else(|e| e)));
                     }
                     if plan.full_control() {
                         change.duplicates = review.duplicates;
@@ -337,7 +340,7 @@ async fn device(
     let networks = networks(&site, &own);
     let lan_zone = own.lan_zone().unwrap_or_default().into();
     let internet_zone = own.internet_zone().unwrap_or_default().into();
-    let tailscale_problem = tailscale_problem(&device.report).unwrap_or_default();
+    let tailscale_problem = tailscale_in_memory(&device.report).and_then(|r| r.err());
     let mut settings = device.settings;
     edits::hide_secrets(&mut settings);
     let revisions: Vec<RevisionRow> = sqlx::query_as(
@@ -383,7 +386,7 @@ async fn device(
         networks,
         lan_zone,
         internet_zone,
-        tailscale_problem,
+        tailscale_problem: tailscale_problem.unwrap_or_default(),
     }))
 }
 

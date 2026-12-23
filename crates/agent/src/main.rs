@@ -7,6 +7,7 @@ mod report;
 mod store;
 mod system;
 mod tailscale;
+mod tailscaled;
 mod uci;
 mod upgrade;
 
@@ -23,9 +24,10 @@ const USAGE: &str = "\
 usage: openwrt-mgmt-agent run --url wss://HOST/PATH [options]
        openwrt-mgmt-agent recover [options]
 
-run      connect to the server and apply its config
-recover  revert an unconfirmed config; for use at boot, before the network starts
-upgrade  replace this agent with a newer one; started by the agent itself
+run        connect to the server and apply its config
+recover    revert an unconfirmed config; for use at boot, before the network starts
+upgrade    replace this agent with a newer one; started by the agent itself
+tailscale  run Tailscale from memory; started by the agent itself
 
 options:
   --url URL          server address
@@ -86,7 +88,7 @@ fn start() -> Result<(), Box<dyn Error>> {
         "recover" => {
             let (_, recovered) = Store::open(&state, &config)?;
             eprintln!("recovery: {recovered:?}");
-            tailscale::recover(&state)?;
+            tailscale::recover(upgrades)?;
             Ok(())
         }
         "run" => {
@@ -99,7 +101,7 @@ fn start() -> Result<(), Box<dyn Error>> {
             let endpoint = Endpoint::new(&url, &ca)?;
             let token = std::env::var("ENROLLMENT_TOKEN").unwrap_or_default();
             let identity = Identity::open(&state, token)?;
-            let mut tailscale = tailscale::Manager::new(&state);
+            let tailscale = tailscale::Manager::new(upgrades.clone());
             tailscale.resume();
             Agent {
                 store,
@@ -114,6 +116,7 @@ fn start() -> Result<(), Box<dyn Error>> {
             .run()
         }
         "upgrade" => upgrades.run(&version),
+        "tailscale" => tailscaled::run(&upgrades),
         _ => Err(USAGE.into()),
     }
 }

@@ -60,8 +60,7 @@ if [[ $action == package ]]; then
   (cd "$stage" && find . -type f -printf '/%P\n' | sort) >"$stage/lib/apk/packages/$name.list"
   # In a container, because the package records who owns the files.
   docker run --rm -i -v "$stage:/stage:ro" -v "$root/openwrt/scripts:/scripts:ro" -v "$dist:/dist" \
-    alpine:3.25.1@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e \
-    sh -eu -s "$name" "$version" "$(id -u):$(id -g)" "${packages[@]}" <<'EOF'
+    "$ALPINE" sh -eu -s "$name" "$version" "$(id -u):$(id -g)" "${packages[@]}" <<'EOF'
 name=$1 version=$2 owner=$3
 shift 3
 cp -r /stage /files

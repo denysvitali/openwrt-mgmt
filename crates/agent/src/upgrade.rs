@@ -15,9 +15,10 @@ use crate::agent::VERSION;
 use crate::fsops;
 use openwrt_mgmt_proto::parse_version;
 use openwrt_mgmt_proto::v1::{UpgradeFailure, UpgradeStep};
-use ring::digest::{SHA256, digest};
+use ring::digest::{Context, SHA256};
 use std::error::Error;
-use std::fs;
+use std::fs::{self, File};
+use std::io::{self, Read};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -34,12 +35,19 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(180);
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
+#[derive(Clone)]
 pub struct Source {
     pub url: String,
     pub state: PathBuf,
 }
 
-fn temporary(name: &str) -> PathBuf {
+/// Something that was published with a version.
+pub struct Published {
+    url: String,
+    hash: String,
+}
+
+pub fn temporary(name: &str) -> PathBuf {
     Path::new(DIR).join(name)
 }
 
@@ -154,6 +162,8 @@ impl Source {
         }
         let result = self.replace(version);
         set_step(UpgradeStep::Unspecified);
+        // The copy that `start` made of this program takes memory.
+        let _ = fs::remove_file(temporary("upgrade"));
         result
     }
 
@@ -195,14 +205,12 @@ impl Source {
         fs::create_dir_all(DIR)?;
         let arch = fs::read_to_string("/etc/apk/arch")?;
         let arch = arch.lines().next().unwrap_or_default().trim();
+        let package = |version: &str| format!("openwrt-mgmt-agent-{version}-r1-{arch}.apk");
+        let (old, new) = (temporary("old.apk"), temporary("new.apk"));
         set_step(UpgradeStep::SavingCurrent);
-        let old = self.download(VERSION, arch).or_else(|e| {
-            // Only releases are kept forever.
-            let release = release_before(VERSION).ok_or(e)?;
-            self.download(&release, arch)
-        })?;
+        self.find_own(package)?.download(&old)?;
         set_step(UpgradeStep::Downloading);
-        let new = self.download(version, arch)?;
+        self.find(version, &package(version))?.download(&new)?;
         let kept = self.state.join("fallback.tmp");
         let content = fs::read(&old)?;
         let _ = fs::remove_file(&old);
@@ -213,37 +221,30 @@ impl Source {
         Ok((new, kept))
     }
 
-    fn download(&self, version: &str, arch: &str) -> Result<PathBuf> {
-        let name = format!("openwrt-mgmt-agent-{version}-r1-{arch}.apk");
+    /// Finds what was published with this agent. Only releases are kept forever, so
+    /// the last one has to do for what came between them.
+    pub fn find_own(&self, name: impl Fn(&str) -> String) -> Result<Published> {
+        self.find(VERSION, &name(VERSION)).or_else(|e| {
+            let release = release_before(VERSION).ok_or(e)?;
+            self.find(&release, &name(&release))
+        })
+    }
+
+    fn find(&self, version: &str, name: &str) -> Result<Published> {
         let (dir, sums) = location(version);
-        let get = |file: &str| -> Result<PathBuf> {
-            let (url, path) = (
-                format!("{}/{dir}/{file}", self.url),
-                temporary(&format!("{version}-{file}")),
-            );
-            let mut wget = Command::new("wget");
-            wget.arg("-q").arg("-O").arg(&path).arg(&url);
-            run(&mut wget, DOWNLOAD_TIMEOUT).map_err(|e| {
-                let _ = fs::remove_file(&path);
-                format!("cannot download {url}: {e}")
-            })?;
-            Ok(path)
-        };
-        let sums = get(&sums)?;
-        let text = fs::read_to_string(&sums)?;
-        let _ = fs::remove_file(&sums);
-        let expected = text
+        // More than one process may look for something.
+        let list = temporary(&format!("{sums}-{}", std::process::id()));
+        fetch(&format!("{}/{dir}/{sums}", self.url), &list)?;
+        let text = fs::read_to_string(&list)?;
+        let _ = fs::remove_file(&list);
+        let (hash, _) = text
             .lines()
             .find_map(|l| l.split_once("  ").filter(|(_, file)| *file == name))
-            .ok_or_else(|| format!("version {version} has no package for {arch}"))?;
-        let package = get(&name)?;
-        let hash = digest(&SHA256, &fs::read(&package)?);
-        let hash: String = hash.as_ref().iter().map(|b| format!("{b:02x}")).collect();
-        if hash != expected.0 {
-            let _ = fs::remove_file(&package);
-            return Err(format!("{name} arrived damaged").into());
-        }
-        Ok(package)
+            .ok_or_else(|| format!("there is no {name}"))?;
+        Ok(Published {
+            url: format!("{}/{dir}/{name}", self.url),
+            hash: hash.into(),
+        })
     }
 
     /// Installs the new agent and waits until it does its job.
@@ -260,6 +261,45 @@ impl Source {
         }
         Err("the new agent did not report to the server".into())
     }
+}
+
+impl Published {
+    pub fn is_at(&self, path: &Path) -> bool {
+        hash_of(path).is_ok_and(|hash| hash == self.hash)
+    }
+
+    pub fn download(&self, to: &Path) -> Result<()> {
+        fetch(&self.url, to)?;
+        if !self.is_at(to) {
+            let _ = fs::remove_file(to);
+            return Err(format!("{} arrived damaged", self.url).into());
+        }
+        Ok(())
+    }
+}
+
+/// In parts, as it may be too much to have in memory twice.
+fn hash_of(path: &Path) -> io::Result<String> {
+    let mut file = File::open(path)?;
+    let mut context = Context::new(&SHA256);
+    let mut buffer = [0; 8192];
+    loop {
+        match file.read(&mut buffer)? {
+            0 => break,
+            size => context.update(&buffer[..size]),
+        }
+    }
+    let hash = context.finish();
+    Ok(hash.as_ref().iter().map(|b| format!("{b:02x}")).collect())
+}
+
+fn fetch(url: &str, to: &Path) -> Result<()> {
+    let mut wget = Command::new("wget");
+    wget.arg("-q").arg("-O").arg(to).arg(url);
+    run(&mut wget, DOWNLOAD_TIMEOUT).map_err(|e| {
+        let _ = fs::remove_file(to);
+        format!("cannot download {url}: {e}").into()
+    })
 }
 
 /// The package's own script restarts the agent. The checksum was compared, so

@@ -4,9 +4,9 @@
 use crate::import;
 use crate::own::{Own, from_site, is_from_site};
 use crate::render::{UNSET, band_names, band_of, is_off, original, scalar, texts, values};
-use openwrt_mgmt_proto::policy;
 use openwrt_mgmt_proto::settings::{Band, DeviceSettings, SiteSettings};
 use openwrt_mgmt_proto::v1::{Apply, Report, Section, Tailscale};
+use openwrt_mgmt_proto::{TAILSCALE_MEMORY, TAILSCALE_STORAGE, policy};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Default)]
@@ -581,20 +581,35 @@ impl<'a> Reviewer<'a> {
     }
 }
 
-/// Why a router cannot install Tailscale, going by what it said last.
-pub fn tailscale_problem(router: &Report) -> Option<String> {
-    // Agents refuse it with less.
-    const NEEDED: u64 = 24 * 1024 * 1024;
-    const MB: f64 = 1_000_000.0;
-    let is_installed = (router.tailscale.as_ref()).is_some_and(|t| !t.version.is_empty());
+/// How Tailscale gets onto a router with too little storage for it, or why it
+/// cannot, going by what the router said last. `None` if there is nothing to say.
+pub fn tailscale_in_memory(router: &Report) -> Option<Result<String, String>> {
+    let mb = |bytes: u64| format!("{:.0} MB", bytes as f64 / 1_000_000.0);
     let system = router.system.as_ref().filter(|s| s.storage_total > 0)?;
-    (!is_installed && system.storage_available < NEEDED).then(|| {
-        format!(
-            "Tailscale needs {:.0} MB of free storage, and this router has {:.1} MB, so it \
-             cannot be installed.",
-            NEEDED as f64 / MB,
-            system.storage_available as f64 / MB
-        )
+    let (storage, memory) = (system.storage_available, system.memory_available);
+    let status = router.tailscale.clone().unwrap_or_default();
+    if !status.version.is_empty() || storage >= TAILSCALE_STORAGE {
+        return None;
+    }
+    let no_room = "Tailscale does not fit on the flash of this router";
+    // Agents refuse it with less.
+    Some(if !status.in_memory {
+        Err(format!(
+            "{no_room}. A newer version of its agent can run it from memory instead."
+        ))
+    } else if memory < TAILSCALE_MEMORY {
+        Err(format!(
+            "{no_room}. To run it from memory, {} of that would have to be free, but only {} are.",
+            mb(TAILSCALE_MEMORY),
+            mb(memory)
+        ))
+    } else {
+        Ok(format!(
+            "{no_room}, so it will run from memory. It takes up to {} of the {} that are free, \
+             and the router downloads it again after each restart.",
+            mb(TAILSCALE_MEMORY),
+            mb(memory)
+        ))
     })
 }
 
@@ -858,27 +873,39 @@ mod tests {
     }
 
     #[test]
-    fn says_if_there_is_no_room_for_tailscale() {
-        let problem = |free, version: &str| {
-            tailscale_problem(&Report {
+    fn says_if_there_is_little_room_for_tailscale() {
+        let with = |storage, memory, status: TailscaleStatus| {
+            tailscale_in_memory(&Report {
                 system: Some(System {
                     storage_total: 8_200_000,
-                    storage_available: free,
+                    storage_available: storage,
+                    memory_available: memory,
                     ..Default::default()
                 }),
-                tailscale: Some(TailscaleStatus {
-                    version: version.into(),
-                    ..Default::default()
-                }),
+                tailscale: Some(status),
                 ..Default::default()
             })
         };
-        let text = problem(6_800_000, "").unwrap();
-        assert!(text.contains("25 MB") && text.contains("6.8 MB"), "{text}");
-        assert_eq!(problem(30_000_000, ""), None);
+        let in_memory = || TailscaleStatus {
+            in_memory: true,
+            ..Default::default()
+        };
+        let text = with(6_800_000, 43_000_000, in_memory()).unwrap().unwrap();
+        assert!(text.contains("34 MB of the 43 MB"), "{text}");
+        let text = with(6_800_000, 20_000_000, in_memory());
+        let text = text.unwrap().unwrap_err();
+        assert!(text.contains("34 MB") && text.contains("20 MB"), "{text}");
+        let text = with(6_800_000, 43_000_000, Default::default());
+        assert!(text.unwrap().unwrap_err().contains("newer version"));
+
+        assert_eq!(with(30_000_000, 43_000_000, Default::default()), None);
         // It is there already, or the router is offline.
-        assert_eq!(problem(6_800_000, "1.92.3"), None);
-        assert_eq!(tailscale_problem(&gateway()), None);
+        let installed = TailscaleStatus {
+            version: "1.92.3".into(),
+            ..in_memory()
+        };
+        assert_eq!(with(6_800_000, 9_000_000, installed), None);
+        assert_eq!(tailscale_in_memory(&gateway()), None);
     }
 
     #[test]

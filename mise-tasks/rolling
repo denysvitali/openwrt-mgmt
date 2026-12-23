@@ -6,8 +6,10 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 release=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)
-# Everything that ends up in the package. The rest does not need an update.
+# Everything that ends up in the package, or in the Tailscale that comes with it. The
+# rest does not need an update.
 paths=(crates/agent/src crates/agent/Cargo.toml crates/proto proto/openwrt_mgmt/agent
-  proto/opentelemetry openwrt tools mise-tasks/agent mise.toml Cargo.toml Cargo.lock)
+  proto/opentelemetry openwrt tools tailscale mise-tasks/agent mise-tasks/tailscale mise.toml
+  Cargo.toml Cargo.lock)
 count=$(git rev-list --count --first-parent "v$release..HEAD" -- "${paths[@]}")
 ((count == 0)) && echo "$release" || echo "$release.$count"
