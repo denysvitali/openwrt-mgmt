@@ -14,9 +14,6 @@ Found by reading and checked in the code, but not reproduced. Each starts with a
 - [ ] **The others follow an agent that has not reported yet** (S). `updates::next` looks at `agent_version`, which is stored when a router
       connects. A version that connects and then dies while it collects its first report reaches the whole org before the first router goes
       back, and one that falls silent then does not count as lost. Store which version has sent a report, and use that for both.
-- [ ] **The review does not say what a firewall change opens** (S). It shows "Adds the port forward X", without port or target, and never warns.
-      Going back does not help, as the router still reaches us. Say "Lets the internet reach 192.168.1.20 on TCP 443", and warn about access
-      to the router itself, a WAN zone that accepts everything, and guests who reach the LAN.
 - [ ] **Links from alerts get lost** (S). The Google login ends on the router list, and a router of another org shows the list without a word.
       Keep the target through the login, put the org into the link, and say "This router is not here".
 

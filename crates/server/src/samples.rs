@@ -164,3 +164,119 @@ pub fn access_point() -> Report {
         ..Default::default()
     }
 }
+
+/// A router as OpenWrt 25.12 sets it up.
+pub fn defaults() -> Report {
+    let interface = |name, device, proto| {
+        let mut options = vec![("device", device), ("proto", proto)];
+        if proto == "static" {
+            options.push(("ipaddr", "192.168.1.1/24"));
+        }
+        section("interface", name, &options)
+    };
+    let bridge = [("name", "br-lan"), ("type", "bridge"), ("ports", "lan1")];
+    let zone = |name, network, input, forward, masq| {
+        let options = [
+            ("name", name),
+            ("network", network),
+            ("input", input),
+            ("output", "ACCEPT"),
+            ("forward", forward),
+            ("masq", masq),
+        ];
+        section("zone", "", &options)
+    };
+    let rule = |name, options: &[(&str, &str)]| {
+        let all = [&[("name", name), ("src", "wan")], options].concat();
+        section("rule", "", &all)
+    };
+    let accept = ("target", "ACCEPT");
+    let (ipv4, ipv6) = (("family", "ipv4"), ("family", "ipv6"));
+    let icmp = ("proto", "icmp");
+    let mut firewall = vec![
+        section(
+            "defaults",
+            "",
+            &[
+                ("synflood_protect", "1"),
+                ("input", "REJECT"),
+                ("output", "ACCEPT"),
+                ("forward", "REJECT"),
+            ],
+        ),
+        zone("lan", "lan", "ACCEPT", "ACCEPT", "0"),
+        zone("wan", "wan wan6", "REJECT", "REJECT", "1"),
+        section("forwarding", "", &[("src", "lan"), ("dest", "wan")]),
+        rule(
+            "Allow-DHCP-Renew",
+            &[("proto", "udp"), ("dest_port", "68"), ipv4, accept],
+        ),
+        rule(
+            "Allow-Ping",
+            &[icmp, ("icmp_type", "echo-request"), ipv4, accept],
+        ),
+        rule("Allow-IGMP", &[("proto", "igmp"), ipv4, accept]),
+        rule(
+            "Allow-DHCPv6",
+            &[
+                ("proto", "udp"),
+                ("dest_ip", "fe80::/10"),
+                ("dest_port", "546"),
+                ipv6,
+                accept,
+            ],
+        ),
+        rule(
+            "Allow-MLD",
+            &[
+                icmp,
+                ("src_ip", "fe80::/10"),
+                ("icmp_type", "130/0 131/0 132/0 143/0"),
+                ipv6,
+                accept,
+            ],
+        ),
+        rule(
+            "Allow-ICMPv6-Input",
+            &[icmp, ("limit", "1000/sec"), ipv6, accept],
+        ),
+        rule(
+            "Allow-ICMPv6-Forward",
+            &[("dest", "*"), icmp, ("limit", "1000/sec"), ipv6, accept],
+        ),
+        rule(
+            "Allow-IPSec-ESP",
+            &[("dest", "lan"), ("proto", "esp"), accept],
+        ),
+        rule(
+            "Allow-ISAKMP",
+            &[
+                ("dest", "lan"),
+                ("dest_port", "500"),
+                ("proto", "udp"),
+                accept,
+            ],
+        ),
+    ];
+    // Sections without a name are told apart by it.
+    for (i, section) in firewall.iter_mut().enumerate() {
+        section.fingerprint = vec![i as u8; 32];
+    }
+    Report {
+        lan_device: "br-lan".into(),
+        uplink_device: "wan".into(),
+        config: vec![
+            package(
+                "network",
+                vec![
+                    section("device", "", &bridge),
+                    interface("lan", "br-lan", "static"),
+                    interface("wan", "wan", "dhcp"),
+                    interface("wan6", "wan", "dhcpv6"),
+                ],
+            ),
+            package("firewall", firewall),
+        ],
+        ..Default::default()
+    }
+}

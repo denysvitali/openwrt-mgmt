@@ -50,12 +50,22 @@ pub struct Own<'a> {
 impl<'a> Own<'a> {
     pub fn new(device: &'a DeviceSettings, router: &'a Report) -> Self {
         let sections = |package| edits::applied(device, router, package);
-        let mut zones = sections("firewall");
+        Self::with(device, router, sections("network"), sections("firewall"))
+    }
+
+    /// With other config than the router will have after its edits, but also
+    /// without what the server created.
+    pub fn with(
+        device: &'a DeviceSettings,
+        router: &'a Report,
+        network: Vec<Section>,
+        mut zones: Vec<Section>,
+    ) -> Self {
         zones.retain(|s| s.r#type == "zone" && scalar(s, "enabled") != "0");
         Self {
             device,
             router,
-            network: sections("network"),
+            network,
             zones,
         }
     }
@@ -306,6 +316,11 @@ impl<'a> Own<'a> {
                  wan, under Firewall.",
             )?;
         Ok(scalar(zone, "name"))
+    }
+
+    /// Whether any of its networks leads further.
+    pub fn has_way_out(&self) -> bool {
+        self.interfaces().any(has_way_out)
     }
 
     /// The same for guests. Whoever may use the internet could reach everything on

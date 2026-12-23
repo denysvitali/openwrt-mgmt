@@ -179,7 +179,8 @@ another one.
 ### Rolling out
 
 Saving settings changes no router. An admin reviews what would change on each one, in plain words and with a warning if devices may not be able to
-join anymore, and applies it. The config itself is one click away. The request carries a digest of what was shown.
+join anymore, or if the firewall lets more in, because a router that still reaches the server does not go back by itself. Then the admin applies
+it. The config itself is one click away. The request carries a digest of what was shown.
 That creates one revision per router. The first one goes alone, preferably an online one. The others follow once it is confirmed, and
 are cancelled if it fails. The server confirms a revision only if it has sent it and not replaced it since.
 

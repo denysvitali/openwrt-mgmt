@@ -1,6 +1,7 @@
 //! Says in plain words what a config does to a router and to those who use it,
 //! for people who do not know UCI.
 
+use crate::exposure::Firewall;
 use crate::import;
 use crate::own::{Own, from_site, is_from_site};
 use crate::render::{
@@ -38,6 +39,8 @@ struct Reviewer<'a> {
     new: Sections<'a>,
     /// Which sections are different.
     changed: BTreeSet<(&'a str, &'a str)>,
+    /// All of it, before and after the change.
+    firewalls: [Firewall<'a>; 2],
     out: Review,
 }
 
@@ -65,6 +68,7 @@ pub fn review(
         changed: changed.collect(),
         old,
         new,
+        firewalls: [before, wanted].map(|config| Firewall::planned(device, router, before, config)),
         out: Review::default(),
     };
     reviewer.wifi();
@@ -72,6 +76,7 @@ pub fn review(
     reviewer.fixed_addresses();
     reviewer.radios();
     reviewer.own_config(device);
+    reviewer.firewall();
     reviewer.tailscale(before.tailscale.as_ref(), wanted.tailscale.as_ref());
     if reviewer.out.summary.is_empty() && !reviewer.changed.is_empty() {
         reviewer.say("Updates some details".into());
@@ -556,7 +561,7 @@ impl<'a> Reviewer<'a> {
                     _ => None,
                 });
             }
-            lines.extend(match (old, new) {
+            let line = match (old, new) {
                 // Said already, together with the Wi-Fi of the site.
                 (_, Some(_)) if kind == "wifi-iface" => None,
                 (Some(old), None) if kind == "wifi-iface" => {
@@ -580,11 +585,33 @@ impl<'a> Reviewer<'a> {
                 }
                 (Some(_), None) => Some(format!("Removes {what}")),
                 (None, None) => None,
-            });
+            };
+            let [was, opens] = (self.firewalls.each_ref())
+                .map(|f| f.explain(name).filter(|_| *package == "firewall"));
+            let opens = opens.filter(|o| was.as_ref() != Some(o));
+            let opens = opens.map(|o| format!(", which {o}")).unwrap_or_default();
+            lines.extend(line.map(|line| line + &opens));
         }
         // The same Wi-Fi on two radios.
         lines.dedup();
         self.out.summary.extend(lines);
+    }
+
+    /// Whom the change lets in. The router still reaches the server then, so it
+    /// would not go back by itself.
+    fn firewall(&mut self) {
+        let [old, new] = &self.firewalls;
+        let known = old.dangers();
+        let mut lines = new.dangers();
+        lines.retain(|line| !known.contains(line));
+        let known = old.reach_lan();
+        for network in new.reach_lan().difference(&known) {
+            let name = self.network_name(network);
+            lines.push(format!(
+                "Devices in the network {name} can reach everything on the LAN."
+            ));
+        }
+        lines.into_iter().for_each(|line| self.warn(line));
     }
 
     fn tailscale(&mut self, old: Option<&Tailscale>, new: Option<&Tailscale>) {
@@ -778,7 +805,7 @@ fn and(words: &[&str]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::samples::{access_point, gateway, package, section};
+    use crate::samples::{access_point, defaults, gateway, package, section};
     use crate::{history, render};
     use openwrt_mgmt_proto::settings::{
         Action, Edit, Network, OwnNetwork, Radio, Reservation, Security, Wifi,
@@ -1053,15 +1080,18 @@ mod tests {
                 "Replaces the router's own fixed address of tv with that of the site",
                 "Changes the country of Wi-Fi from CH to DE",
                 "Turns off the address pool of VLAN20",
-                "Adds the firewall rule Allow-Ping",
+                "Adds the firewall rule Allow-Ping, which lets the internet reach the router itself \
+                 on every TCP and UDP port",
                 "Changes the network VLAN20: ipaddr 10.1.20.2 instead of 10.1.20.1, mtu 1400",
                 "Sets up Tailscale, which makes 10.1.20.0/24 reachable from the tailnet, as an \
                  exit node",
             ]
         );
         // It was in another network.
-        assert_eq!(first.warnings.len(), 2);
+        assert_eq!(first.warnings.len(), 3);
         assert!(first.warnings[1].contains("Home move from VLAN30 to the LAN"));
+        // The rule says nothing about pings.
+        assert!(first.warnings[2].contains("reach the router itself on every TCP"));
 
         let now = wanted(&site, &device, &router, &NEW);
         let replaced = render::replaced(&NEW, &now, &router);
@@ -1197,5 +1227,121 @@ mod tests {
             review.summary,
             ["Changes the firewall zone mgq: mtu_fix 1 instead of 0"]
         );
+    }
+
+    /// An edit of what the default config has, found by its name.
+    fn patch(router: &Report, name: &str, options: &[(&str, &str)]) -> Edit {
+        let mut sections = router.config.iter().flat_map(|p| &p.sections);
+        let own = sections.find(|s| scalar(s, "name") == name).unwrap();
+        Edit {
+            origin: crate::edits::reference(own),
+            label: name.into(),
+            ..edit(
+                Action::Change,
+                ("firewall", &own.r#type),
+                &format!("mgx{}", name.to_lowercase().replace('-', "")),
+                options,
+            )
+        }
+    }
+
+    #[test]
+    fn says_what_a_firewall_change_opens() {
+        let router = defaults();
+        let of = |edits: Vec<Edit>| {
+            let device = DeviceSettings {
+                edits,
+                ..Default::default()
+            };
+            of(&Default::default(), &device, &router, &NEW)
+        };
+        let add = |kind, options: &[(&str, &str)]| {
+            edit(Action::Add, ("firewall", kind), "mgxWeb", options)
+        };
+        let forward = [
+            ("src", "wan"),
+            ("dest", "lan"),
+            ("proto", "tcp"),
+            ("src_dport", "443"),
+            ("dest_ip", "192.168.1.20"),
+            ("target", "DNAT"),
+        ];
+        let review = of(vec![add("redirect", &forward)]);
+        assert_eq!(
+            review.summary,
+            [
+                "Adds the port forward Allow-Web, which lets the internet reach 192.168.1.20 on \
+                 TCP 443"
+            ]
+        );
+        // That is what a port forward is for.
+        assert!(review.warnings.is_empty(), "{:?}", review.warnings);
+
+        // The router itself.
+        let ssh = [
+            ("src", "wan"),
+            ("proto", "tcp"),
+            ("dest_port", "22"),
+            ("target", "ACCEPT"),
+        ];
+        let review = of(vec![add("rule", &ssh)]);
+        let opens = "lets the internet reach the router itself on TCP 22, usually SSH";
+        assert_eq!(
+            review.summary,
+            [format!("Adds the firewall rule Allow-Web, which {opens}")]
+        );
+        assert_eq!(review.warnings, [opens.replacen("lets", "Lets", 1) + "."]);
+
+        let review = of(vec![patch(&router, "wan", &[("input", "ACCEPT")])]);
+        assert_eq!(
+            review.summary,
+            ["Changes the firewall zone wan: input ACCEPT instead of REJECT"]
+        );
+        assert_eq!(
+            review.warnings,
+            ["Lets the internet reach everything on the router itself."]
+        );
+        // Less than before is nothing to warn about.
+        let review = of(vec![patch(&router, "wan", &[("input", "DROP")])]);
+        assert!(review.warnings.is_empty(), "{:?}", review.warnings);
+
+        // Guests on the LAN.
+        let zone = [
+            ("name", "guest"),
+            ("network", "guest"),
+            ("input", "REJECT"),
+            ("output", "ACCEPT"),
+            ("forward", "REJECT"),
+        ];
+        let guests = edit(Action::Add, ("firewall", "zone"), "mgxguest", &zone);
+        let review = of(vec![guests.clone()]);
+        assert!(review.warnings.is_empty(), "{:?}", review.warnings);
+        let lan = [("src", "guest"), ("dest", "lan")];
+        let review = of(vec![guests, add("forwarding", &lan)]);
+        assert_eq!(
+            review.warnings,
+            ["Devices in the network guest can reach everything on the LAN."]
+        );
+    }
+
+    #[test]
+    fn a_network_of_the_site_that_reaches_the_lan_is_a_warning() {
+        let router = defaults();
+        let mut site = site();
+        site.wifi.clear();
+        let device = DeviceSettings::default();
+        let first = of(&site, &device, &router, &NEW);
+        assert!(first.warnings.is_empty(), "{:?}", first.warnings);
+        let now = wanted(&site, &device, &router, &NEW);
+        site.networks[0].reaches_lan = true;
+        assert_eq!(
+            of(&site, &device, &router, &now).warnings,
+            ["Devices in the network Visitors can reach everything on the LAN."]
+        );
+        // It is so already.
+        let now = wanted(&site, &device, &router, &NEW);
+        site.networks[0].address = "10.1.51.1/24".into();
+        let later = of(&site, &device, &router, &now);
+        assert!(later.warnings.is_empty(), "{:?}", later.warnings);
     }
 }

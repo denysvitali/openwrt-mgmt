@@ -7,6 +7,7 @@ mod clients;
 mod config;
 mod device;
 mod edits;
+mod exposure;
 mod fleet;
 mod google;
 mod history;
