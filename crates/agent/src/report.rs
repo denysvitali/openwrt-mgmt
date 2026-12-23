@@ -188,7 +188,7 @@ fn access_points() -> Vec<AccessPoint> {
     found
 }
 
-fn parse_interfaces(text: &str) -> Vec<AccessPoint> {
+pub fn parse_interfaces(text: &str) -> Vec<AccessPoint> {
     let mut found: Vec<(AccessPoint, bool)> = Vec::new();
     let mut phy = 0;
     for line in text.lines().map(str::trim) {
@@ -208,7 +208,7 @@ fn parse_interfaces(text: &str) -> Vec<AccessPoint> {
             continue;
         };
         if let Some(ssid) = line.strip_prefix("ssid ") {
-            ap.ssid = ssid.into();
+            ap.ssid = unescape(ssid);
         } else if line == "type AP" {
             *is_ap = true;
         } else if let Some(channel) = line.strip_prefix("channel ") {
@@ -294,6 +294,25 @@ fn parse_survey(text: &str, frequency_mhz: u32) -> Option<Survey> {
     found
 }
 
+/// `iw` writes everything beyond ASCII as \\x and two digits. Hidden networks
+/// send no name, or only zeros.
+pub fn unescape(text: &str) -> String {
+    let mut bytes = Vec::new();
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        let code = rest.strip_prefix("\\x").and_then(|r| r.get(..2));
+        if let Some(byte) = code.and_then(|c| u8::from_str_radix(c, 16).ok()) {
+            bytes.push(byte);
+            rest = &rest[4..];
+        } else {
+            rest = &rest[c.len_utf8()..];
+            bytes.extend(c.encode_utf8(&mut [0; 4]).bytes());
+        }
+    }
+    bytes.retain(|b| *b != 0);
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
 /// The output of a command, or nothing if it fails or hangs.
 pub fn run(command: &str, args: &[&str]) -> String {
     let mut stuck = STUCK.lock().unwrap();
@@ -303,6 +322,21 @@ pub fn run(command: &str, args: &[&str]) -> String {
             _ => *stuck = None,
         }
     }
+    let finished = execute(command, args, COMMAND_TIMEOUT);
+    *stuck = finished.child;
+    finished.text
+}
+
+#[derive(Default)]
+pub struct Finished {
+    /// Whatever it wrote, even if it failed.
+    pub text: String,
+    pub ok: bool,
+    /// Still there, although it was killed.
+    pub child: Option<Child>,
+}
+
+pub fn execute(command: &str, args: &[&str], timeout: Duration) -> Finished {
     let child = Command::new(command)
         .args(args)
         .stdin(Stdio::null())
@@ -311,28 +345,42 @@ pub fn run(command: &str, args: &[&str]) -> String {
         .spawn();
     // Routers without Wi-Fi may not have the tool.
     let Ok(mut child) = child else {
-        return String::new();
+        return Finished::default();
     };
     let (sender, receiver) = mpsc::channel();
     if let Some(stdout) = child.stdout.take() {
         std::thread::spawn(move || {
-            let mut text = String::new();
-            let _ = stdout.take(MAX_OUTPUT).read_to_string(&mut text);
-            let _ = sender.send(text);
+            let mut text = Vec::new();
+            let _ = stdout.take(MAX_OUTPUT).read_to_end(&mut text);
+            let _ = sender.send(String::from_utf8_lossy(&text).into_owned());
         });
     }
-    let text = receiver.recv_timeout(COMMAND_TIMEOUT).unwrap_or_default();
-    // It has closed its output, or is stuck.
-    let _ = child.kill();
+    let text = receiver.recv_timeout(timeout);
+    let in_time = text.is_ok();
+    let mut finished = Finished {
+        text: text.unwrap_or_default(),
+        ..Default::default()
+    };
+    // It has closed its output, so it is about to end, or it is stuck.
     let deadline = Instant::now() + EXIT_TIMEOUT;
-    while let Ok(None) = child.try_wait() {
-        if Instant::now() > deadline {
-            *stuck = Some(child);
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(10));
+    if !in_time {
+        let _ = child.kill();
     }
-    text
+    loop {
+        match child.try_wait() {
+            Ok(None) if Instant::now() > deadline => {
+                let _ = child.kill();
+                finished.child = Some(child);
+                return finished;
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+            Ok(Some(status)) => {
+                finished.ok = in_time && status.success();
+                return finished;
+            }
+            Err(_) => return finished,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -342,12 +390,12 @@ mod tests {
     #[test]
     fn reads_iw_output() {
         let aps = parse_interfaces(
-            "phy#1\n\tInterface phy1-ap0\n\t\tifindex 12\n\t\tssid My Wi-Fi\n\t\ttype AP\n\t\tchannel 36 (5180 MHz), width: 80 MHz, center1: 5210 MHz\n\t\ttxpower 23.50 dBm\nphy#0\n\tInterface phy0-sta0\n\t\ttype managed\n",
+            "phy#1\n\tInterface phy1-ap0\n\t\tifindex 12\n\t\tssid My Wi-Fi \\xe2\\x98\\x95\n\t\ttype AP\n\t\tchannel 36 (5180 MHz), width: 80 MHz, center1: 5210 MHz\n\t\ttxpower 23.50 dBm\nphy#0\n\tInterface phy0-sta0\n\t\ttype managed\n",
         );
         assert_eq!(aps.len(), 1);
         assert_eq!(
             (aps[0].ssid.as_str(), aps[0].channel, aps[0].frequency_mhz),
-            ("My Wi-Fi", 36, 5180)
+            ("My Wi-Fi ☕", 36, 5180)
         );
         assert_eq!(
             (aps[0].phy, aps[0].width_mhz, aps[0].transmit_power_dbm),

@@ -53,5 +53,13 @@ export function band(mhz: number) {
   return mhz < 5925 ? "5 GHz" : "6 GHz";
 }
 
+/** The number of the channel at this frequency. */
+export function channelOf(mhz: number) {
+  if (mhz === 2484) return 14;
+  if (mhz < 3000) return (mhz - 2407) / 5;
+  if (mhz < 5925) return (mhz - 5000) / 5;
+  return mhz === 5935 ? 2 : (mhz - 5950) / 5;
+}
+
 export const linkSpeed = (mbits: number) =>
   mbits >= 1000 ? `${mbits / 1000} Gbit/s` : `${mbits} Mbit/s`;

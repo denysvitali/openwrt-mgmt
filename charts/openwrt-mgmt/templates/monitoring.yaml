@@ -73,6 +73,15 @@ spec:
           annotations:
             summary: {{ `{{ $labels.router }} in {{ $labels.site }} is {{ $value }} °C hot` | quote }}
             description: {{ printf "Chips slow down at about 105 °C to protect themselves. %s" $page | quote }}
+        # The average, because a minute has only 30 pings.
+        - alert: OpenWrtPacketLoss
+          expr: max by (id, org, site, router) (avg_over_time(openwrt_mgmt_router_packet_loss_ratio{job="{{ $job }}"}[15m])) > 0.1
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: {{ `{{ $labels.router }} in {{ $labels.site }} loses {{ $value | humanizePercentage }} of its packets` | quote }}
+            description: {{ printf "All that the router pings on the internet is affected, so its own connection is bad. %s" $page | quote }}
         - alert: OpenWrtMgmtDown
           expr: absent(up{job="{{ $job }}"} == 1)
           for: 10m

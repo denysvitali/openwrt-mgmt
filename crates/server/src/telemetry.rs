@@ -259,7 +259,42 @@ fn summarize(
         // What the router sends is what its clients receive.
         wifi_download_per_sec: wifi("transmit"),
         wifi_upload_per_sec: wifi("receive"),
+        packet_loss: packet_loss(values),
+        channel_use: channel_use(values, before.map(|(_, v)| v.as_slice())),
     }
+}
+
+/// On the way to the internet. A single machine may be the one with the problem,
+/// so the one that is reached best counts.
+fn packet_loss(values: &[(Key, f64)]) -> Option<f64> {
+    let to = |gateway: bool| {
+        let all = values.iter().filter(|(k, _)| k.name == "ping.loss");
+        let wanted = all.filter(move |(k, _)| (k.attribute("ping.target") == "gateway") == gateway);
+        wanted.map(|(_, v)| *v).reduce(f64::min)
+    };
+    to(false).or(to(true))
+}
+
+/// Of the radio with the busiest channel, since the last time.
+fn channel_use(values: &[(Key, f64)], before: Option<&[(Key, f64)]>) -> Option<f64> {
+    let before: HashMap<&Key, f64> = before?.iter().map(|(k, v)| (k, *v)).collect();
+    let spent = |state: &'static str| {
+        let is_state = move |k: &Key| {
+            k.name == "wifi.channel.time" && k.attribute("wifi.channel.state") == state
+        };
+        let times = values.iter().filter(move |(k, _)| is_state(k));
+        times.filter_map(|(k, v)| {
+            let radio = (k.attribute("wifi.radio"), k.attribute("wifi.band"));
+            Some((radio, v - before.get(k)?))
+        })
+    };
+    let active: HashMap<_, _> = spent("active").collect();
+    let shares = spent("busy").filter_map(|(radio, busy)| {
+        // They start over when the radio does.
+        let active = active.get(&radio).filter(|a| **a > 0.0 && busy >= 0.0)?;
+        Some((busy / active).min(1.0))
+    });
+    shares.reduce(f64::max)
 }
 
 /// Charts over a month are much work for the database. Everyone shares its
@@ -439,6 +474,35 @@ mod tests {
             at,
             value,
         }
+    }
+
+    #[test]
+    fn sums_up_the_network() {
+        let value = |name: &str, attributes: &str, value: f64| {
+            let key = Key {
+                name: name.into(),
+                attributes: attributes.into(),
+                counter: false,
+            };
+            (key, value)
+        };
+        let loss = |target: &str, v| value("ping.loss", &format!("ping.target={target}"), v);
+        let all = [loss("gateway", 0.0), loss("dns", 1.0), loss("server", 0.2)];
+        assert_eq!(packet_loss(&all), Some(0.2));
+        assert_eq!(packet_loss(&all[..1]), Some(0.0));
+        assert_eq!(packet_loss(&[]), None);
+
+        let air = |radio: &str, active, busy| {
+            [("active", active), ("busy", busy)].map(|(state, v)| {
+                let attributes = format!("wifi.channel.state={state}\nwifi.radio={radio}");
+                value("wifi.channel.time", &attributes, v)
+            })
+        };
+        let before = [air("phy0", 100.0, 50.0), air("phy1", 900.0, 800.0)].concat();
+        // The second one has started over.
+        let now = [air("phy0", 160.0, 65.0), air("phy1", 10.0, 9.0)].concat();
+        assert_eq!(channel_use(&now, Some(&before)), Some(0.25));
+        assert_eq!(channel_use(&now, None), None);
     }
 
     #[test]

@@ -31,4 +31,4 @@ AGENT_VERSION=98.0.0 mise run agent package x86_64 1
 AGENT_VERSION=98.0.0 mise run agent package x86_64 2
 AGENT_VERSION=98.0.0.1 mise run agent package x86_64
 AGENT_VERSION=98.0.0 mise run tailscale x86_64
-RELEASED=$RELEASED cargo test --locked -p openwrt-mgmt-e2e --test vm -- --ignored --nocapture
+RELEASED=$RELEASED cargo test --locked -p openwrt-mgmt-e2e --test vm -- --ignored --nocapture --test-threads=1

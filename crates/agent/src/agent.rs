@@ -3,6 +3,7 @@
 use crate::conn::{Connection, Endpoint};
 use crate::identity::Identity;
 use crate::metrics::Collector;
+use crate::scan::Scanner;
 use crate::store::Store;
 use crate::tailscale::{self, Change, Step};
 use crate::{report, upgrade};
@@ -45,6 +46,7 @@ pub struct Agent {
     pub settle: Duration,
     pub upgrades: upgrade::Source,
     pub metrics: Collector,
+    pub scanner: Scanner,
     pub tailscale: tailscale::Manager,
 }
 
@@ -140,6 +142,9 @@ impl Agent {
                 connection.send_body(agent_message::Body::Report(Box::new(report)))?;
                 connection.send_body(agent_message::Body::Metrics(metrics))?;
             }
+            if let Some(found) = self.scanner.finish() {
+                connection.send_body(agent_message::Body::WifiScan(found))?;
+            }
             let message = connection.poll()?;
             if reported.is_some() && !works {
                 // An upgrade waits for this. Reports are where a new version may
@@ -161,6 +166,10 @@ impl Agent {
                 Some(Body::ReadWifi(_)) => {
                     let secrets = report::wifi_secrets(&self.store);
                     connection.send_body(agent_message::Body::WifiSecrets(secrets))?;
+                    continue;
+                }
+                Some(Body::ScanWifi(_)) => {
+                    self.scanner.start();
                     continue;
                 }
                 Some(Body::Upgrade(upgrade)) => {

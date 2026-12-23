@@ -203,8 +203,9 @@ current values, and the Helm chart has rules for alerts, so that the server does
 no internet traffic of its own, so it shows what goes over its Wi-Fi, and only gateways count towards a total.
 
 - **Radios:** noise, signal of the clients, packets sent again and lost, and what the channel is used for. Interference is the time it is busy
-  without the router or its clients. Not every driver can tell, so parts may be missing. Neighboring networks are not listed, because a scan
-  takes the radio off its channel and interrupts everyone.
+  without the router or its clients. Not every driver can tell, so parts may be missing.
+- **Networks nearby:** only when an editor asks, and not stored. A scan takes one radio after the other off its channel again and again,
+  for up to 40 seconds. It runs beside everything else on the router, so a change never waits for it.
 - **Clients:** signal, speed and loss of up to 64 per router, found by their address across all routers of a site. This also shows who was
   there and when, for 30 days.
 - **The way out:** 30 pings a minute to the gateway, the DNS server and our server. Routers talk to these anyway, so nobody else learns about
@@ -257,7 +258,7 @@ Status: works on the VM, with a wrong release and a power cut, and on real MIPS 
 Done when: a deliberately broken agent release stops at the first device and that device recovers.
 
 **4. Visibility.** Clients, leases, radio stats, alerts for offline and failed applies.
-Status: done, with charts of the last 30 days, a list of all clients, and alerts through Prometheus. Left: what real Wi-Fi drivers report about signal and interference.
+Status: done, with charts of the last 30 days, a list of all clients, and alerts through Prometheus. Signal and scans work with simulated radios on the VM. Left: what real Wi-Fi drivers report about them.
 
 **5. More users.** OIDC, roles per org/site, org UI, backup/restore drill, threat-model review.
 Status: Google login, orgs, roles and API keys work. Left: roles per site, the restore drill.
@@ -273,7 +274,7 @@ also works on an emulated big-endian MIPS with 128 MB of RAM and 8 MB of JFFS2, 
 - Portal: type checks and API tests in CI. No browser test in CI yet.
 - Renderer: golden files, settings in and UCI out.
 - Transaction: fault injection at every step, in CI against an OpenWrt VM.
-- Wi-Fi drivers: real hardware only. A VM will not catch these failures.
+- Wi-Fi: simulated radios on the VM show what the tools print. Drivers need real hardware.
 
 ## Open questions
 

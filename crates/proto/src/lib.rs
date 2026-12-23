@@ -68,8 +68,8 @@ pub static DESCRIPTORS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/descri
 /// 2 added `Report`, without which the server cannot configure a router, and
 /// `Upgrade`. 3 added `Section.patch` and `remove`, Tailscale, `ReadWifi` and
 /// versions such as 1.2.3.4. Older agents would misunderstand these, so they
-/// must not get them.
-pub const PROTOCOL_VERSION: u32 = 3;
+/// must not get them. 4 added `ScanWifi`, which older ones do not answer.
+pub const PROTOCOL_VERSION: u32 = 4;
 
 /// What OpenWrt's package of Tailscale needs on flash. It takes about half of
 /// this, but a full flash breaks more than Tailscale.

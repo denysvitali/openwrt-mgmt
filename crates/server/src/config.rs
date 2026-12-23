@@ -16,12 +16,19 @@ use axum::routing::{get, post, put};
 use axum::{Extension, Router};
 use openwrt_mgmt_proto::Message;
 use openwrt_mgmt_proto::portal::{
-    ApplyRequest, ConfigState, DeviceDetail, DiffLine, Metrics, PlannedChange, Preview, Revision,
-    RevisionState, Role, SaveSiteRequest, SiteDetail, SiteNetwork,
+    ApplyRequest, ConfigState, DeviceDetail, DiffLine, Metrics, Neighborhood, PlannedChange,
+    Preview, Revision, RevisionState, Role, SaveSiteRequest, SiteDetail, SiteNetwork,
 };
 use openwrt_mgmt_proto::settings::{DeviceSettings, Network, SiteSettings};
 use openwrt_mgmt_proto::v1::{Apply, Report};
 use std::collections::HashMap;
+use std::time::Duration;
+
+/// Since then, agents can look for other networks.
+const SCAN_PROTOCOL: i64 = 4;
+/// The router takes up to 42 seconds, the portal waits for 50, and many reverse
+/// proxies for 60.
+const SCAN_TIMEOUT: Duration = Duration::from_secs(45);
 
 pub fn routes() -> Router<App> {
     Router::new()
@@ -39,6 +46,7 @@ pub fn routes() -> Router<App> {
         )
         .route("/api/devices/{id}/cancel", post(cancel))
         .route("/api/devices/{id}/update", post(update_agent))
+        .route("/api/devices/{id}/scan", post(scan))
         .route("/api/devices/{id}/metrics/{hours}", get(metrics))
         .route(
             "/api/sites/{id}/clients/{mac}/metrics/{hours}",
@@ -443,6 +451,39 @@ async fn update_agent(State(app): State<App>, DeviceId(id): DeviceId) -> Result<
     updates::request(&app, id).await?;
     app.0.online.send(id, Event::Update);
     Ok(StatusCode::NO_CONTENT)
+}
+
+async fn scan(State(app): State<App>, DeviceId(id): DeviceId) -> Result<Proto<Neighborhood>> {
+    let (site, protocol): (i64, i64) =
+        sqlx::query_as("SELECT site_id, protocol_version FROM device WHERE id = $1")
+            .bind(id)
+            .fetch_one(&app.0.db)
+            .await?;
+    if !app.0.online.contains(id) {
+        return Err(refuse("The router is offline"));
+    }
+    if protocol < SCAN_PROTOCOL {
+        return Err(refuse("Update the agent on this router first"));
+    }
+    let (sender, answer) = tokio::sync::oneshot::channel();
+    app.0.online.send(id, Event::ScanWifi(sender));
+    let answer = tokio::time::timeout(SCAN_TIMEOUT, answer).await;
+    let scan = (answer.ok().and_then(|a| a.ok()))
+        .ok_or_else(|| refuse("The router did not answer in time, try again"))?;
+    let routers: Vec<i64> = sqlx::query_scalar("SELECT id FROM device WHERE site_id = $1")
+        .bind(site)
+        .fetch_all(&app.0.db)
+        .await?;
+    let mut own = HashMap::new();
+    for router in routers {
+        let report = app.0.online.report(router).unwrap_or_default();
+        let macs = report.devices.into_iter().map(|d| (d.mac, router));
+        own.extend(macs.filter(|(mac, _)| scan.networks.iter().any(|n| n.bssid == *mac)));
+    }
+    Ok(Proto(Neighborhood {
+        scan: Some(scan),
+        routers: own,
+    }))
 }
 
 async fn auto_update_on(State(app): State<App>, SiteId(id): SiteId) -> Result<StatusCode> {

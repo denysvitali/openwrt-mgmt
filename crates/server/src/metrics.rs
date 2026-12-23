@@ -99,6 +99,16 @@ async fn metrics(State(app): State<App>) -> Result<String, StatusCode> {
         "Of the hottest sensor.",
         &|p| summary(p)?.temperature,
     );
+    gauge(
+        "openwrt_mgmt_router_packet_loss_ratio",
+        "Lost on the way to the internet, from 0 to 1.",
+        &|p| summary(p)?.packet_loss,
+    );
+    gauge(
+        "openwrt_mgmt_router_wifi_channel_busy_ratio",
+        "Time the busiest channel of its radios is in use, from 0 to 1.",
+        &|p| summary(p)?.channel_use,
+    );
     Ok(out)
 }
 

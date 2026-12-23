@@ -6,8 +6,8 @@ use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade, close_
 use axum::response::Response;
 use openwrt_mgmt_proto::portal::{ReturnedClients, Summary};
 use openwrt_mgmt_proto::v1::{
-    AgentMessage, Challenge, Hello, ReadWifi, Report, Section, ServerMessage, Status, UpgradeStep,
-    Welcome, WifiSecrets, agent_message, option::Value, server_message,
+    AgentMessage, Challenge, Hello, ReadWifi, Report, ScanWifi, Section, ServerMessage, Status,
+    UpgradeStep, Welcome, WifiScan, WifiSecrets, agent_message, option::Value, server_message,
 };
 use openwrt_mgmt_proto::{Message as _, policy, signed_content};
 use ring::digest;
@@ -71,6 +71,8 @@ pub enum Event {
     Config,
     /// An admin moves its Wi-Fi to the site, which needs the passwords.
     ReadWifi(oneshot::Sender<WifiSecrets>),
+    /// An admin wants to know what other networks there are.
+    ScanWifi(oneshot::Sender<WifiScan>),
 }
 
 impl Online {
@@ -521,6 +523,17 @@ fn sanitize_state(report: &mut Report) {
     }
 }
 
+fn sanitize_scan(mut scan: WifiScan) -> WifiScan {
+    scan.networks.truncate(500);
+    for network in &mut scan.networks {
+        network.bssid = clean(&network.bssid).to_lowercase();
+        network.ssid = clean(&network.ssid);
+    }
+    scan.failed.truncate(16);
+    scan.failed.iter_mut().for_each(|f| *f = clean(f));
+    scan
+}
+
 /// Returns why the server ends the connection.
 async fn serve(
     app: &App,
@@ -549,6 +562,7 @@ async fn serve(
     let mut recorder = telemetry::Recorder::default();
     let mut uplink = String::new();
     let mut asked: Option<oneshot::Sender<WifiSecrets>> = None;
+    let mut scanning: Vec<oneshot::Sender<WifiScan>> = Vec::new();
     // Since the last tick of `seen`, which comes every minute.
     let mut reports = 0;
     loop {
@@ -591,6 +605,12 @@ async fn serve(
                             let _ = asked.send(secrets);
                         }
                     }
+                    Some(agent_message::Body::WifiScan(scan)) => {
+                        let scan = sanitize_scan(scan);
+                        for asked in scanning.drain(..) {
+                            let _ = asked.send(scan.clone());
+                        }
+                    }
                     Some(agent_message::Body::UpgradeProgress(progress)) if approved => {
                         app.0.online.set_upgrade_step(device, progress.step());
                     }
@@ -615,7 +635,15 @@ async fn serve(
                     asked = Some(answer);
                     send(socket, server_message::Body::ReadWifi(ReadWifi {})).await?;
                 }
-                Some(Event::ReadWifi(_)) => {}
+                Some(Event::ScanWifi(answer)) if approved => {
+                    scanning.retain(|a| !a.is_closed());
+                    // Everyone gets the result of the one that is running.
+                    if scanning.is_empty() {
+                        send(socket, server_message::Body::ScanWifi(ScanWifi {})).await?;
+                    }
+                    scanning.push(answer);
+                }
+                Some(Event::ReadWifi(_) | Event::ScanWifi(_)) => {}
                 Some(Event::Config) => check = approved && !busy,
                 None => return Ok("removed or connected again"),
             },

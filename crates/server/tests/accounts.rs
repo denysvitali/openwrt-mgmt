@@ -392,6 +392,7 @@ async fn orgs_cannot_reach_each_other(db: PgPool) {
         (Method::POST, format!("{device}/import")),
         (Method::POST, format!("{device}/cancel")),
         (Method::POST, format!("{device}/update")),
+        (Method::POST, format!("{device}/scan")),
         (Method::GET, format!("{device}/metrics/1")),
         (
             Method::GET,

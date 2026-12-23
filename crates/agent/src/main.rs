@@ -6,6 +6,7 @@ mod metrics;
 mod ping;
 mod radio;
 mod report;
+mod scan;
 mod store;
 mod system;
 mod tailscale;
@@ -114,6 +115,7 @@ fn start() -> Result<(), Box<dyn Error>> {
                 settle,
                 upgrades,
                 metrics,
+                scanner: Default::default(),
                 tailscale,
             }
             .run()

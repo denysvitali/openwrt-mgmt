@@ -19,6 +19,7 @@ import {
   LoginRequestSchema,
   MembersSchema,
   MetricsSchema,
+  NeighborhoodSchema,
   OverviewSchema,
   PreviewSchema,
   RestoreRequestSchema,
@@ -40,12 +41,17 @@ export function chooseOrg(id: bigint) {
   org = id;
 }
 
-async function send(method: string, path: string, body?: Uint8Array) {
+async function send(
+  method: string,
+  path: string,
+  body?: Uint8Array,
+  seconds = 20,
+) {
   const response = await fetch(`/api/${path}`, {
     method,
     headers: org ? { org: String(org) } : {},
     body: body as BodyInit | undefined,
-    signal: AbortSignal.timeout(20_000),
+    signal: AbortSignal.timeout(seconds * 1000),
   }).catch(() => {
     throw new Error("Cannot reach the server");
   });
@@ -165,6 +171,13 @@ export const restore = (device: bigint, number: bigint, overwrite: boolean) =>
 
 export const updateAgent = (device: bigint) =>
   send("POST", `devices/${device}/update`);
+
+export const scan = async (device: bigint) =>
+  read(
+    NeighborhoodSchema,
+    // Radios take their time.
+    await send("POST", `devices/${device}/scan`, undefined, 50),
+  );
 
 export const setAutoUpdate = (site: bigint, on: boolean) =>
   send(on ? "PUT" : "DELETE", `sites/${site}/auto-update`);

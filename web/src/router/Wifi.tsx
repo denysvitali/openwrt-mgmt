@@ -23,6 +23,7 @@ import { CanEdit, ErrorNotice, List, Section, Status, useAction } from "../ui";
 import { RadioCharts } from "../WifiCharts";
 import { one } from "./config";
 import { EntryList, save, type TabProps } from "./Edit";
+import { Scan } from "./Scan";
 
 const scalar = ({ options }: UciSection, name: string) => {
   const value = options.find((o) => o.name === name)?.value;
@@ -55,6 +56,7 @@ const BANDS: Record<
 
 export function Wifi(props: TabProps & { loadedAt?: Date }) {
   const { device, detail, loadedAt } = props;
+  const [scanning, setScanning] = useState(false);
   const accessPoints = detail.report?.accessPoints ?? [];
   const settings = detail.settings ?? create(DeviceSettingsSchema);
   return (
@@ -68,19 +70,40 @@ export function Wifi(props: TabProps & { loadedAt?: Date }) {
               : undefined
             : "The router is offline."
         }
+        action={
+          device.online &&
+          accessPoints.length > 0 && (
+            <Button
+              className="edits"
+              variant="default"
+              onClick={() => setScanning(true)}
+            >
+              Networks nearby
+            </Button>
+          )
+        }
       >
         <List
           items={accessPoints}
           id={(ap) => ap.interface}
           title="Name"
-          name={(ap) => ap.ssid}
+          name={(ap) => ap.ssid || ap.interface}
           icon={() => <IconWifi size={18} />}
           columns={[
-            { title: "Band", cell: (ap) => band(ap.frequencyMhz) },
+            {
+              title: "Band",
+              cell: ({ frequencyMhz }) =>
+                frequencyMhz ? (
+                  band(frequencyMhz)
+                ) : (
+                  // For example without a country, or while it looks for radar.
+                  <Status color="orange">Silent</Status>
+                ),
+            },
             {
               title: "Channel",
               cell: ({ channel, widthMhz }) =>
-                widthMhz ? `${channel}, ${widthMhz} MHz` : channel,
+                widthMhz ? `${channel}, ${widthMhz} MHz` : channel || "–",
             },
             { title: "Clients", cell: (ap) => ap.stations.length },
             {
@@ -98,6 +121,13 @@ export function Wifi(props: TabProps & { loadedAt?: Date }) {
           ]}
         />
       </Section>
+      {scanning && (
+        <Scan
+          device={device}
+          detail={detail}
+          onClose={() => setScanning(false)}
+        />
+      )}
       <RadioCharts device={device} loadedAt={loadedAt} />
       <Radios
         {...props}

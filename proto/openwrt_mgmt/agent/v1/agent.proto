@@ -15,6 +15,8 @@ message AgentMessage {
     UpgradeProgress upgrade_progress = 5;
     // Answers ReadWifi.
     WifiSecrets wifi_secrets = 6;
+    // Answers ScanWifi.
+    WifiScan wifi_scan = 7;
   }
 }
 
@@ -26,6 +28,8 @@ message ServerMessage {
     Welcome welcome = 4;
     Upgrade upgrade = 5;
     ReadWifi read_wifi = 6;
+    // Since protocol version 4.
+    ScanWifi scan_wifi = 7;
   }
 }
 
@@ -227,6 +231,31 @@ message ReadWifi {}
 
 message WifiSecrets {
   repeated Section networks = 1;
+}
+
+// Asks what other Wi-Fi networks there are. The radios leave their clients
+// again and again for up to 40 seconds, so this only happens when an admin wants it.
+message ScanWifi {}
+
+message WifiScan {
+  // The strongest first.
+  repeated HeardNetwork networks = 1;
+  // Interfaces of radios that could not do it, such as those that have to watch
+  // their channel for radar.
+  repeated string failed = 2;
+}
+
+message HeardNetwork {
+  string bssid = 1;
+  // Empty if it is hidden.
+  string ssid = 2;
+  uint32 frequency_mhz = 3;
+  int32 signal_dbm = 4;
+  bool encrypted = 5;
+  // What some networks tell about themselves: how many devices use them, and how
+  // much of the time their channel is in use, from 0 to 1.
+  optional uint32 stations = 6;
+  optional double channel_use = 7;
 }
 
 // Asks the router to replace its agent with a newer release. The router gets it

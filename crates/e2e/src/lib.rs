@@ -2,8 +2,8 @@
 
 use openwrt_mgmt_proto::Message as _;
 use openwrt_mgmt_proto::v1::{
-    AgentMessage, Apply, Challenge, Confirm, Option as ConfigOption, Report, Section,
-    ServerMessage, Status, Upgrade, UpgradeStep, Welcome, agent_message, option::Value,
+    AgentMessage, Apply, Challenge, Confirm, Option as ConfigOption, Report, ScanWifi, Section,
+    ServerMessage, Status, Upgrade, UpgradeStep, Welcome, WifiScan, agent_message, option::Value,
     server_message::Body,
 };
 use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
@@ -24,6 +24,8 @@ struct State {
     report: Option<Report>,
     upgrade: Option<String>,
     steps: Vec<UpgradeStep>,
+    scan: bool,
+    scanned: Option<WifiScan>,
 }
 
 /// Sends the desired revision to an agent that does not have it, and confirms
@@ -66,6 +68,19 @@ impl FakeServer {
     /// Tells the agent once to upgrade.
     pub fn upgrade(&self, version: &str) {
         self.state.lock().unwrap().upgrade = Some(version.into());
+    }
+
+    /// Has the agent look for other Wi-Fi networks.
+    pub fn scan(&self, timeout: Duration) -> WifiScan {
+        self.state.lock().unwrap().scan = true;
+        let deadline = Instant::now() + timeout;
+        loop {
+            if let Some(found) = self.state.lock().unwrap().scanned.take() {
+                return found;
+            }
+            assert!(Instant::now() < deadline, "no answer to a scan");
+            sleep(Duration::from_millis(50));
+        }
     }
 
     /// The steps of upgrades so far.
@@ -158,6 +173,10 @@ fn serve(
                         state.lock().unwrap().report = Some(*report);
                         continue;
                     }
+                    Some(agent_message::Body::WifiScan(scan)) => {
+                        state.lock().unwrap().scanned = Some(scan);
+                        continue;
+                    }
                     Some(agent_message::Body::UpgradeProgress(progress)) => {
                         state.lock().unwrap().steps.push(progress.step());
                         continue;
@@ -176,6 +195,9 @@ fn serve(
         let upgrade = state.lock().unwrap().upgrade.take();
         if let Some(version) = upgrade {
             send(&mut ws, Body::Upgrade(Upgrade { version }))?;
+        }
+        if std::mem::take(&mut state.lock().unwrap().scan) {
+            send(&mut ws, Body::ScanWifi(ScanWifi {}))?;
         }
         let body = {
             let state = state.lock().unwrap();

@@ -445,6 +445,89 @@ fn apply(revision: u64, cut_wan: bool) -> Apply {
     }
 }
 
+/// With simulated radios, but the real tools and drivers' interface: two access
+/// points, and a third radio as a client of the first.
+#[test]
+#[ignore = "needs QEMU and an image, use `mise run e2e`"]
+fn measures_wifi() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let images = root.join(".cache/openwrt");
+    let dir = tempfile::tempdir().unwrap();
+    let disk = dir.path().join("disk.img");
+    fs::copy(images.join("rootfs.img"), &disk).unwrap();
+    let file = File::options().write(true).open(&disk).unwrap();
+    file.set_len(DISK_SIZE).unwrap();
+    let server = FakeServer::start(HOST);
+    let boot = || Vm::boot(&images.join("kernel"), &disk);
+    let mut vm = boot();
+    vm.eventually("ifstatus wan | grep '\"up\": true'");
+    vm.eventually("apk update && apk add kmod-mac80211-hwsim iw wpad-basic-mbedtls");
+    vm.ok("echo mac80211_hwsim radios=3 > /etc/modules.d/mac80211-hwsim");
+    vm.ok("rmmod mac80211_hwsim; insmod mac80211_hwsim radios=3");
+    vm.eventually("wifi config; uci get wireless.default_radio2");
+    for (radio, channel) in [(0, 1), (1, 6), (2, 1)] {
+        for option in [
+            // Without a country, they stay silent.
+            format!("radio{radio}.country=CH"),
+            format!("radio{radio}.band=2g"),
+            format!("radio{radio}.htmode=HT20"),
+            format!("radio{radio}.channel={channel}"),
+            format!("default_radio{radio}.disabled=0"),
+            format!("default_radio{radio}.encryption=none"),
+            format!("default_radio{radio}.ssid='Café {}'", channel),
+        ] {
+            vm.ok(&format!("uci set wireless.{option}"));
+        }
+    }
+    vm.ok("uci set wireless.default_radio2.mode=sta");
+    vm.ok("uci delete wireless.default_radio2.network");
+    vm.ok("uci commit wireless");
+    install(&mut vm, &root, &server, RELEASE);
+    // OpenWrt only notices new Wi-Fi packages when it starts.
+    vm.eventually("[ \"$(readlink /overlay/.fs_state)\" = 2 ]");
+    vm.run("poweroff");
+    vm.process.wait().unwrap();
+    let mut vm = boot();
+
+    let has_client = |r: &Report| {
+        let mut stations = r.access_points.iter().flat_map(|a| &a.stations);
+        r.access_points.len() == 2 && stations.any(|s| s.signal_dbm < 0 && s.rx_bitrate > 0)
+    };
+    let report = server.wait_for_report(APPLY, has_client);
+    let mut names: Vec<_> = report.access_points.iter().collect();
+    names.sort_by_key(|a| a.channel);
+    let names: Vec<_> = names.iter().map(|a| (a.ssid.as_str(), a.channel)).collect();
+    assert_eq!(names, [("Café 1", 1), ("Café 6", 6)]);
+    assert!(report.access_points.iter().all(|a| a.width_mhz == 20));
+    assert!(
+        report
+            .access_points
+            .iter()
+            .all(|a| a.transmit_power_dbm > 0.0)
+    );
+
+    // Each hears the other one.
+    let found = server.scan(COMMAND);
+    assert!(found.failed.is_empty(), "{found:?}");
+    let mut heard: Vec<_> = found.networks.iter().collect();
+    heard.sort_by_key(|n| n.frequency_mhz);
+    let heard: Vec<_> = (heard.iter())
+        .map(|n| (n.ssid.as_str(), n.frequency_mhz, n.encrypted))
+        .collect();
+    assert_eq!(heard, [("Café 1", 2412, false), ("Café 6", 2437, false)]);
+    // And the client is still there, or back.
+    // This driver only measures channels while it scans.
+    let is_measured = |r: &Report| {
+        let mut surveys = r.access_points.iter().filter_map(|a| a.survey);
+        surveys.any(|s| s.noise_dbm == Some(-92) && s.active_ms > Some(0))
+    };
+    server.wait_for_report(APPLY, |r| has_client(r) && is_measured(r));
+    println!(
+        "{}",
+        vm.run("grep VmRSS /proc/$(pidof openwrt-mgmt-agent)/status")
+    );
+}
+
 fn install(vm: &mut Vm, root: &Path, server: &FakeServer, version: &str) {
     // The first boot formats the overlay, and the network is up long after the prompt.
     vm.download("/etc/mgmt-ca.pem", server.ca_pem.clone().into_bytes());

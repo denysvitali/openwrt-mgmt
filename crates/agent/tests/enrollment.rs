@@ -10,7 +10,7 @@ use openwrt_mgmt_proto::Message;
 use openwrt_mgmt_proto::portal::apply_request::Item;
 use openwrt_mgmt_proto::portal::{
     AddSiteRequest, AgentUpdate, ApplyRequest, ConfigState, Device, DeviceDetail, EnrollmentToken,
-    Import, ImportRequest, LoginRequest, Metrics, Overview, Preview, RestoreRequest,
+    Import, ImportRequest, LoginRequest, Metrics, Neighborhood, Overview, Preview, RestoreRequest,
     RevisionDetail, RevisionState, SaveSiteRequest, Series, SiteDetail,
 };
 use openwrt_mgmt_proto::settings::{
@@ -374,6 +374,7 @@ async fn portal_is_closed_to_strangers(db: PgPool) {
             (Method::GET, "/api/devices/1/revisions/1"),
             (Method::POST, "/api/devices/1/revisions/1/restore"),
             (Method::POST, "/api/devices/1/update"),
+            (Method::POST, "/api/devices/1/scan"),
             (Method::GET, "/api/devices/1/metrics/1"),
             (Method::GET, "/api/sites/1/clients/x/metrics/1"),
             (Method::PUT, "/api/sites/1/auto-update"),
@@ -947,6 +948,12 @@ dev) printf 'phy#1
 \t\ttype AP
 \t\tchannel 36 (5180 MHz), width: 80 MHz, center1: 5210 MHz
 ' ;;
+*scan*) printf 'BSS 02:00:00:00:00:09(on phy1-ap0)
+\tfreq: 5180.0
+\tcapability: ESS Privacy (0x0011)
+\tsignal: -70.00 dBm
+\tSSID: Next door
+' ;;
 *survey*) printf 'Survey data from phy1-ap0
 \tfrequency:\t\t\t5180 MHz [in use]
 \tnoise:\t\t\t\t-92 dBm
@@ -977,7 +984,16 @@ async fn metrics_are_kept_for_a_while(db: PgPool) {
         summary.uptime_secs > 0.0 && summary.memory_total > 0.0
     };
     server.wait(|all| all.iter().any(known)).await;
+    let path = format!("/api/devices/{id}/scan");
+    let found: Neighborhood = decode(server.send(Method::POST, &path, ()).await).await;
+    let networks = found.scan.unwrap().networks;
+    assert_eq!(networks.len(), 1);
+    assert_eq!(networks[0].ssid, "Next door");
+    assert!(found.routers.is_empty());
     agent.stop();
+    server.wait(|all| all.iter().all(|d| !d.online)).await;
+    let offline = server.send(Method::POST, &path, ()).await;
+    assert_eq!(offline.status(), StatusCode::BAD_REQUEST);
 
     // The same counters a minute earlier, and something too old.
     for table in ["sample", "client_sample"] {
