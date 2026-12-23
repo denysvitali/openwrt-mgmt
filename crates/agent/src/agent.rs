@@ -17,7 +17,10 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread::sleep;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// For all addresses of the server. If there is more than one, the first gets half.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
+/// How long the server may take to answer after that.
+const WELCOME_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_BACKOFF: Duration = Duration::from_secs(60);
 /// Between releases, `mise run agent` gives it a version that Cargo has no room for.
 pub const VERSION: &str = match option_env!("AGENT_VERSION") {
@@ -276,7 +279,7 @@ impl Agent {
             let greeted = (self.endpoint)
                 .connect(left.min(CONNECT_TIMEOUT), &self.identity, status)
                 .and_then(|mut connection| {
-                    let deadline = Instant::now() + CONNECT_TIMEOUT;
+                    let deadline = Instant::now() + WELCOME_TIMEOUT;
                     while Instant::now() < deadline {
                         if let Some(Body::Welcome(_)) = connection.poll()? {
                             return Ok(connection);

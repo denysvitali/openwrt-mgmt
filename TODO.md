@@ -32,8 +32,6 @@ Found by reading and checked in the code, but not reproduced. Each starts with a
       to the router itself, a WAN zone that accepts everything, and guests who reach the LAN.
 - [ ] **After restoring a backup, the portal may say that nothing is to apply** (S). `fleet::plan` never compares `applied_revision` of the
       router with the newest revision in the database. If they differ, treat what the router has as unknown.
-- [ ] **One bad address of the server keeps routers away** (S, agent). `conn.rs` tries the next address only if TCP fails, not if TLS does.
-      Behind a broken IPv6 line, a router with working IPv4 stays offline. An address works once the challenge arrived, within one deadline for all.
 - [ ] **Importing a Wi-Fi drops its protections silently** (S, agent). A MAC filter, passwords per device or a client limit are not even
       reported. Refuse the first two, and list the rest as not taken over.
 - [ ] **Edits made on the router while a config is staged get lost** (S, agent). `store.rs` reads a file, writes copies, then renames over it.
