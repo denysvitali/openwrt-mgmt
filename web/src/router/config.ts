@@ -54,6 +54,9 @@ export const same = (a: string[] = [], b: string[] = []) =>
 const equal = (a: Uint8Array, b: Uint8Array) =>
   a.length > 0 && a.length === b.length && a.every((byte, i) => byte === b[i]);
 
+/** What the server calls the sections it creates. `mgmt` is not one of them. */
+const FROM_SITE = /^mg([bzfldeh]?\d+|w\d+_\w+|t[ziow])$/;
+
 const isAbout = (edit: Edit, section: Section) =>
   section.name
     ? edit.name === section.name
@@ -95,7 +98,7 @@ export function entries(
       edit,
       values,
       hidden: section.options.filter((o) => o.hidden).map((o) => o.name),
-      fromSite: /^mg(?!x)/.test(section.name),
+      fromSite: FROM_SITE.test(section.name),
       state: removed ? "removed" : changed ? "changed" : undefined,
     };
   });
@@ -229,8 +232,28 @@ export function remove(
 }
 
 /** Names that settings refer to, without those that are about to go. */
-export const names = (detail: DeviceDetail, type: "interface" | "zone") =>
+export const names = (
+  detail: DeviceDetail,
+  type: "interface" | "zone",
+  only: (entry: Entry) => boolean = () => true,
+) =>
   entries(detail, type === "zone" ? "firewall" : "network", type)
-    .filter((e) => e.state !== "removed" && e.name !== "loopback")
+    .filter((e) => e.state !== "removed" && e.name !== "loopback" && only(e))
     .map((e) => (type === "zone" ? one(e, "name") : e.name))
     .filter((name) => name);
+
+/** What this router calls its LAN. It comes first in the list. */
+export const lanOf = ({ networks }: DeviceDetail) =>
+  networks[0]?.interface ?? "lan";
+
+/** The firewall zones of the LAN and of the internet, to start with. */
+export function mainZones(detail: DeviceDetail) {
+  const zones = entries(detail, "firewall", "zone");
+  const lan = zones.find((z) =>
+    one(z, "network").split(" ").includes(lanOf(detail)),
+  );
+  const wan =
+    zones.find((z) => one(z, "name") === "wan") ??
+    zones.find((z) => isOn(one(z, "masq"), false));
+  return { lan: one(lan, "name") || "lan", wan: one(wan, "name") || "wan" };
+}

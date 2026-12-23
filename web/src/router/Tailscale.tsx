@@ -29,15 +29,15 @@ import {
 } from "../../gen/openwrt_mgmt/agent/v1/agent_pb";
 import {
   ErrorNotice,
+  Facts,
   FormDialog,
   List,
   Section,
   Status,
   useAction,
 } from "../ui";
-import { entries, one } from "./config";
+import { entries, lanOf, one } from "./config";
 import { save, type TabProps } from "./Edit";
-import { Facts } from "./System";
 
 const STATES: Record<string, [string, string]> = {
   Running: ["green", "Connected"],
@@ -256,12 +256,15 @@ function Login({ status }: { status: TailscaleStatus }) {
 
 /** The LAN as others have to know it, for example 192.168.1.0/24. */
 function lanNetwork({ detail }: TabProps) {
+  const name = lanOf(detail);
   const lan = entries(detail, "network", "interface").find(
-    (e) => e.name === "lan",
+    (e) => e.name === name,
   );
-  const address = one(lan, "ipaddr").includes("/")
-    ? one(lan, "ipaddr").split(" ")[0]
-    : detail.report?.lanAddress;
+  const now = detail.report?.interfaces.find((i) => i.name === name);
+  // With its size in the config, or as it is right now.
+  const address = [one(lan, "ipaddr").split(" ")[0], ...(now?.addresses ?? [])]
+    // IPv6 would not fit below.
+    .find((a) => /^[\d.]+\/\d+$/.test(a ?? ""));
   const [ip, size] = (address ?? "").split("/");
   const parts = (ip ?? "").split(".").map(Number);
   const prefix = Number(size);

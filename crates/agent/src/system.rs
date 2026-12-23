@@ -7,8 +7,10 @@ use openwrt_mgmt_proto::v1::{
     InstalledPackage, Interface, Neighbor, NetworkDevice, Package, Report, Service, System,
 };
 use serde_json::Value;
-use std::collections::BTreeSet;
-use std::fs;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{self, DirEntry, File};
+use std::io::Read;
+use std::path::Path;
 
 /// Wi-Fi is reported on its own.
 const CONFIG: [&str; 4] = ["network", "firewall", "dhcp", "system"];
@@ -36,6 +38,7 @@ pub fn collect(store: &Store, report: &mut Report) {
     report.interfaces = interfaces(&ubus("network.interface", "dump"));
     report.devices = devices(&ubus("network.device", "status"));
     report.neighbors = neighbors(&read("/proc/net/arp"));
+    locate(&mut report.neighbors, &bridges(Path::new("/sys/class/net")));
     report.services = services(&ubus("service", "list"));
     report.packages = packages(&read("/lib/apk/db/installed"));
 }
@@ -152,10 +155,90 @@ fn neighbors(arp: &str) -> Vec<Neighbor> {
             ip: ip.into(),
             mac: mac.into(),
             device: device.into(),
+            ..Default::default()
         })
     };
     let lines = arp.lines().skip(1);
     lines.filter_map(neighbor).take(MAX_ENTRIES).collect()
+}
+
+struct Bridge {
+    /// Itself, and the VLANs on top of it.
+    devices: BTreeSet<String>,
+    /// The port of each MAC address it heard in the last minutes.
+    heard: BTreeMap<String, String>,
+}
+
+fn bridges(devices: &Path) -> Vec<Bridge> {
+    let entries = |dir: &Path| fs::read_dir(dir).into_iter().flatten().flatten();
+    let name = |entry: &DirEntry| entry.file_name().into_string().ok();
+    let bridge = |entry: DirEntry| {
+        let dir = entry.path();
+        let table = read_table(File::open(dir.join("brforward")).ok()?);
+        let port = |port: DirEntry| {
+            let number = fs::read_to_string(port.path().join("port_no")).ok()?;
+            let number = u16::from_str_radix(number.trim().strip_prefix("0x")?, 16);
+            Some((number.ok()?, name(&port)?))
+        };
+        let ports = entries(&dir.join("brif")).filter_map(port).collect();
+        let above = entries(&dir).filter_map(|e| Some(name(&e)?.strip_prefix("upper_")?.into()));
+        Some(Bridge {
+            devices: above.chain(name(&entry)).collect(),
+            heard: heard(&table, &ports),
+        })
+    };
+    entries(devices).filter_map(bridge).collect()
+}
+
+/// The kernel only gives out whole entries, so the size of the buffer matters.
+fn read_table(mut file: impl Read) -> Vec<u8> {
+    let mut table = Vec::new();
+    let mut buffer = [0; 4096];
+    while let Ok(size @ 1..) = file.read(&mut buffer) {
+        table.extend_from_slice(&buffer[..size]);
+    }
+    table
+}
+
+/// Has 16 bytes per address, `struct __fdb_entry` of Linux: the address, the
+/// port, whether it is the bridge's own, its age, and the rest of the port.
+fn heard(table: &[u8], ports: &BTreeMap<u16, String>) -> BTreeMap<String, String> {
+    let entry = |entry: &[u8; 16]| {
+        let port = ports.get(&u16::from_le_bytes([entry[6], entry[12]]))?;
+        let mac: Vec<String> = entry[..6].iter().map(|b| format!("{b:02x}")).collect();
+        (entry[7] == 0).then(|| (mac.join(":"), port.clone()))
+    };
+    table.as_chunks().0.iter().filter_map(entry).collect()
+}
+
+/// Adds where the bridges heard each neighbor, and those they heard besides.
+fn locate(neighbors: &mut Vec<Neighbor>, bridges: &[Bridge]) {
+    fn port<'a>(bridges: &'a [Bridge], device: &str, mac: &str) -> Option<&'a str> {
+        let bridge = bridges.iter().find(|b| b.devices.contains(device))?;
+        let own = bridge.heard.get(mac)?;
+        // It can be a VLAN of another bridge.
+        Some(port(bridges, own, mac).unwrap_or(own))
+    }
+    let mut known = BTreeSet::new();
+    for neighbor in neighbors.iter_mut() {
+        if let Some(port) = port(bridges, &neighbor.device, &neighbor.mac) {
+            neighbor.port = port.into();
+            known.insert(neighbor.mac.clone());
+        } else {
+            neighbor.silent = (bridges.iter()).any(|b| b.devices.contains(&neighbor.device));
+        }
+    }
+    for bridge in bridges {
+        for (mac, own) in &bridge.heard {
+            if neighbors.len() < MAX_ENTRIES && known.insert(mac.clone()) {
+                neighbors.push(Neighbor {
+                    mac: mac.clone(),
+                    port: port(bridges, own, mac).unwrap_or(own).into(),
+                    ..Default::default()
+                });
+            }
+        }
+    }
 }
 
 fn services(list: &Value) -> Vec<Service> {
@@ -244,6 +327,60 @@ mod tests {
         assert_eq!((found[1].rx_bytes, found[2].speed), (7, 0));
         // Without ubus.
         assert!(interfaces(&Value::Null).is_empty() && devices(&Value::Null).is_empty());
+    }
+
+    #[test]
+    fn knows_where_neighbors_are() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |path: &str, content: &[u8]| {
+            let path = dir.path().join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, content).unwrap();
+        };
+        let entry =
+            |mac: u8, port: u8, own: u8| [2, 0, 0, 0, 0, mac, port, own, 9, 9, 9, 9, 0, 0, 0, 0];
+        // A bridge on a VLAN of the other one, like for a network of the site.
+        write(
+            "br-lan/brforward",
+            &[entry(1, 2, 0), entry(2, 1, 0), entry(9, 1, 1)].concat(),
+        );
+        write("br-lan/brif/lan1/port_no", b"0x1\n");
+        write("br-lan/brif/lan2/port_no", b"0x2\n");
+        write("br-lan/upper_br-lan.20/x", b"");
+        write(
+            "br-guest/brforward",
+            &[entry(1, 1, 0), entry(3, 10, 0)].concat(),
+        );
+        write("br-guest/brif/br-lan.20/port_no", b"0x1\n");
+        write("br-guest/brif/phy0-ap1/port_no", b"0xa\n");
+        write("lan1/address", b"02:00:00:00:00:09\n");
+
+        let neighbor = |mac: u8, device: &str| Neighbor {
+            ip: format!("192.168.1.{mac}"),
+            mac: format!("02:00:00:00:00:{mac:02x}"),
+            device: device.into(),
+            ..Default::default()
+        };
+        let mut found = vec![
+            neighbor(1, "br-guest"),
+            neighbor(4, "br-lan.20"),
+            neighbor(5, "eth1"),
+        ];
+        locate(&mut found, &bridges(dir.path()));
+        let found: Vec<_> = (found.iter())
+            .map(|n| (&n.mac[15..], n.ip.is_empty(), n.port.as_str(), n.silent))
+            .collect();
+        assert_eq!(
+            found[..3],
+            [
+                ("01", false, "lan2", false),
+                ("04", false, "", true),
+                ("05", false, "", false)
+            ]
+        );
+        assert_eq!(found.len(), 5, "{found:?}");
+        assert!(found.contains(&("02", true, "lan1", false)));
+        assert!(found.contains(&("03", true, "phy0-ap1", false)));
     }
 
     #[test]

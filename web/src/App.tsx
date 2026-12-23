@@ -20,6 +20,7 @@ import {
 import {
   IconCheck,
   IconCloudOff,
+  IconDevices,
   IconLock,
   IconLogout,
   IconMapPin,
@@ -44,6 +45,7 @@ import {
 } from "../gen/openwrt_mgmt/portal/v1/portal_pb";
 import { type Adding, AddRouter } from "./AddRouter";
 import * as api from "./api";
+import { Clients } from "./Clients";
 import { Devices } from "./Devices";
 import { Login } from "./Login";
 import { Router } from "./router/Router";
@@ -57,6 +59,7 @@ const POLL_MS = 5000;
 const SKELETON_DELAY_MS = 300;
 const PAGES = [
   { page: "routers", title: "Routers", icon: IconRouter },
+  { page: "clients", title: "Clients", icon: IconDevices },
   { page: "sites", title: "Sites", icon: IconMapPin },
   { page: "settings", title: "Settings", icon: IconSettings },
 ] as const;
@@ -235,7 +238,7 @@ function Portal({
     await refresh();
   };
 
-  function content({ sites, devices, latestAgent }: Overview) {
+  function content({ sites, devices, rollingAgent }: Overview) {
     if (view.page === "settings" && org.role === Role.ADMIN)
       return (
         <Settings
@@ -254,21 +257,30 @@ function Portal({
             device={device}
             tab={view.tab}
             loadedAt={loadedAt}
-            latest={latestAgent}
             act={act}
           />
         );
-      if (view.page === "sites" && sites.some((s) => s.id === view.id))
+      const site = sites.find((s) => s.id === view.id);
+      if (view.page === "sites" && site)
         return (
           <SitePage
-            key={view.id}
-            id={view.id}
-            autoUpdate={sites.some((s) => s.id === view.id && s.autoUpdate)}
-            devices={devices.filter((d) => d.siteId === view.id)}
+            key={site.id}
+            site={site}
+            rollingAgent={rollingAgent}
+            devices={devices.filter((d) => d.siteId === site.id)}
             act={act}
           />
         );
     }
+    if (view.page === "clients")
+      return (
+        <Clients
+          sites={sites}
+          devices={devices}
+          loadedAt={loadedAt}
+          act={act}
+        />
+      );
     return view.page === "sites" ? (
       <Sites
         sites={sites}
@@ -576,7 +588,9 @@ function useView() {
     () => location.hash,
   );
   const [, page, id, tab] =
-    /^#(sites|routers|settings)(?:\/(\d+)(?:\/([a-z]+))?)?$/.exec(hash) ?? [];
+    /^#(sites|routers|clients|settings)(?:\/(\d+)(?:\/([a-z]+))?)?$/.exec(
+      hash,
+    ) ?? [];
   return {
     page: (page ?? "routers") as Page,
     id: id ? BigInt(id) : undefined,

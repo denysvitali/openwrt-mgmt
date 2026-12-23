@@ -1,28 +1,33 @@
-//! Moves what a router has itself to the settings of its site.
+//! Brings what a router has itself to the settings of its site.
 //!
-//! The router's own version is only turned off, except for fixed addresses,
-//! which have no switch. Like all settings, this reaches the router once an
-//! admin applies it: both happen in one step there, or not at all.
+//! Its networks stay as they are. The site only learns about them, so that
+//! access points can offer them too. Wi-Fi and fixed addresses move: the
+//! router's own version is turned off, or removed if it has no switch. Like all
+//! settings, this reaches the router once an admin applies it, and then the new
+//! version comes in the same step as the old one goes.
 
 use crate::auth::DeviceId;
 use crate::config::{load_device, load_site};
 use crate::device::Event;
 use crate::http::{Body, Proto, Result, refuse};
+use crate::own::{Own, is_from_site};
 use crate::render::{Subnet, is_off, mac, scalar, values};
 use crate::{App, edits, fleet, render};
 use axum::extract::State;
 use axum::http::StatusCode;
 use openwrt_mgmt_proto::portal::{Import, ImportItem, ImportKind, ImportRequest};
 use openwrt_mgmt_proto::settings::{
-    Action, Band, DeviceSettings, Edit, Network, Reservation, Security, SiteSettings, Wifi,
+    Action, DeviceSettings, Edit, Network, OwnNetwork, Radio, Reservation, Security, SiteSettings,
+    Wifi,
 };
 use openwrt_mgmt_proto::v1::{Option as UciOption, Report, Section, WifiSecrets, option::Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// Something the router has, and what becomes of it.
+/// Something the router has, and what becomes of it. Without an id, the site
+/// does not have it yet.
 struct Found<'a> {
     item: ImportItem,
     what: What<'a>,
@@ -30,8 +35,8 @@ struct Found<'a> {
 
 enum What<'a> {
     Country(String),
-    /// With the id of the site's own one, if it has it already.
-    Network(&'a Section, Network),
+    /// With what the router calls it.
+    Network(&'a str, Network),
     /// One section per radio.
     Wifi(Vec<&'a Section>, Wifi),
     Reservation(&'a Section, Reservation),
@@ -40,7 +45,7 @@ enum What<'a> {
 impl<'a> Found<'a> {
     fn new(kind: ImportKind, id: &str, name: &str, detail: String, what: What<'a>) -> Self {
         let item = ImportItem {
-            key: format!("{} {id}", kind.as_str_name()),
+            key: key(kind, id),
             kind: kind.into(),
             name: name.into(),
             detail,
@@ -50,108 +55,132 @@ impl<'a> Found<'a> {
     }
 }
 
-fn find<'a>(site: &SiteSettings, device: &DeviceSettings, router: &'a Report) -> Vec<Found<'a>> {
+fn key(kind: ImportKind, id: &str) -> String {
+    format!("{} {id}", kind.as_str_name())
+}
+
+pub fn wifi_key(ssid: &str) -> String {
+    key(ImportKind::Wifi, ssid)
+}
+
+/// The router's own Wi-Fi networks that are on the air, by name. The others are
+/// leftovers, such as the default one.
+fn own_wifi<'a>(own: &Own<'a>) -> BTreeMap<&'a str, Vec<&'a Section>> {
+    let radios = &own.router.radios;
+    let is_on = |s: &&Section| {
+        let on = values(s, "device");
+        let mut radios = radios.iter().filter(|r| on.contains(&&*r.name));
+        !is_off(s) && ["", "ap"].contains(&scalar(s, "mode")) && radios.any(|r| !is_off(r))
+    };
+    let mut by_name: BTreeMap<&str, Vec<&Section>> = BTreeMap::new();
+    let all = own.router.other_wifi.iter();
+    for section in all.filter(|s| is_new(own, "wireless", s) && is_on(s)) {
+        let name = scalar(section, "ssid");
+        by_name.entry(name).or_default().push(section);
+    }
+    by_name
+}
+
+/// Neither from the site nor changed by an admin.
+fn is_new(own: &Own, package: &str, section: &Section) -> bool {
+    !is_from_site(&section.name) && !edits::has(own.device, package, section)
+}
+
+fn find<'a>(site: &SiteSettings, own: &'a Own) -> Vec<Found<'a>> {
     let mut found = Vec::new();
-    let country = router.radios.iter().map(|r| scalar(r, "country"));
+    let country = own.router.radios.iter().map(|r| scalar(r, "country"));
     let country = country.into_iter().find(|c| !c.is_empty());
     if let Some(country) = country.filter(|c| site.country.is_empty() && *c != "00") {
         let what = What::Country(country.into());
         let detail = "Country for Wi-Fi".into();
         found.push(Found::new(ImportKind::Country, "", country, detail, what));
     }
-    let is_new = |package: &str, section: &&Section| {
-        !section.name.starts_with("mg") && !edits::has(device, package, section)
-    };
-    let networks = edits::sections(router, "network").filter(|s| s.r#type == "interface");
-    found.extend(
-        networks
-            .filter(|s| is_new("network", s) && !is_off(s))
-            .filter_map(|s| network(site, router, s)),
-    );
-    // Those that are not on the air are leftovers, such as the default one.
-    let is_on = |s: &&Section| {
-        let radios = values(s, "device");
-        let mut radios = router.radios.iter().filter(|r| radios.contains(&&*r.name));
-        !is_off(s) && ["", "ap"].contains(&scalar(s, "mode")) && radios.any(|r| !is_off(r))
-    };
-    let mut by_name: BTreeMap<&str, Vec<&Section>> = BTreeMap::new();
-    for section in (router.other_wifi.iter()).filter(|s| is_new("wireless", s) && is_on(s)) {
-        by_name
-            .entry(scalar(section, "ssid"))
-            .or_default()
-            .push(section);
-    }
-    found.extend(
-        by_name
-            .into_iter()
-            .map(|(ssid, sections)| wifi(site, router, ssid, sections)),
-    );
-    let hosts = edits::sections(router, "dhcp").filter(|s| s.r#type == "host");
-    found.extend(
-        hosts
-            .filter(|s| is_new("dhcp", s))
-            .filter_map(|s| reservation(site, s)),
-    );
+    let networks: Vec<Found> = own
+        .interfaces()
+        .filter_map(|s| network(site, own, s))
+        .collect();
+    let importable: Vec<&str> = (networks.iter())
+        .filter(|f| f.item.problem.is_empty())
+        .map(|f| f.item.name.as_str())
+        .collect();
+    let wifi = own_wifi(own).into_iter();
+    let wifi: Vec<Found> = wifi
+        .map(|(ssid, sections)| wifi_network(site, own, ssid, sections, &importable))
+        .collect();
+    let hosts = edits::sections(own.router, "dhcp").filter(|s| s.r#type == "host");
+    let hosts = hosts.filter(|s| is_new(own, "dhcp", s));
+    found.extend(networks);
+    found.extend(wifi);
+    found.extend(hosts.filter_map(|s| reservation(site, s)));
     found
 }
 
-fn network<'a>(site: &SiteSettings, router: &Report, section: &'a Section) -> Option<Found<'a>> {
-    let own = ["lan", "wan", "wan6", "loopback"].contains(&section.name.as_str());
-    if own || scalar(section, "proto") != "static" {
+fn network<'a>(site: &SiteSettings, own: &Own, section: &'a Section) -> Option<Found<'a>> {
+    let name = section.name.as_str();
+    let uplink = &own.router.uplink_device;
+    // The way to the internet is not for the site.
+    let is_uplink = ["loopback", "wan", "wan6"].contains(&name)
+        || !scalar(section, "gateway").is_empty()
+        || !uplink.is_empty() && scalar(section, "device") == uplink;
+    let normal = ["static", "dhcp", "none"].contains(&scalar(section, "proto"));
+    if is_uplink || !normal || own.id(name).is_some() {
         return None;
     }
-    let address = edits::address(section)?;
-    let subnet = Subnet::parse(&address)?;
-    let device = scalar(section, "device");
-    // The VLAN is in the name of the device, or of a port of the bridge.
-    let vlan_of = |name: &str| {
-        name.rsplit_once('.')
-            .and_then(|(_, vlan)| vlan.parse().ok())
+    let vlan = own.vlan(section).filter(|v| (2..=4094).contains(v));
+    let address = edits::addresses(section).into_iter().next();
+    let subnet = address.as_deref().and_then(Subnet::parse);
+    let same = |n: &&Network| {
+        let theirs = Subnet::parse(&n.address);
+        Some(n.vlan) == vlan || matches!((theirs, subnet), (Some(a), Some(b)) if a.overlaps(&b))
     };
-    let bridge = edits::sections(router, "network")
-        .find(|s| s.r#type == "device" && scalar(s, "name") == device);
-    let ports = bridge.map(|b| values(b, "ports")).unwrap_or_default();
-    let vlan: Option<u32> = vlan_of(device).or_else(|| ports.into_iter().find_map(vlan_of));
-    let known = site.networks.iter().find(|n| {
-        Some(n.vlan) == vlan || Subnet::parse(&n.address).is_some_and(|s| s.overlaps(&subnet))
+    let known = site.networks.iter().find(same);
+    let mut detail: Vec<String> = address.iter().cloned().collect();
+    detail.push(match vlan {
+        Some(vlan) => format!("VLAN {vlan}"),
+        None => "not on a VLAN, so access points cannot offer it".into(),
     });
-    let free = || {
-        site.networks
-            .iter()
-            .map(|n| n.vlan)
-            .max()
-            .unwrap_or(0)
-            .max(10)
-            + 10
+    let mut problem = String::new();
+    let wanted = match (known, address) {
+        (Some(known), _) => {
+            detail.push(format!("the site has it as {}", known.name));
+            if let Some(vlan) = vlan.filter(|v| *v != known.vlan) {
+                problem = format!(
+                    "{} is on VLAN {} in the site, not {vlan}",
+                    known.name, known.vlan
+                );
+            }
+            known.clone()
+        }
+        (None, Some(address)) => {
+            if render::network_address(&address).is_none() {
+                problem = "A network of a site has a private address, with 16 to 29 bits for the \
+                           network"
+                    .into();
+            }
+            let highest = site.networks.iter().map(|n| n.vlan).max();
+            Network {
+                name: name.chars().take(32).collect(),
+                vlan: vlan.unwrap_or_else(|| highest.unwrap_or(0).max(10) + 10),
+                address,
+                ..Default::default()
+            }
+        }
+        // An access point only has those that the gateway hands out.
+        (None, None) => return None,
     };
-    let vlan = vlan.unwrap_or_else(free);
-    let wanted = known.cloned().unwrap_or(Network {
-        name: section.name.clone(),
-        vlan,
-        address: address.clone(),
-        ..Default::default()
-    });
-    let detail = match known {
-        Some(n) => format!("{address}, the site has it as {}", n.name),
-        None => format!("{address}, VLAN {vlan}"),
-    };
-    let what = What::Network(section, wanted);
-    let mut found = Found::new(
-        ImportKind::Network,
-        &section.name,
-        &section.name,
-        detail,
-        what,
-    );
+    let what = What::Network(name, wanted);
+    let mut found = Found::new(ImportKind::Network, name, name, detail.join(", "), what);
     found.item.in_site = known.is_some();
+    found.item.problem = problem;
     Some(found)
 }
 
-fn wifi<'a>(
+fn wifi_network<'a>(
     site: &SiteSettings,
-    router: &Report,
+    own: &Own,
     ssid: &str,
     sections: Vec<&'a Section>,
+    importable: &[&str],
 ) -> Found<'a> {
     let known = site.wifi.iter().find(|w| w.ssid == ssid);
     let mut problem = String::new();
@@ -169,14 +198,8 @@ fn wifi<'a>(
             }
         });
         let radios = values(section, "device");
-        for radio in router.radios.iter().filter(|r| radios.contains(&&*r.name)) {
-            bands.push(match scalar(radio, "band") {
-                "2g" => Band::Band2g,
-                "5g" => Band::Band5g,
-                "6g" => Band::Band6g,
-                _ => continue,
-            });
-        }
+        let radios = (own.router.radios.iter()).filter(|r| radios.contains(&&*r.name));
+        bands.extend(radios.filter_map(render::band_of));
     }
     security.dedup();
     let security = match security[..] {
@@ -187,21 +210,25 @@ fn wifi<'a>(
         }
         _ => Security::Wpa2Wpa3,
     };
-    let network = values(sections[0], "network")
-        .first()
-        .copied()
-        .unwrap_or("lan");
-    let names: Vec<&str> = (bands.iter())
-        .map(|b| match b {
-            Band::Band2g => "2.4 GHz",
-            Band::Band5g => "5 GHz",
-            _ => "6 GHz",
-        })
-        .collect();
-    let mut detail = format!("{}, in {network}", names.join(" and "));
-    if known.is_some() {
-        detail += ", the site has one with this name";
-        problem.clear();
+    let networks: BTreeSet<&str> = sections.iter().map(|s| scalar(s, "network")).collect();
+    let network = networks.first().copied().unwrap_or_default();
+    let mut detail = vec![render::band_names(&bands)];
+    detail.push(match own.id(network) {
+        Some(0) => "in the LAN".into(),
+        _ if network.is_empty() => "in no network".into(),
+        _ => format!("in {network}"),
+    });
+    if let Some(known) = known {
+        let there = site.networks.iter().find(|n| n.id == known.network);
+        let there = there.map_or("the LAN", |n| &n.name);
+        detail.push(match own.id(network) == Some(known.network) {
+            true => "the site has it too".into(),
+            false => format!("the site has it in {there}"),
+        });
+    } else if networks.len() > 1 {
+        problem = "It is in different networks on its bands".into();
+    } else if own.id(network).is_none() && !importable.contains(&network) {
+        problem = "Its network is not one of the site and cannot be imported".into();
     }
     let on = |option: &str| sections.iter().any(|s| scalar(s, option) == "1");
     let wanted = known.cloned().unwrap_or(Wifi {
@@ -213,7 +240,7 @@ fn wifi<'a>(
         ..Default::default()
     });
     let what = What::Wifi(sections, wanted);
-    let mut found = Found::new(ImportKind::Wifi, ssid, ssid, detail, what);
+    let mut found = Found::new(ImportKind::Wifi, ssid, ssid, detail.join(", "), what);
     found.item.in_site = known.is_some();
     found.item.problem = problem;
     found
@@ -294,7 +321,10 @@ fn merge(
     secrets: &WifiSecrets,
 ) -> std::result::Result<(SiteSettings, DeviceSettings), String> {
     let (mut new_site, mut new_device) = (site.clone(), device.clone());
-    let mut found = find(site, device, router);
+    let own = Own::new(device, router);
+    // Everything else depends on which one it is.
+    own.find(0, "")?;
+    let mut found = find(site, &own);
     found.retain(|f| keys.contains(&f.item.key));
     if found.len() != keys.len() || found.is_empty() {
         return Err("The router changed in the meantime, look at it again".into());
@@ -303,57 +333,57 @@ fn merge(
         return Err(format!("{}: {}", bad.item.name, bad.item.problem));
     }
     // Networks first, because Wi-Fi refers to them. They get their ids here.
-    let mut networks: BTreeMap<&str, u32> = BTreeMap::from([("lan", 0), ("", 0)]);
     for found in &found {
         match &found.what {
             What::Country(country) => new_site.country.clone_from(country),
-            What::Network(section, network) => {
+            What::Network(name, network) => {
+                let mut network = network.clone();
                 if network.id == 0 {
-                    let mut network = network.clone();
                     let vlans: Vec<u32> = new_site.networks.iter().map(|n| n.vlan).collect();
                     // Two without a VLAN of their own got the same free one.
                     if vlans.contains(&network.vlan) {
                         network.vlan = vlans.into_iter().max().unwrap_or_default() + 10;
                     }
                     network.id = next_id(&mut new_site);
-                    networks.insert(&section.name, network.id);
-                    new_site.networks.push(network);
-                } else {
-                    networks.insert(&section.name, network.id);
+                    new_site.networks.push(network.clone());
                 }
-                let edits = &mut new_device.edits;
-                edits.push(retire("network", section, Some("disabled"), &section.name));
-                let pools = edits::sections(router, "dhcp")
-                    .filter(|s| s.r#type == "dhcp" && scalar(s, "interface") == section.name);
-                for pool in pools.filter(|s| !edits::has(device, "dhcp", s)) {
-                    edits.push(retire("dhcp", pool, Some("ignore"), &section.name));
-                }
+                new_device.own_networks.push(OwnNetwork {
+                    network: network.id,
+                    interface: name.to_string(),
+                });
             }
             _ => {}
         }
     }
+    let own = Own::new(&new_device, router);
+    let mut retired = Vec::new();
     for found in &found {
         match &found.what {
             What::Wifi(sections, wifi) => {
+                let password = match scalar(sections[0], "encryption") {
+                    "" | "none" => String::new(),
+                    _ => password(sections, secrets).map_err(|e| format!("{}: {e}", wifi.ssid))?,
+                };
                 if wifi.id == 0 {
+                    let network = scalar(sections[0], "network");
                     let mut wifi = wifi.clone();
-                    let network = values(sections[0], "network");
-                    let network = network.first().copied().unwrap_or_default();
-                    wifi.network = *networks.get(network).ok_or_else(|| {
+                    wifi.network = own.id(network).ok_or_else(|| {
                         format!("{} is in the network {network}, import that too", wifi.ssid)
                     })?;
-                    if wifi.security() != Security::Open {
-                        wifi.password = password(sections, secrets)
-                            .map_err(|e| format!("{}: {e}", wifi.ssid))?;
-                    }
+                    wifi.password = password;
                     wifi.id = next_id(&mut new_site);
                     new_site.wifi.push(wifi);
+                } else if wifi.password != password {
+                    return Err(format!(
+                        "{} has another password on this router than in the site, so devices could \
+                         not join anymore. Make them the same first, or turn off the router's own \
+                         one under Wi-Fi.",
+                        wifi.ssid
+                    ));
                 }
-                for section in sections {
-                    let label = scalar(section, "ssid");
-                    let edit = retire("wireless", section, Some("disabled"), label);
-                    new_device.edits.push(edit);
-                }
+                let label = &wifi.ssid;
+                let edits = sections.iter();
+                retired.extend(edits.map(|s| retire("wireless", s, Some("disabled"), label)));
             }
             What::Reservation(section, reservation) => {
                 if reservation.id == 0 {
@@ -361,15 +391,26 @@ fn merge(
                     reservation.id = next_id(&mut new_site);
                     new_site.reservations.push(reservation);
                 }
-                let edit = retire("dhcp", section, None, &reservation.name);
-                new_device.edits.push(edit);
+                retired.push(retire("dhcp", section, None, &reservation.name));
             }
             _ => {}
         }
     }
+    new_device.edits.extend(retired);
+    // A radio that is off stays off, although the site has Wi-Fi for it now.
+    let has_wifi = found.iter().any(|f| matches!(f.what, What::Wifi(..)));
+    for radio in router.radios.iter().filter(|r| has_wifi && is_off(r)) {
+        if !new_device.radios.iter().any(|r| r.name == radio.name) {
+            new_device.radios.push(Radio {
+                name: radio.name.clone(),
+                disabled: true,
+                ..Default::default()
+            });
+        }
+    }
     // Everything has its id already, so there is nothing newer to compare with.
     let new_site = render::check_site(new_site.clone(), &new_site)?;
-    render::check_device(&mut new_device, device)?;
+    render::check_device(&mut new_device, device, &new_site)?;
     Ok((new_site, new_device))
 }
 
@@ -400,13 +441,14 @@ pub async fn list(State(app): State<App>, DeviceId(id): DeviceId) -> Result<Prot
     let device = load_device(&app, id).await?;
     let (_, sealed, _) = load_site(&app, device.site).await?;
     let site = fleet::open_site(&app, device.site, sealed.as_deref()).map_err(refuse)?;
-    let found = match device.full_control {
-        true => find(&site, &device.settings, &device.report),
+    let items = match device.full_control {
+        true => find(&site, &Own::new(&device.settings, &device.report))
+            .into_iter()
+            .map(|f| f.item)
+            .collect(),
         false => Vec::new(),
     };
-    Ok(Proto(Import {
-        items: found.into_iter().map(|f| f.item).collect(),
-    }))
+    Ok(Proto(Import { items }))
 }
 
 pub async fn import(
@@ -459,21 +501,8 @@ pub async fn import(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::samples::{access_point, gateway, package, section};
     use openwrt_mgmt_proto::v1::Package;
-
-    fn section(kind: &str, name: &str, options: &[(&str, &str)]) -> Section {
-        let option = |(name, value): &(&str, &str)| UciOption {
-            name: name.to_string(),
-            value: Some(Value::Scalar(value.to_string())),
-            ..Default::default()
-        };
-        Section {
-            r#type: kind.into(),
-            name: name.into(),
-            options: options.iter().map(option).collect(),
-            ..Default::default()
-        }
-    }
 
     fn router() -> Report {
         let wifi = |name, radio, ssid, network| {
@@ -485,10 +514,6 @@ mod tests {
                 ("network", network),
             ];
             section("wifi-iface", name, &options)
-        };
-        let package = |name: &str, sections| Package {
-            name: name.into(),
-            sections,
         };
         Report {
             radios: vec![
@@ -516,7 +541,12 @@ mod tests {
                 package(
                     "network",
                     vec![
-                        section("interface", "lan", &[("proto", "static")]),
+                        section("device", "", &[("name", "br-lan"), ("type", "bridge")]),
+                        section(
+                            "interface",
+                            "lan",
+                            &[("proto", "static"), ("device", "br-lan")],
+                        ),
                         section(
                             "interface",
                             "guest",
@@ -537,7 +567,7 @@ mod tests {
                             "host",
                             "",
                             &[
-                                ("name", "My TV"),
+                                ("name", "My-TV"),
                                 ("mac", "02:00:00:AA:BB:CC"),
                                 ("ip", "192.168.1.20"),
                             ],
@@ -551,7 +581,7 @@ mod tests {
 
     fn secrets(router: &Report) -> WifiSecrets {
         let networks = router.other_wifi.iter().map(|s| Section {
-            options: section("", "", &[("key", "correct horse")]).options,
+            options: section("", "", &[("key", "correct-horse")]).options,
             ..s.clone()
         });
         WifiSecrets {
@@ -559,9 +589,25 @@ mod tests {
         }
     }
 
+    fn items(site: &SiteSettings, device: &DeviceSettings, router: &Report) -> Vec<ImportItem> {
+        let own = Own::new(device, router);
+        let found = find(site, &own).into_iter();
+        found.map(|f| f.item).collect()
+    }
+
     fn keys(site: &SiteSettings, device: &DeviceSettings, router: &Report) -> Vec<String> {
-        let found = find(site, device, router).into_iter();
-        found.map(|f| f.item.key).collect()
+        let items = items(site, device, router).into_iter();
+        items
+            .filter(|i| i.problem.is_empty())
+            .map(|i| i.key)
+            .collect()
+    }
+
+    fn names<'a>(packages: &'a [Package], package: &str) -> Vec<&'a str> {
+        let mut packages = packages.iter().filter(|p| p.name == package);
+        let sections = packages.next().map(|p| &p.sections);
+        let names = sections.into_iter().flatten().map(|s| s.name.as_str());
+        names.collect()
     }
 
     #[test]
@@ -578,26 +624,108 @@ mod tests {
         assert_eq!(site.wifi.len(), 2);
         assert_eq!((site.wifi[0].bands.len(), site.wifi[0].network), (2, 0));
         assert_eq!(site.wifi[1].network, guest.id);
-        assert_eq!(site.wifi[1].password, "correct horse");
+        assert_eq!(site.wifi[1].password, "correct-horse");
         assert_eq!(site.reservations[0].name, "My-TV");
 
         // Everything is dealt with, and what the router gets fits together.
-        assert!(keys(&site, &device, &router).is_empty());
+        assert!(items(&site, &device, &router).is_empty());
         let packages = render::render(&site, &device, &router, &[], 1).unwrap();
-        let sections = |name: &str| {
-            let package = packages.iter().find(|p| p.name == name).unwrap();
-            package.sections.iter()
+        // Its own network stays as it is, and the site's Wi-Fi goes there.
+        assert_eq!(names(&packages, "network"), [""; 0]);
+        let wifi = names(&packages, "wireless");
+        assert_eq!(
+            wifi,
+            [
+                "wifinet0",
+                "wifinet1",
+                "wifinet2",
+                "radio0",
+                "mgw2_radio0",
+                "radio1",
+                "mgw2_radio1",
+                "mgw3_radio1",
+                "radio2",
+            ]
+        );
+        let wireless = &packages.iter().find(|p| p.name == "wireless").unwrap();
+        let network = |i: usize| scalar(&wireless.sections[i], "network");
+        assert_eq!((network(4), network(7)), ("lan", "guest"));
+        // The one that was off stays off.
+        assert!(is_off(&wireless.sections[8]) && !is_off(&wireless.sections[5]));
+        let dhcp = &packages.iter().find(|p| p.name == "dhcp").unwrap();
+        assert!(dhcp.sections[0].remove && dhcp.sections[1].name == "mgh4");
+    }
+
+    #[test]
+    fn two_routers_of_a_real_site_blend() {
+        let (router, ap) = (gateway(), access_point());
+        let (empty, mut device): (SiteSettings, DeviceSettings) = Default::default();
+        let all = keys(&empty, &device, &router);
+        let error = merge(&empty, &device, &router, &all, &secrets(&router)).unwrap_err();
+        assert!(error.contains("no network called lan"), "{error}");
+
+        device.own_networks.push(OwnNetwork {
+            network: 0,
+            interface: "VLAN30".into(),
+        });
+        let all = keys(&empty, &device, &router);
+        // Without the way to the internet.
+        assert_eq!(all.len(), 4, "{all:?}");
+        let (site, device) = merge(&empty, &device, &router, &all, &secrets(&router)).unwrap();
+        let things = &site.networks[0];
+        assert_eq!((things.name.as_str(), things.vlan), ("VLAN20", 20));
+        assert_eq!(
+            (site.wifi[0].ssid.as_str(), site.wifi[0].network),
+            ("Home", 0)
+        );
+        assert_eq!(site.wifi[1].network, things.id);
+        let packages = render::render(&site, &device, &router, &[], 1).unwrap();
+        assert_eq!(names(&packages, "network"), [""; 0]);
+        let wireless = &packages.iter().find(|p| p.name == "wireless").unwrap();
+        let networks: Vec<_> = (wireless.sections.iter())
+            .filter(|s| is_from_site(&s.name))
+            .map(|s| (s.name.as_str(), scalar(s, "network")))
+            .collect();
+        assert_eq!(
+            networks,
+            [
+                ("mgw2_radio0", "VLAN30"),
+                ("mgw3_radio0", "VLAN20"),
+                ("mgw2_radio1", "VLAN30")
+            ]
+        );
+
+        // The access point gets the same Wi-Fi, in its own LAN and in the VLAN.
+        let mut device = DeviceSettings {
+            access_point: true,
+            ..Default::default()
         };
-        assert!(sections("network").any(|s| s.name == "guest" && s.patch));
-        assert!(sections("dhcp").any(|s| s.r#type == "host" && s.remove));
-        assert!(sections("wireless").any(|s| s.name == "wifinet0" && s.patch));
-        for package in &packages {
-            let mut names: Vec<_> = package.sections.iter().map(|s| &s.name).collect();
-            names.sort();
-            let count = names.len();
-            names.dedup();
-            assert_eq!(names.len(), count, "{}", package.name);
-        }
+        let found = items(&site, &device, &ap);
+        let details: Vec<_> = found.iter().map(|i| i.detail.as_str()).collect();
+        assert_eq!(
+            details,
+            [
+                "2.4 and 5 GHz, in the LAN, the site has it too",
+                "2.4 GHz, in the LAN, the site has it in VLAN20",
+            ]
+        );
+        let all = keys(&site, &device, &ap);
+        let mut different = secrets(&ap);
+        different.networks[0].options[0].value = Some(Value::Scalar("something-else".into()));
+        different.networks[1].options[0].value = Some(Value::Scalar("something-else".into()));
+        let error = merge(&site, &device, &ap, &all, &different).unwrap_err();
+        assert!(error.contains("Home has another password"), "{error}");
+        let (same, merged) = merge(&site, &device, &ap, &all, &secrets(&ap)).unwrap();
+        assert_eq!(same, site);
+        device = merged;
+        let packages = render::render(&site, &device, &ap, &[], 1).unwrap();
+        let own = format!("mg{}", things.id);
+        assert_eq!(
+            names(&packages, "network"),
+            [&format!("mgb{}", things.id), &own]
+        );
+        let bridge = &packages[0].sections[0];
+        assert_eq!(values(bridge, "ports"), ["br-lan.20"]);
     }
 
     #[test]
@@ -607,23 +735,23 @@ mod tests {
         let all = keys(&empty, &device, &router);
         let (site, _) = merge(&empty, &device, &router, &all, &secrets(&router)).unwrap();
         // A second router with the same config only turns off its own.
-        let found = find(&site, &device, &router);
+        let found = items(&site, &device, &router);
         assert_eq!(found.len(), 4);
-        assert!(
-            found
-                .iter()
-                .all(|f| f.item.in_site && f.item.problem.is_empty())
-        );
+        assert!(found.iter().all(|i| i.in_site && i.problem.is_empty()));
         let all = keys(&site, &device, &router);
-        let (same, second) = merge(&site, &device, &router, &all, &Default::default()).unwrap();
+        let (same, second) = merge(&site, &device, &router, &all, &secrets(&router)).unwrap();
         assert_eq!(same, site);
-        assert!(!second.edits.is_empty());
+        assert_eq!((second.own_networks.len(), second.edits.len()), (1, 4));
 
-        // Something else with the same address.
+        // Something else with the same address, and the same network elsewhere.
         let mut other = site.clone();
         other.reservations[0].mac = "02:00:00:00:00:01".into();
-        let found = find(&other, &device, &router);
-        assert!(found.iter().any(|f| f.item.problem.contains("My-TV")));
+        other.networks[0].vlan = 20;
+        let problems = |text: &str| {
+            let found = items(&other, &device, &router);
+            found.iter().filter(|i| i.problem.contains(text)).count()
+        };
+        assert_eq!((problems("My-TV"), problems("VLAN 20 in the site")), (1, 1));
     }
 
     #[test]
@@ -634,15 +762,22 @@ mod tests {
         let try_merge = |keys: &[String], secrets: &WifiSecrets| {
             merge(&site, &device, &router, keys, secrets).unwrap_err()
         };
-        let visitors: Vec<_> = (all.iter())
-            .filter(|k| k.contains("Visitors"))
-            .cloned()
-            .collect();
+        let visitors = [key(ImportKind::Wifi, "Visitors")];
         assert!(try_merge(&visitors, &secrets(&router)).contains("import that too"));
         assert!(try_merge(&all, &Default::default()).contains("try again"));
         let mut different = secrets(&router);
         different.networks[1].options[0].value = Some(Value::Scalar("another one".into()));
         assert!(try_merge(&all, &different).contains("different passwords"));
         assert!(try_merge(&["x".into()], &Default::default()).contains("look at it again"));
+
+        // What cannot be imported says why.
+        let mut odd = router.clone();
+        let guest = &mut odd.config[0].sections[2];
+        guest.options[2].value = Some(Value::Scalar("8.8.8.8".into()));
+        let problems: Vec<_> = (items(&site, &device, &odd).into_iter())
+            .filter(|i| !i.problem.is_empty())
+            .map(|i| i.name)
+            .collect();
+        assert_eq!(problems, ["guest", "Visitors"]);
     }
 }

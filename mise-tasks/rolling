@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+#MISE description="Print the agent version of this commit"
+# That of the release, plus how many commits have changed the agent since then.
+# Needs the whole history, with the tags.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+release=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)
+# Everything that ends up in the package. The rest does not need an update.
+paths=(crates/agent/src crates/agent/Cargo.toml crates/proto proto/openwrt_mgmt/agent
+  proto/opentelemetry openwrt tools mise-tasks/agent mise.toml Cargo.toml Cargo.lock)
+count=$(git rev-list --count --first-parent "v$release..HEAD" -- "${paths[@]}")
+((count == 0)) && echo "$release" || echo "$release.$count"

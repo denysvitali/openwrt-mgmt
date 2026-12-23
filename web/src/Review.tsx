@@ -1,10 +1,25 @@
-import { Badge, Button, Checkbox, Group, Stack, Text } from "@mantine/core";
-import { IconAlertTriangle } from "@tabler/icons-react";
-import { useState } from "react";
+import {
+  Alert,
+  Anchor,
+  Badge,
+  List as Bullets,
+  Button,
+  Checkbox,
+  Group,
+  Stack,
+  Text,
+} from "@mantine/core";
+import {
+  IconAlertTriangle,
+  IconChevronDown,
+  IconChevronRight,
+} from "@tabler/icons-react";
+import { type ReactNode, useState } from "react";
 import {
   ConfigState,
   type Device,
   type DiffLine,
+  type PlannedChange,
 } from "../gen/openwrt_mgmt/portal/v1/portal_pb";
 import type { Act } from "./App";
 import * as api from "./api";
@@ -31,20 +46,108 @@ export const needsReview = ({ config, localChanges }: Device) =>
     config,
   );
 
-export function Diff({ lines }: { lines: DiffLine[] }) {
-  if (lines.length === 0) return <Text c="dimmed">No differences.</Text>;
-  return (
+/** What a config means for a router, in words. The config itself on demand. */
+export function Changes({
+  summary,
+  diff,
+}: {
+  summary: string[];
+  diff: DiffLine[];
+}) {
+  const [opened, setOpened] = useState(false);
+  if (diff.length === 0) return <Text c="dimmed">No differences.</Text>;
+  const lines = (
     <pre
       className="code diff"
       style={{ background: "var(--soft)", borderRadius: 8 }}
     >
-      {lines.map(({ added, text }) => (
+      {diff.map(({ added, text }) => (
         <span key={`${added}${text}`} className={added ? "added" : "removed"}>
           {added ? "+ " : "- "}
           {text}
         </span>
       ))}
     </pre>
+  );
+  if (summary.length === 0) return lines;
+  return (
+    <>
+      <Bullets size="sm" spacing={4}>
+        {summary.map((line) => (
+          <Bullets.Item key={line}>{line}</Bullets.Item>
+        ))}
+      </Bullets>
+      <Button
+        variant="subtle"
+        size="compact-sm"
+        style={{ alignSelf: "flex-start" }}
+        leftSection={
+          opened ? (
+            <IconChevronDown size={16} />
+          ) : (
+            <IconChevronRight size={16} />
+          )
+        }
+        aria-expanded={opened}
+        onClick={() => setOpened(!opened)}
+      >
+        Config
+      </Button>
+      {opened && lines}
+    </>
+  );
+}
+
+/** What an admin should know before applying it. */
+export function Notes({
+  lines,
+  children,
+}: {
+  lines: string[];
+  children?: ReactNode;
+}) {
+  if (lines.length === 0) return null;
+  return (
+    <Alert color="orange" icon={<IconAlertTriangle size={20} />}>
+      <Stack gap="xs" align="flex-start">
+        {lines.map((line) => (
+          <Text key={line} size="sm">
+            {line}
+          </Text>
+        ))}
+        {children}
+      </Stack>
+    </Alert>
+  );
+}
+
+function Warnings({
+  change: { deviceId, warnings, duplicates },
+  act,
+  onChanged,
+}: {
+  change: PlannedChange;
+  act: Act;
+  onChanged: () => void;
+}) {
+  const { busy, error, run } = useAction();
+  const turnOff = () => api.importToSite(deviceId, duplicates);
+  return (
+    <Notes lines={warnings}>
+      {duplicates.length > 0 && (
+        <Button
+          className="edits"
+          size="xs"
+          loading={busy}
+          onClick={async () => {
+            if (await run(() => act(turnOff))) onChanged();
+          }}
+        >
+          Turn off the router's own
+        </Button>
+      )}
+      {error && <ErrorNotice>{error}</ErrorNotice>}
+    </Notes>
   );
 }
 
@@ -61,7 +164,7 @@ export function Review({
   act: Act;
   onClose: () => void;
 }) {
-  const { data, error } = useLoad(() => api.preview(site), []);
+  const { data, error, reload } = useLoad(() => api.preview(site), []);
   const [skipped, setSkipped] = useState(new Set<bigint>());
   const [overwrite, setOverwrite] = useState(false);
   const { busy, error: failed, run } = useAction();
@@ -112,10 +215,19 @@ export function Review({
             }
           />
           {change.problem ? (
-            <ErrorNotice>{change.problem}</ErrorNotice>
+            <ErrorNotice>
+              {change.problem}{" "}
+              <Anchor
+                href={`#routers/${change.deviceId}/network`}
+                onClick={onClose}
+              >
+                Open its networks
+              </Anchor>
+            </ErrorNotice>
           ) : (
-            <Diff lines={change.diff} />
+            <Changes summary={change.summary} diff={change.diff} />
           )}
+          <Warnings change={change} act={act} onChanged={reload} />
           {change.localChanges.length > 0 && (
             <Group gap="xs" wrap="nowrap" c="orange">
               <IconAlertTriangle size={18} style={{ flexShrink: 0 }} />

@@ -3,12 +3,15 @@ import {
   Alert,
   Button,
   Card,
+  Chip,
   CopyButton,
   Drawer,
   Group,
   Code as Inline,
   Modal,
   Progress,
+  SimpleGrid,
+  type SimpleGridProps,
   Stack,
   Text,
   Title,
@@ -330,7 +333,12 @@ export function Section({
   );
 }
 
-export type Column<T> = { title: string; cell: (item: T) => ReactNode };
+export type Column<T> = {
+  title: string;
+  cell: (item: T) => ReactNode;
+  /** Left out on small screens. */
+  minor?: boolean;
+};
 
 /** A table that turns into a list on small screens. */
 export function List<T>({
@@ -343,6 +351,7 @@ export function List<T>({
   columns = [],
   actions,
   href,
+  onShow,
   onOpen,
   removed,
 }: {
@@ -358,6 +367,8 @@ export function List<T>({
   actions?: (item: T) => ReactNode;
   /** Where a row leads. */
   href?: (item: T) => string;
+  /** Tells more about the item, also to viewers. */
+  onShow?: (item: T) => void;
   /** Edits the item, unless this is undefined for it. */
   onOpen?: (item: T) => (() => void) | undefined;
   removed?: (item: T) => boolean;
@@ -383,7 +394,8 @@ export function List<T>({
         <tbody>
           {items.map((item) => {
             const text = name(item);
-            const open = canEdit ? onOpen?.(item) : undefined;
+            const show = onShow && (() => onShow(item));
+            const open = show ?? (canEdit ? onOpen?.(item) : undefined);
             return (
               // The name does the same for keyboards and screen readers.
               <tr
@@ -408,7 +420,7 @@ export function List<T>({
                     ) : open ? (
                       <button
                         type="button"
-                        aria-label={`Edit ${text}`}
+                        aria-label={show ? undefined : `Edit ${text}`}
                         onClick={open}
                       >
                         {text}
@@ -420,7 +432,7 @@ export function List<T>({
                   </div>
                 </td>
                 {columns.map((c) => (
-                  <td key={c.title} data-label={c.title}>
+                  <td key={c.title} data-label={c.title} data-minor={c.minor}>
                     {c.cell(item)}
                   </td>
                 ))}
@@ -435,6 +447,50 @@ export function List<T>({
         </tbody>
       </table>
     </div>
+  );
+}
+
+export type Filter<T> = { label: string; test: (item: T) => boolean };
+
+/** Chooses which items a list shows, and says how many that would be. */
+export function Filters<T>({
+  filters,
+  items,
+  chosen,
+  onChange,
+}: {
+  /** The first one is for all items. */
+  filters: Filter<T>[];
+  items: T[];
+  chosen: Filter<T>;
+  onChange: (filter: Filter<T>) => void;
+}) {
+  return (
+    <Chip.Group
+      value={chosen.label}
+      onChange={(label) => {
+        const filter = filters.find((f) => f.label === label);
+        if (filter) onChange(filter);
+      }}
+    >
+      <Group gap="xs">
+        {filters.map((filter, i) => {
+          const count = items.filter(filter.test).length;
+          // The rest would only be noise.
+          if (!count && i > 0 && filter !== chosen) return null;
+          return (
+            <Chip
+              key={filter.label}
+              value={filter.label}
+              size="sm"
+              variant="light"
+            >
+              {filter.label} {count}
+            </Chip>
+          );
+        })}
+      </Group>
+    </Chip.Group>
   );
 }
 
@@ -455,6 +511,30 @@ export const Status = ({
   >
     {children}
   </span>
+);
+
+/** What is known about something. Leaves out what is not. */
+export const Facts = ({
+  facts,
+  cols = { base: 2, md: 3 },
+}: {
+  facts: [string, ReactNode][];
+  cols?: SimpleGridProps["cols"];
+}) => (
+  <SimpleGrid component="dl" cols={cols} m={0} spacing="md">
+    {facts
+      .filter(([, value]) => value)
+      .map(([label, value]) => (
+        <div key={label}>
+          <Text component="dt" size="xs" c="dimmed">
+            {label}
+          </Text>
+          <Text component="dd" size="sm" fw={500} m={0}>
+            {value}
+          </Text>
+        </div>
+      ))}
+  </SimpleGrid>
 );
 
 /** Numbers next to each other. */

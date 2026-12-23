@@ -9,7 +9,8 @@ cleanup() { docker rm -f "$name" "$name-postgres" >/dev/null 2>&1 || true; }
 trap cleanup EXIT
 cleanup
 
-docker build -t "$image" "$MISE_PROJECT_ROOT"
+# CI sets ROLLING_AGENT for the image of main.
+docker build -t "$image" --build-arg ROLLING_AGENT "$MISE_PROJECT_ROOT"
 docker run -d --name "$name-postgres" -e POSTGRES_PASSWORD=postgres postgres:18-alpine >/dev/null
 until docker exec "$name-postgres" pg_isready -q -h 127.0.0.1; do sleep 1; done
 

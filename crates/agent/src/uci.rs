@@ -145,7 +145,14 @@ impl Document {
         let new = section.map(|s| render(name, s)).unwrap_or_default();
         let mut text = std::mem::take(&mut self.text);
         match self.find(name) {
-            Ok(Some(entry)) => text.replace_range(entry.span.clone(), &new),
+            Ok(Some(entry)) => {
+                let mut span = entry.span.clone();
+                // Together with the empty line that came with it.
+                if section.is_none() && text[..span.start].ends_with("\n\n") {
+                    span.start -= 1;
+                }
+                text.replace_range(span, &new);
+            }
             Ok(None) if section.is_some() => {
                 if !text.is_empty() && !text.ends_with('\n') {
                     text.push('\n');
@@ -274,6 +281,14 @@ mod tests {
         doc.set("wan", None).unwrap();
         assert!(doc.get("wan").unwrap().is_none());
         assert!(doc.into_text().contains("# about wan\n\nconfig device"));
+
+        let mut doc = Document::parse(NETWORK.into()).unwrap();
+        for new in [Some(section(&[("proto", "none")])), None] {
+            for name in ["one", "two"] {
+                doc.set(name, new.as_ref()).unwrap();
+            }
+        }
+        assert_eq!(doc.into_text(), NETWORK);
     }
 
     #[test]

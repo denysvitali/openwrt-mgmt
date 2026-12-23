@@ -1,12 +1,13 @@
-import { Button, Text } from "@mantine/core";
+import { Button, Checkbox, Text } from "@mantine/core";
 import { useState } from "react";
 import {
   type Device,
+  type Revision,
   RevisionState,
 } from "../../gen/openwrt_mgmt/portal/v1/portal_pb";
 import type { Act } from "../App";
 import * as api from "../api";
-import { Diff } from "../Review";
+import { Changes, Notes } from "../Review";
 import {
   Actions,
   Dialog,
@@ -29,60 +30,76 @@ const STATES: Record<RevisionState, [string, string]> = {
   [RevisionState.SUPERSEDED]: ["gray", "Replaced"],
 };
 
+/** What the router had before the server changed anything. */
+const FIRST = 0n;
+
 export function History({ device, detail: { revisions }, act }: TabProps) {
   const [shown, setShown] = useState<bigint>();
   const [all, setAll] = useState(false);
   const current = revisions.find((r) => r.state === RevisionState.APPLIED);
+  const steps: { number: bigint; revision?: Revision }[] = revisions.map(
+    (revision) => ({ number: revision.number, revision }),
+  );
+  // Old revisions go away, and with them what was there before.
+  if (current && revisions.some((r) => r.number === 1n))
+    steps.push({ number: FIRST });
   return (
     <Section
       title="History"
       about={
         revisions.length === 0
           ? "Nothing was applied to this router yet."
-          : "What was applied to this router"
+          : "What was applied to this router. You can go back to any of it."
       }
     >
       <List
-        items={all ? revisions : revisions.slice(0, 10)}
-        id={(r) => r.number}
+        items={all ? steps : steps.slice(0, 10)}
+        id={(s) => s.number}
         title="Applied"
-        name={(r) =>
-          new Date(Number(r.createdAt) * 1000).toLocaleString([], {
-            dateStyle: "medium",
-            timeStyle: "short",
-          })
+        name={({ revision }) =>
+          revision
+            ? new Date(Number(revision.createdAt) * 1000).toLocaleString([], {
+                dateStyle: "medium",
+                timeStyle: "short",
+              })
+            : "Before the first change"
         }
         columns={[
           {
             title: "Status",
-            cell: (r) => {
-              const [color, label] = STATES[r.state];
+            cell: ({ revision }) => {
+              if (!revision) return "";
+              const [color, label] = STATES[revision.state];
               return (
                 <Status color={color}>
-                  {r === current ? "On the router" : label}
+                  {revision === current ? "On the router" : label}
                 </Status>
               );
             },
           },
-          { title: "By", cell: (r) => r.author },
-          { title: "Note", cell: (r) => r.reason },
+          { title: "By", cell: ({ revision }) => revision?.author },
+          { title: "Note", cell: ({ revision }) => revision?.reason },
         ]}
-        actions={(r) =>
-          r !== current && (
+        actions={({ number, revision }) =>
+          revision !== current && (
             <Button
               variant="subtle"
               size="compact-sm"
-              aria-label={`Compare revision ${r.number}`}
-              onClick={() => setShown(r.number)}
+              aria-label={
+                revision
+                  ? `Compare revision ${number}`
+                  : "Compare with before the first change"
+              }
+              onClick={() => setShown(number)}
             >
               Compare
             </Button>
           )
         }
       />
-      {!all && revisions.length > 10 && (
+      {!all && steps.length > 10 && (
         <Button variant="subtle" onClick={() => setAll(true)}>
-          Show all {revisions.length}
+          Show all {steps.length}
         </Button>
       )}
       {shown !== undefined && (
@@ -109,18 +126,34 @@ function Restore({
   onClose: () => void;
 }) {
   const { data, error } = useLoad(() => api.revision(device.id, number), []);
+  const [overwrite, setOverwrite] = useState(false);
   const { busy, error: failed, run } = useAction();
   const close = () => busy || onClose();
+  const first = number === FIRST;
   return (
-    <Dialog title={`Revision ${number}`} kind="wide" onClose={close}>
+    <Dialog
+      title={first ? "Before the first change" : `Revision ${number}`}
+      kind="wide"
+      onClose={close}
+    >
       <Text>
-        What would change on the router if you go back to this revision:
+        {first
+          ? "What would change on the router if you go back to what it had before:"
+          : "What would change on the router if you go back to this revision:"}
       </Text>
-      {data && <Diff lines={data.diff} />}
+      {data && <Changes summary={data.summary} diff={data.diff} />}
+      {data && <Notes lines={data.warnings} />}
       {!data && !error && <Text c="dimmed">Loading…</Text>}
+      {device.localChanges > 0 && (
+        <Checkbox
+          className="edits"
+          checked={overwrite}
+          onChange={(e) => setOverwrite(e.target.checked)}
+          label="Overwrite what was edited on the router"
+        />
+      )}
       <Text size="sm" c="dimmed">
-        The settings stay as they are. Applying them later replaces this
-        revision again.
+        The settings stay as they are. Applying them later replaces this again.
       </Text>
       {(error || failed) && <ErrorNotice>{error || failed}</ErrorNotice>}
       <Actions>
@@ -132,7 +165,7 @@ function Restore({
             className="edits"
             loading={busy}
             onClick={async () => {
-              const restore = () => api.restore(device.id, number);
+              const restore = () => api.restore(device.id, number, overwrite);
               if (await run(() => act(restore))) onClose();
             }}
           >

@@ -88,6 +88,11 @@ spec:
                   key: password
             - name: DATABASE_URL
               value: postgres://openwrt_mgmt:$(DATABASE_PASSWORD)@{{ $postgresIP }}:5432/openwrt_mgmt
+          {{- if .Values.metrics.enabled }}
+          ports:
+            - name: metrics
+              containerPort: 9090
+          {{- end }}
           # The kubelet cannot reach a server that listens on loopback.
           livenessProbe:
             exec: &health

@@ -78,7 +78,8 @@ export function Sites({
               },
               {
                 title: "Agent updates",
-                cell: (s) => (s.autoUpdate ? "Automatic" : "By hand"),
+                cell: (s) =>
+                  `${s.autoUpdate ? "Automatic" : "By hand"}${s.rollingUpdates ? ", rolling" : ""}`,
               },
             ]}
             actions={(site) => (

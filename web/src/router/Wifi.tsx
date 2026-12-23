@@ -10,7 +10,7 @@ import {
   Text,
 } from "@mantine/core";
 import { IconWifi } from "@tabler/icons-react";
-import { type SubmitEvent, useState } from "react";
+import { type SubmitEvent, useContext, useState } from "react";
 import type { Section as UciSection } from "../../gen/openwrt_mgmt/agent/v1/agent_pb";
 import {
   type DeviceSettings,
@@ -19,7 +19,7 @@ import {
   RadioSchema,
 } from "../../gen/openwrt_mgmt/settings/v1/settings_pb";
 import { band } from "../format";
-import { ErrorNotice, List, Section, Status, useAction } from "../ui";
+import { CanEdit, ErrorNotice, List, Section, Status, useAction } from "../ui";
 import { one } from "./config";
 import { EntryList, save, type TabProps } from "./Edit";
 
@@ -128,6 +128,7 @@ function Radios({
   const [radios, setRadios] = useState(settings.radios);
   const [withoutWifi, setWithoutWifi] = useState(settings.withoutWifi);
   const { busy, error, run } = useAction();
+  const disabled = !useContext(CanEdit);
   const known = (detail.report?.radios ?? []).filter(
     (r) => BANDS[scalar(r, "band")],
   );
@@ -161,6 +162,7 @@ function Radios({
       >
         <Switch
           label="Use the site's Wi-Fi networks"
+          disabled={disabled}
           checked={!withoutWifi}
           onChange={(e) => setWithoutWifi(!e.target.checked)}
         />
@@ -185,6 +187,7 @@ function Radios({
                     </Text>
                     <Switch
                       aria-label={`${title} is on`}
+                      disabled={disabled}
                       checked={!radio?.disabled}
                       onChange={(e) =>
                         set(name, { disabled: !e.target.checked })
@@ -194,6 +197,7 @@ function Radios({
                   <Group grow>
                     <NativeSelect
                       label="Channel"
+                      disabled={disabled}
                       value={radio?.channel ?? ""}
                       onChange={(e) => set(name, { channel: e.target.value })}
                       data={[
@@ -207,6 +211,7 @@ function Radios({
                     />
                     <NativeSelect
                       label="Width"
+                      disabled={disabled}
                       value={radio?.width ?? 0}
                       onChange={(e) =>
                         set(name, { width: Number(e.target.value) })

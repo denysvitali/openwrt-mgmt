@@ -19,7 +19,9 @@ The server is configured through environment variables:
   ENCRYPTION_KEY        protects stored Wi-Fi passwords, needed to configure routers:
                         openssl rand -hex 32
   LISTEN                address to listen on, plain HTTP [127.0.0.1:8080]
-  METRICS_LISTEN        address for Prometheus metrics, without a login [none]";
+  METRICS_LISTEN        address for Prometheus metrics, without a login [none]
+  ROLLING_AGENT         agent version for sites with rolling updates. The image built
+                        from main sets it [none]";
 
 /// `None` if it is not set, or empty as in some deployments.
 fn var(name: &str) -> Option<String> {
@@ -48,6 +50,7 @@ fn config() -> Result<(String, Config), String> {
         admin_emails: emails.map(String::from).collect(),
         sign_ups,
         encryption_key: var("ENCRYPTION_KEY"),
+        rolling_agent: var("ROLLING_AGENT"),
     };
     Ok((need("DATABASE_URL")?, config))
 }

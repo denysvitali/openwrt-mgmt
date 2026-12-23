@@ -1,14 +1,14 @@
-//! Replaces the agent with a newer release, and goes back if that one cannot
-//! connect to the server.
+//! Replaces the agent with a newer version, and goes back if that one cannot
+//! report to the server.
 //!
 //! The server only names a version. The router gets it from its own source and
 //! refuses older ones, so the server can neither supply code nor bring back old
 //! holes. Another process does the work, because the agent gets restarted.
 //!
 //! In the state directory, both are there from before the installation until the
-//! new agent has connected:
+//! new agent has reported:
 //!
-//! - `fallback.apk`: the old release. The boot script installs it.
+//! - `fallback.apk`: the old version. The boot script installs it.
 //! - `upgrade-failed`: the version, whether it was rolled back, and the reason.
 
 use crate::agent::VERSION;
@@ -43,9 +43,31 @@ fn temporary(name: &str) -> PathBuf {
     Path::new(DIR).join(name)
 }
 
-/// Leaves a sign that this version reached the server.
-pub fn connected() {
-    let _ = fs::create_dir_all(DIR).and_then(|()| fs::write(temporary("connected"), VERSION));
+/// Leaves a sign that this version does its job.
+pub fn works() {
+    let _ = fs::create_dir_all(DIR).and_then(|()| fs::write(sign(), VERSION));
+}
+
+/// The version before this one looks for it, so it cannot get another name.
+fn sign() -> PathBuf {
+    temporary("connected")
+}
+
+/// The release that comes before a version such as 1.2.3.4. `None` for releases.
+fn release_before(version: &str) -> Option<String> {
+    match parse_version(version)? {
+        [_, _, _, 0] => None,
+        [a, b, c, _] => Some(format!("{a}.{b}.{c}")),
+    }
+}
+
+/// The directory of a version, and the file in it with the checksums.
+fn location(version: &str) -> (String, String) {
+    match release_before(version) {
+        None => (format!("v{version}"), "SHA256SUMS".into()),
+        // What comes between releases shares one.
+        Some(_) => ("rolling".into(), format!("SHA256SUMS-{version}")),
+    }
 }
 
 /// How far the other process is.
@@ -174,7 +196,11 @@ impl Source {
         let arch = fs::read_to_string("/etc/apk/arch")?;
         let arch = arch.lines().next().unwrap_or_default().trim();
         set_step(UpgradeStep::SavingCurrent);
-        let old = self.download(VERSION, arch)?;
+        let old = self.download(VERSION, arch).or_else(|e| {
+            // Only releases are kept forever.
+            let release = release_before(VERSION).ok_or(e)?;
+            self.download(&release, arch)
+        })?;
         set_step(UpgradeStep::Downloading);
         let new = self.download(version, arch)?;
         let kept = self.state.join("fallback.tmp");
@@ -189,9 +215,10 @@ impl Source {
 
     fn download(&self, version: &str, arch: &str) -> Result<PathBuf> {
         let name = format!("openwrt-mgmt-agent-{version}-r1-{arch}.apk");
+        let (dir, sums) = location(version);
         let get = |file: &str| -> Result<PathBuf> {
             let (url, path) = (
-                format!("{}/v{version}/{file}", self.url),
+                format!("{}/{dir}/{file}", self.url),
                 temporary(&format!("{version}-{file}")),
             );
             let mut wget = Command::new("wget");
@@ -202,13 +229,13 @@ impl Source {
             })?;
             Ok(path)
         };
-        let sums = get("SHA256SUMS")?;
+        let sums = get(&sums)?;
         let text = fs::read_to_string(&sums)?;
         let _ = fs::remove_file(&sums);
         let expected = text
             .lines()
             .find_map(|l| l.split_once("  ").filter(|(_, file)| *file == name))
-            .ok_or_else(|| format!("release {version} has no package for {arch}"))?;
+            .ok_or_else(|| format!("version {version} has no package for {arch}"))?;
         let package = get(&name)?;
         let hash = digest(&SHA256, &fs::read(&package)?);
         let hash: String = hash.as_ref().iter().map(|b| format!("{b:02x}")).collect();
@@ -219,20 +246,19 @@ impl Source {
         Ok(package)
     }
 
-    /// Installs the new agent and waits until it has connected.
+    /// Installs the new agent and waits until it does its job.
     fn install(&self, package: &Path, version: &str) -> Result<()> {
-        let connected = temporary("connected");
-        let _ = fs::remove_file(&connected);
+        let _ = fs::remove_file(sign());
         install(package)?;
         let deadline = Instant::now() + CONNECT_TIMEOUT;
         while Instant::now() < deadline {
             // The old agent may leave one more sign while it is replaced.
-            if fs::read_to_string(&connected).is_ok_and(|v| v == version) {
+            if fs::read_to_string(sign()).is_ok_and(|v| v == version) {
                 return Ok(());
             }
             sleep(Duration::from_secs(1));
         }
-        Err("the new agent did not reach the server".into())
+        Err("the new agent did not report to the server".into())
     }
 }
 
@@ -290,9 +316,34 @@ mod tests {
             url: String::new(),
             state: "/nonexistent".into(),
         };
-        for version in ["0.0.1", VERSION, "", "9.0", "9.0.0/../x", "+9.0.0"] {
+        for version in [
+            "0.0.1",
+            VERSION,
+            "",
+            "9.0",
+            "9.0.0/../x",
+            "+9.0.0",
+            "9.0.0.1.1",
+        ] {
             assert!(source.start(version).is_err(), "{version}");
             assert!(source.run(version).is_err(), "{version}");
         }
+        for (old, new) in [
+            ("1.2.3", "1.2.3.1"),
+            ("1.2.3.9", "1.2.3.10"),
+            ("1.2.3.10", "1.2.4"),
+        ] {
+            assert!(parse_version(old) < parse_version(new), "{old} {new}");
+        }
+    }
+
+    #[test]
+    fn knows_where_versions_are() {
+        let expected = ("v1.2.3".into(), "SHA256SUMS".into());
+        assert_eq!(location("1.2.3"), expected);
+        let expected = ("rolling".into(), "SHA256SUMS-1.2.3.4".into());
+        assert_eq!(location("1.2.3.4"), expected);
+        assert_eq!(release_before("1.2.3.4").unwrap(), "1.2.3");
+        assert_eq!(release_before("1.2.3"), None);
     }
 }

@@ -191,14 +191,13 @@ body {
 .stats {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-  /* The lines between them are what shines through. */
   gap: 1px;
-  background: var(--line);
 }
 
+/* The line around each fills the gaps. */
 .stats > div {
   padding: 12px var(--mantine-spacing-md);
-  background: var(--card);
+  box-shadow: 0 0 0 1px var(--line);
 }
 
 /* Lists: a table, and where that is too wide a list with the facts below the name */
@@ -336,7 +335,7 @@ tr:hover .list-name :is(a, button) {
     gap: 5px;
   }
 
-  .list td:empty {
+  .list td:is(:empty, [data-minor]) {
     display: none;
   }
 

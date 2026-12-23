@@ -8,6 +8,9 @@ set -euo pipefail
 action=$usage_action arch=$usage_arch
 target=$arch-unknown-linux-musl
 root=$MISE_PROJECT_ROOT
+# Of the binary and the package. Set for what comes between releases, and by the VM test.
+AGENT_VERSION=${AGENT_VERSION:-$(sed -n 's/^version = "\(.*\)"$/\1/p' "$root/Cargo.toml")}
+export AGENT_VERSION
 key=${target//-/_}
 
 export ZIG_CC_TARGET=$arch-linux-musl ZIG_CC_CPU=
@@ -44,8 +47,7 @@ if [[ $action == package ]]; then
     armv7) packages=(arm_cortex-a15_neon-vfpv4) ;;
     *) packages=("$arch") ;;
   esac
-  # The VM test sets AGENT_VERSION, which also ends up in the binary, to have something to upgrade to.
-  version=${AGENT_VERSION:-$(sed -n 's/^version = "\(.*\)"$/\1/p' "$root/Cargo.toml")}-r$usage_release
+  version=$AGENT_VERSION-r$usage_release
   name=openwrt-mgmt-agent
   dist=$root/target/dist
   stage=$(mktemp -d)

@@ -1,13 +1,14 @@
 import { Badge, Button, Checkbox, Group, Stack, Text } from "@mantine/core";
 import { useState } from "react";
 import {
-  type Device,
   type ImportItem,
   ImportKind,
 } from "../../gen/openwrt_mgmt/portal/v1/portal_pb";
-import type { Act } from "../App";
 import * as api from "../api";
 import { Actions, Dialog, ErrorNotice, useAction, useLoad } from "../ui";
+import { lanOf } from "./config";
+import type { TabProps } from "./Edit";
+import { NetworkChoice } from "./Network";
 
 const KINDS = [
   [ImportKind.COUNTRY, "Country"],
@@ -17,16 +18,13 @@ const KINDS = [
 ] as const;
 
 /** Moves what a router already has to its site. */
-export function Import({
-  device,
-  act,
-  onClose,
-}: {
-  device: Device;
-  act: Act;
-  onClose: () => void;
-}) {
-  const { data, error } = useLoad(() => api.importable(device.id), []);
+export function Import(props: TabProps & { onClose: () => void }) {
+  const { device, detail, act, onClose } = props;
+  const lan = detail.networks[0];
+  const { data, error } = useLoad(
+    () => api.importable(device.id),
+    [lanOf(detail)],
+  );
   const [skipped, setSkipped] = useState(new Set<string>());
   const { busy, error: failed, run } = useAction();
   const items = data?.items ?? [];
@@ -52,10 +50,12 @@ export function Import({
       {items.length > 0 && (
         <Text c="dimmed" size="sm">
           What you choose moves to the settings of the site, and every router
-          there gets it. The router's own version is turned off in the same
-          step. Nothing changes until you review and apply it.
+          there gets it. The networks of this router stay as they are. Its own
+          Wi-Fi and fixed addresses make way for those of the site in one step.
+          Nothing changes until you review and apply it.
         </Text>
       )}
+      {lan?.problem && <NetworkChoice {...props} network={lan} />}
       {KINDS.map(([kind, title]) => {
         const group = items.filter((i) => i.kind === kind);
         if (group.length === 0) return null;
@@ -115,7 +115,13 @@ function Item({
       label={
         <Group component="span" gap="xs">
           <strong>{item.name}</strong>
-          {item.inSite && <Badge color="blue">Replaced by the site's</Badge>}
+          {item.inSite && (
+            <Badge color="gray">
+              {item.kind === ImportKind.NETWORK
+                ? "In the site already"
+                : "Replaced by the site's"}
+            </Badge>
+          )}
         </Group>
       }
       description={item.detail}

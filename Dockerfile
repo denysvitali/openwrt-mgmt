@@ -23,5 +23,8 @@ FROM alpine:3.24
 # Links the package to the repository, whose CI may then push to it.
 LABEL org.opencontainers.image.source=https://github.com/denysvitali/openwrt-mgmt
 COPY --from=server /src/target/release/openwrt-mgmt-server /usr/local/bin/
+# The version that sites with rolling updates get. Its packages have to exist.
+ARG ROLLING_AGENT=
+ENV ROLLING_AGENT=$ROLLING_AGENT
 USER 10001:10001
 ENTRYPOINT ["openwrt-mgmt-server"]

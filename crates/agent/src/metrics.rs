@@ -174,9 +174,10 @@ fn temperatures(class: &Path) -> BTreeMap<String, f64> {
             return;
         };
         let celsius = value / 1000.0;
-        let name = text(name).unwrap_or_default().trim().to_string();
+        // The kernel shows many thermal zones as hwmon devices too, where names
+        // cannot have dashes.
+        let name = text(name).unwrap_or_default().trim().replace('-', "_");
         if (-40.0..=150.0).contains(&celsius) && found.len() < 16 {
-            // The kernel shows many thermal zones as hwmon devices too.
             let known = found.entry(name).or_insert(celsius);
             *known = known.max(celsius);
         }
@@ -253,10 +254,12 @@ mod tests {
         write("hwmon/hwmon0/name", "ath10k_hwmon\n");
         write("hwmon/hwmon0/temp1_input", "62000\n");
         write("hwmon/hwmon1/name", "off\n");
+        write("hwmon/hwmon2/name", "cpu_thermal\n");
+        write("hwmon/hwmon2/temp1_input", "50000\n");
         let found: Vec<_> = temperatures(dir.path()).into_iter().collect();
         assert_eq!(
             found,
-            [("ath10k_hwmon".into(), 62.0), ("cpu-thermal".into(), 51.0)]
+            [("ath10k_hwmon".into(), 62.0), ("cpu_thermal".into(), 51.0)]
         );
     }
 }

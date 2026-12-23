@@ -24,6 +24,8 @@ const INSTALL: Duration = Duration::from_secs(600);
 const DISK_SIZE: u64 = 192 * 1024 * 1024;
 /// QEMU's user network shows the host's localhost under this address.
 const HOST: &str = "10.0.2.2";
+/// What `mise run e2e` builds to upgrade to, as if it came after release 99.0.0.
+const ROLLING: &str = "99.0.0.1";
 
 #[test]
 #[ignore = "needs QEMU and an image, use `mise run e2e`"]
@@ -109,7 +111,7 @@ fn router_survives_bad_config_and_power_loss() {
     let is_installed = |v: &str| format!("apk info -v | grep -x openwrt-mgmt-agent-{v}-r1");
     let settled = "[ ! -f /etc/openwrt-mgmt/fallback.apk ]";
     server.upgrade("99.0.1");
-    vm.eventually(&is_installed("99.0.0"));
+    vm.eventually(&is_installed(ROLLING));
     vm.eventually(&is_installed(version));
     vm.eventually(settled);
     vm.ok("grep -x 99.0.1 /etc/openwrt-mgmt/upgrade-failed");
@@ -117,7 +119,7 @@ fn router_survives_bad_config_and_power_loss() {
 
     // The same if the power is cut before that is clear.
     server.upgrade("99.0.1");
-    vm.eventually(&is_installed("99.0.0"));
+    vm.eventually(&is_installed(ROLLING));
     vm.run("sync");
     drop(vm);
     let mut vm = boot();
@@ -125,8 +127,8 @@ fn router_survives_bad_config_and_power_loss() {
     vm.ok(settled);
 
     vm.eventually("logread -e openwrt-mgmt | grep connected");
-    server.upgrade("99.0.0");
-    vm.eventually(&format!("{} && {settled}", is_installed("99.0.0")));
+    server.upgrade(ROLLING);
+    vm.eventually(&format!("{} && {settled}", is_installed(ROLLING)));
     vm.ok("[ ! -f /etc/openwrt-mgmt/upgrade-failed ]");
     // It looks once a second, so a quick one can be missed.
     let steps = server.upgrade_steps();
@@ -380,18 +382,18 @@ fn install(vm: &mut Vm, root: &Path, server: &FakeServer) {
 fn serve_releases(root: &Path) -> u16 {
     let version = env!("CARGO_PKG_VERSION");
     let mut files = HashMap::new();
-    for (name, content) in [
-        (version, version),
-        ("99.0.0", "99.0.0"),
-        ("99.0.1", "99.0.0"),
+    for (dir, sums_file, name, content) in [
+        (&*format!("v{version}"), "SHA256SUMS", version, version),
+        ("rolling", "SHA256SUMS-99.0.0.1", ROLLING, ROLLING),
+        ("v99.0.1", "SHA256SUMS", "99.0.1", ROLLING),
     ] {
         let file = |version| format!("openwrt-mgmt-agent-{version}-r1-x86_64.apk");
         let package = fs::read(root.join("target/dist").join(file(content))).unwrap();
         let hash = ring::digest::digest(&ring::digest::SHA256, &package);
         let hash: String = hash.as_ref().iter().map(|b| format!("{b:02x}")).collect();
         let sums = format!("{hash}  {}\n", file(name));
-        files.insert(format!("/v{name}/SHA256SUMS"), sums.into_bytes());
-        files.insert(format!("/v{name}/{}", file(name)), package);
+        files.insert(format!("/{dir}/{sums_file}"), sums.into_bytes());
+        files.insert(format!("/{dir}/{}", file(name)), package);
     }
     serve(files)
 }

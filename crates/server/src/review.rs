@@ -1,0 +1,987 @@
+//! Says in plain words what a config does to a router and to those who use it,
+//! for people who do not know UCI.
+
+use crate::import;
+use crate::own::{Own, from_site, is_from_site};
+use crate::render::{UNSET, band_names, band_of, is_off, original, scalar, texts, values};
+use openwrt_mgmt_proto::policy;
+use openwrt_mgmt_proto::settings::{Band, DeviceSettings, SiteSettings};
+use openwrt_mgmt_proto::v1::{Apply, Report, Section, Tailscale};
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Debug, Default)]
+pub struct Review {
+    /// One change each. Never empty if there is a difference.
+    pub summary: Vec<String>,
+    /// What this means for the devices that use the router.
+    pub warnings: Vec<String>,
+    /// Wi-Fi that would be on the air twice, as keys for an import.
+    pub duplicates: Vec<String>,
+}
+
+type Sections<'a> = BTreeMap<(&'a str, &'a str), &'a Section>;
+
+fn index(config: &Apply) -> Sections<'_> {
+    let packages = config.packages.iter();
+    let sections = packages.flat_map(|p| p.sections.iter().map(|s| ((&*p.name, &*s.name), s)));
+    sections.collect()
+}
+
+struct Reviewer<'a> {
+    site: &'a SiteSettings,
+    router: &'a Report,
+    own: Own<'a>,
+    old: Sections<'a>,
+    new: Sections<'a>,
+    /// Which sections are different.
+    changed: BTreeSet<(&'a str, &'a str)>,
+    out: Review,
+}
+
+/// `before` includes what the router has itself where `wanted` changes that.
+pub fn review(
+    site: &SiteSettings,
+    device: &DeviceSettings,
+    router: &Report,
+    before: &Apply,
+    wanted: &Apply,
+) -> Review {
+    let (old, new) = (index(before), index(wanted));
+    let same =
+        |a: &Section, b: &Section| (a.remove, a.patch, texts(a)) == (b.remove, b.patch, texts(b));
+    let keys: BTreeSet<_> = old.keys().chain(new.keys()).copied().collect();
+    let changed = keys
+        .into_iter()
+        .filter(|key| !matches!((old.get(key), new.get(key)), (Some(a), Some(b)) if same(a, b)));
+    let mut reviewer = Reviewer {
+        site,
+        router,
+        own: Own::new(device, router),
+        changed: changed.collect(),
+        old,
+        new,
+        out: Review::default(),
+    };
+    reviewer.wifi();
+    reviewer.networks();
+    reviewer.fixed_addresses();
+    reviewer.radios();
+    reviewer.own_config(device);
+    reviewer.tailscale(before.tailscale.as_ref(), wanted.tailscale.as_ref());
+    if reviewer.out.summary.is_empty() && !reviewer.changed.is_empty() {
+        reviewer.say("Updates some details".into());
+    }
+    reviewer.out
+}
+
+impl<'a> Reviewer<'a> {
+    fn say(&mut self, line: String) {
+        self.out.summary.push(line);
+    }
+
+    fn warn(&mut self, line: String) {
+        self.out.warnings.push(line);
+    }
+
+    /// The ids of the site's things of these kinds that change.
+    fn ids(&self, kinds: &[&str]) -> BTreeSet<u32> {
+        let changed = self.changed.iter().filter_map(|(_, name)| from_site(name));
+        let changed = changed.filter(|(kind, _)| kinds.contains(kind));
+        changed.map(|(_, id)| id).collect()
+    }
+
+    fn bands<'b>(&self, radios: impl IntoIterator<Item = &'b str>) -> Vec<Band> {
+        let all = &self.router.radios;
+        let radios = radios.into_iter();
+        let radios = radios.filter_map(|name| all.iter().find(|r| r.name == name));
+        radios.filter_map(band_of).collect()
+    }
+
+    /// What people call a network of the router.
+    fn network_name(&self, name: &str) -> String {
+        let id = match from_site(name) {
+            Some((_, id)) => Some(id),
+            None => self.own.id(name),
+        };
+        match self.site.networks.iter().find(|n| Some(n.id) == id) {
+            Some(network) => network.name.clone(),
+            None if id == Some(0) => "the LAN".into(),
+            None => name.into(),
+        }
+    }
+
+    fn wifi(&mut self) {
+        let of = |sections: &Sections<'a>, id: u32| -> BTreeMap<&'a str, &'a Section> {
+            let ours = |(package, name): &(&str, &str)| {
+                *package == "wireless" && from_site(name) == Some(("w", id))
+            };
+            let sections = sections.iter().filter(|(key, _)| ours(key));
+            sections.map(|(_, s)| (scalar(s, "device"), *s)).collect()
+        };
+        let mut retired = self.own_wifi(true);
+        let mut revived = self.own_wifi(false);
+        for id in self.ids(&["w"]) {
+            let (was, is) = (of(&self.old, id), of(&self.new, id));
+            let (Some(first), Some(last)) = (
+                was.values().chain(is.values()).next().copied(),
+                is.values().chain(was.values()).next().copied(),
+            ) else {
+                continue;
+            };
+            let name = scalar(last, "ssid");
+            let added = is.keys().filter(|r| !was.contains_key(*r)).copied();
+            let added = band_names(&self.bands(added));
+            if is.is_empty() {
+                match revived.remove(name) {
+                    Some(own) => {
+                        self.say(format!(
+                            "Replaces the site's Wi-Fi {name} with the router's own"
+                        ));
+                        self.compare(first, own[0]);
+                    }
+                    None => self.say(format!("Removes the Wi-Fi {name}")),
+                }
+                continue;
+            }
+            if was.is_empty() {
+                let network = match self.network_name(scalar(last, "network")).as_str() {
+                    "the LAN" => String::new(),
+                    network => format!(", in the network {network}"),
+                };
+                match retired.remove(name) {
+                    Some(own) => {
+                        self.say(format!(
+                            "Replaces the router's own Wi-Fi {name} with that of the site, on \
+                             {added}{network}"
+                        ));
+                        self.compare(own[0], last);
+                    }
+                    None => self.say(format!("Adds the Wi-Fi {name} on {added}{network}")),
+                }
+                continue;
+            }
+            if is.keys().any(|r| !was.contains_key(r)) {
+                self.say(format!("Adds the Wi-Fi {name} on {added}"));
+            }
+            let gone: Vec<_> = was.keys().filter(|r| !is.contains_key(*r)).collect();
+            if !gone.is_empty() {
+                let gone = band_names(&self.bands(gone.into_iter().copied()));
+                self.say(format!("Removes the Wi-Fi {name} from {gone}"));
+            }
+            let both = is.iter().filter_map(|(r, new)| Some((*was.get(r)?, *new)));
+            let mut parts = BTreeSet::new();
+            for (old, new) in both.clone() {
+                let (old, new) = (texts(old), texts(new));
+                let names = old.keys().chain(new.keys());
+                parts.extend(names.filter(|n| old.get(**n) != new.get(**n)).copied());
+            }
+            let old_name = scalar(first, "ssid");
+            if parts.remove("ssid") {
+                self.say(format!("Renames the Wi-Fi {old_name} to {name}"));
+                self.warn(format!(
+                    "{old_name} becomes {name}. Every device has to join again."
+                ));
+            }
+            if parts.contains("key") {
+                self.warn(format!(
+                    "{name} gets a new password. Every device has to join again with it."
+                ));
+            }
+            let both: Vec<_> = both.collect();
+            if let Some((old, new)) = both.first() {
+                self.compare(old, new);
+            }
+            let parts: Vec<_> = parts.into_iter().map(wifi_option).collect();
+            if !parts.is_empty() {
+                let parts = and(&parts);
+                self.say(format!("Changes the {parts} of the Wi-Fi {name}"));
+            }
+        }
+        for (name, sections) in retired {
+            let line = match sections.iter().any(|s| self.has_radio(s, false)) {
+                true => format!("Turns off the router's own Wi-Fi {name}"),
+                false => format!("Keeps the router's own Wi-Fi {name} off the air"),
+            };
+            self.say(line);
+        }
+        for (name, sections) in revived {
+            if sections.iter().any(|s| self.has_radio(s, true)) {
+                self.say(format!("Turns on the router's own Wi-Fi {name}"));
+            }
+        }
+        self.duplicates();
+    }
+
+    /// The router's own Wi-Fi that this turns off, or on, by name.
+    fn own_wifi(&self, off: bool) -> BTreeMap<&'a str, Vec<&'a Section>> {
+        let mut found: BTreeMap<_, Vec<_>> = BTreeMap::new();
+        for key in self.changed.iter().filter(|(p, _)| *p == "wireless") {
+            let Some(new) = self.new.get(key) else {
+                continue;
+            };
+            let was_off = self.old.get(key).is_some_and(|s| is_off(s));
+            if new.r#type == "wifi-iface"
+                && !is_from_site(key.1)
+                && (was_off, is_off(new)) == (!off, off)
+                && let Some(own) = original(self.router, key.0, new)
+            {
+                found.entry(scalar(own, "ssid")).or_default().push(own);
+            }
+        }
+        found
+    }
+
+    /// Whether one of its radios is on, now or with the new config.
+    fn has_radio(&self, wifi: &Section, new: bool) -> bool {
+        let names = values(wifi, "device");
+        let mut radios = self.router.radios.iter();
+        radios.any(|radio| {
+            let key = ("wireless", radio.name.as_str());
+            let changed = self.new.get(&key).filter(|_| new);
+            names.contains(&key.1) && !is_off(changed.unwrap_or(&radio))
+        })
+    }
+
+    /// What a device notices that knows the old version of a Wi-Fi network.
+    fn compare(&mut self, old: &Section, new: &Section) {
+        let name = scalar(new, "ssid");
+        let (before, after) = (security(old), security(new));
+        match (before, after) {
+            (a, b) if a == b => {}
+            ("WPA2", "WPA2/WPA3") => self.warn(format!(
+                "{name} goes from WPA2 to WPA2/WPA3. Some older devices cannot join that, such as \
+                 smart plugs and printers. If one is missing afterwards, choose WPA2 for it in \
+                 the settings of the site."
+            )),
+            (_, "WPA3") => self.warn(format!(
+                "{name} goes from {before} to WPA3. Older devices cannot join it anymore."
+            )),
+            ("no password", _) | (_, "no password") => self.warn(format!(
+                "{name} goes from {before} to {after}. Every device has to join again."
+            )),
+            _ => {}
+        }
+        let (from, to) = (scalar(old, "network"), scalar(new, "network"));
+        if from != to {
+            let (from, to) = (self.network_name(from), self.network_name(to));
+            self.warn(format!(
+                "Devices on {name} move from {from} to {to} and get other addresses."
+            ));
+        }
+    }
+
+    /// Wi-Fi of the site next to one of the router with the same name.
+    fn duplicates(&mut self) {
+        let wireless = self.new.iter().filter(|((p, _), _)| *p == "wireless");
+        let (sites, own): (Vec<_>, Vec<_>) = wireless
+            .map(|(_, s)| *s)
+            .filter(|s| s.r#type == "wifi-iface")
+            .partition(|s| is_from_site(&s.name));
+        let changed = own.iter().filter_map(|new| {
+            let own = original(self.router, "wireless", new)?;
+            Some((&own.name, &own.fingerprint, is_off(new)))
+        });
+        let changed: Vec<_> = changed.collect();
+        let mut names = BTreeSet::new();
+        for own in &self.router.other_wifi {
+            let new = changed
+                .iter()
+                .find(|c| (c.0, c.1) == (&own.name, &own.fingerprint));
+            let off = new.map_or(is_off(own), |c| c.2);
+            let twice = sites.iter().any(|site| {
+                scalar(site, "ssid") == scalar(own, "ssid")
+                    && values(own, "device").contains(&scalar(site, "device"))
+            });
+            let is_ap = ["", "ap"].contains(&scalar(own, "mode"));
+            if twice && !off && is_ap && !is_from_site(&own.name) {
+                names.insert(scalar(own, "ssid"));
+            }
+        }
+        for name in names {
+            self.warn(format!(
+                "{name} would be on the air twice, because the router has its own Wi-Fi with \
+                 this name."
+            ));
+            self.out.duplicates.push(import::wifi_key(name));
+        }
+    }
+
+    fn networks(&mut self) {
+        for id in self.ids(&["", "b", "z", "f", "l", "d", "e"]) {
+            let find = |sections: &Sections<'a>, package, kind: &str| {
+                let name = format!("mg{kind}{id}");
+                let mut sections = sections.iter();
+                let found = sections.find(|((p, n), _)| *p == package && *n == name);
+                found.map(|(_, s)| *s)
+            };
+            let facts = |sections: &Sections<'a>| {
+                let bridge = find(sections, "network", "b");
+                let port = bridge.map_or("", |b| scalar(b, "ports"));
+                let vlan = port.rsplit('.').next().unwrap_or_default();
+                let address = find(sections, "network", "").map_or("", |s| scalar(s, "ipaddr"));
+                let reaches_lan = find(sections, "firewall", "l").is_some();
+                bridge.map(|_| (vlan, address, reaches_lan))
+            };
+            let known = self.site.networks.iter().find(|n| n.id == id);
+            let (old, new) = (facts(&self.old), facts(&self.new));
+            let line = match (old, new) {
+                (None, Some((vlan, address, _))) => {
+                    let name = known.map_or("", |n| &n.name);
+                    let address = match address {
+                        "" => String::new(),
+                        address => format!(" with the address {address}"),
+                    };
+                    format!("Adds the network {name} on VLAN {vlan}{address}")
+                }
+                (Some((vlan, ..)), None) => match known {
+                    Some(known) => format!("Removes the network {}", known.name),
+                    None => format!("Removes the network on VLAN {vlan}"),
+                },
+                (Some(old), Some(new)) => {
+                    let name = known.map_or("", |n| &n.name);
+                    let mut parts = Vec::new();
+                    if old.0 != new.0 {
+                        parts.push(format!("VLAN {} instead of {}", new.0, old.0));
+                    }
+                    match (old.1, new.1) {
+                        (a, b) if a == b => {}
+                        ("", b) => parts.push(format!("its own address {b}")),
+                        (_, "") => parts.push("no address, as an access point".into()),
+                        (a, b) => parts.push(format!("address {b} instead of {a}")),
+                    }
+                    if old.2 != new.2 && !new.1.is_empty() && !old.1.is_empty() {
+                        let not = if new.2 { "" } else { "no " };
+                        parts.push(format!("{not}access to the LAN"));
+                    }
+                    match parts.is_empty() {
+                        true => format!("Updates the network {name}"),
+                        false => format!("Changes the network {name}: {}", parts.join(", ")),
+                    }
+                }
+                (None, None) => continue,
+            };
+            self.say(line);
+        }
+    }
+
+    /// The router's own fixed addresses that this removes, or brings back, by
+    /// their address.
+    fn own_hosts(&self, gone: bool) -> BTreeMap<&'a str, (&'a str, &'a str)> {
+        let hosts = self.changed.iter().filter_map(|key| {
+            let (old, new) = (self.old.get(key)?, self.new.get(key)?);
+            let (there, not) = if gone { (old, new) } else { (new, old) };
+            let found = key.0 == "dhcp" && new.r#type == "host" && not.remove && !there.remove;
+            found.then(|| (scalar(there, "ip"), *key))
+        });
+        hosts.collect()
+    }
+
+    fn fixed_addresses(&mut self) {
+        let (mut gone, mut back) = (self.own_hosts(true), self.own_hosts(false));
+        let (mut added, mut replaced) = (Vec::new(), Vec::new());
+        let (mut changed, mut removed, mut returned) = (Vec::new(), Vec::new(), Vec::new());
+        for id in self.ids(&["h"]) {
+            let name = format!("mgh{id}");
+            let get = |sections: &Sections<'a>| {
+                let mut sections = sections.iter();
+                sections
+                    .find(|((p, n), _)| *p == "dhcp" && *n == name)
+                    .map(|(_, s)| *s)
+            };
+            match (get(&self.old), get(&self.new)) {
+                (None, Some(new)) => match gone.remove(scalar(new, "ip")) {
+                    Some(key) => {
+                        self.changed.remove(&key);
+                        replaced.push(scalar(new, "name"));
+                    }
+                    None => added.push(scalar(new, "name")),
+                },
+                (Some(old), None) => match back.remove(scalar(old, "ip")) {
+                    Some(key) => {
+                        self.changed.remove(&key);
+                        returned.push(scalar(old, "name"));
+                    }
+                    None => removed.push(scalar(old, "name")),
+                },
+                (_, Some(new)) => changed.push(scalar(new, "name")),
+                _ => {}
+            }
+        }
+        for (verb, names, by) in [
+            ("Adds the", &added, None),
+            ("Changes the", &changed, None),
+            ("Removes the", &removed, None),
+            ("Replaces the router's own", &replaced, Some("of the site")),
+            ("Replaces the site's", &returned, Some("of the router")),
+        ] {
+            let which = match &names[..] {
+                [] => continue,
+                [name] => format!("fixed address of {name}"),
+                names if names.len() <= 4 => format!("fixed addresses of {}", and(names)),
+                names => format!("fixed addresses of {} devices", names.len()),
+            };
+            let that = if names.len() == 1 { "that" } else { "those" };
+            let end = by.map(|by| format!(" with {that} {by}"));
+            self.say(format!("{verb} {which}{}", end.unwrap_or_default()));
+        }
+    }
+
+    fn radios(&mut self) {
+        let keys: Vec<_> = (self.changed.iter())
+            .filter(|key| {
+                let section = self.new.get(*key).or(self.old.get(*key));
+                section.is_some_and(|s| s.r#type == "wifi-device")
+            })
+            .copied()
+            .collect();
+        let mut country = None;
+        for key in keys {
+            let bands = self.bands([key.1]);
+            let several = self.bands(self.router.radios.iter().map(|r| &*r.name));
+            let several = several.iter().filter(|b| bands.contains(b)).count() > 1;
+            let radio = match several {
+                true => format!("{} radio {}", band_names(&bands), key.1),
+                false => format!("{} radio", band_names(&bands)),
+            };
+            let (old, new) = (self.old.get(&key).copied(), self.new.get(&key).copied());
+            let (Some(old), Some(new)) = (old, new) else {
+                self.say(format!(
+                    "No longer manages the {radio}, which stays as it is"
+                ));
+                continue;
+            };
+            if is_off(old) != is_off(new) {
+                let verb = if is_off(new) { "off" } else { "on" };
+                self.say(format!("Turns {verb} the {radio}"));
+            }
+            let mut parts = Vec::new();
+            let differs = |option| {
+                (
+                    scalar(old, option) != scalar(new, option),
+                    scalar(new, option),
+                )
+            };
+            if let (true, channel) = differs("channel") {
+                parts.push(match channel {
+                    "" => "its default channel".into(),
+                    "auto" => "a channel it chooses itself".into(),
+                    channel => format!("channel {channel}"),
+                });
+            }
+            if let (true, mode) = differs("htmode") {
+                parts.push(
+                    match mode.trim_start_matches(|c: char| !c.is_ascii_digit()) {
+                        "" => "its default width".into(),
+                        width => format!("a width of {width} MHz"),
+                    },
+                );
+            }
+            if !parts.is_empty() {
+                self.say(format!("Sets the {radio} to {}", parts.join(" and ")));
+            }
+            if let (true, code) = differs("country") {
+                country = Some(match (scalar(old, "country"), code) {
+                    ("", code) => format!("Sets the country of Wi-Fi to {code}"),
+                    (old, "") => format!("Does not set the country of Wi-Fi anymore, was {old}"),
+                    (old, code) => format!("Changes the country of Wi-Fi from {old} to {code}"),
+                });
+            }
+        }
+        self.out.summary.extend(country);
+    }
+
+    /// What an admin changed on this router only.
+    fn own_config(&mut self, device: &DeviceSettings) {
+        let mut lines = Vec::new();
+        for key @ (package, name) in &self.changed {
+            let (old, new) = (self.old.get(key).copied(), self.new.get(key).copied());
+            let Some(kind) = new.or(old).map(|s| s.r#type.as_str()) else {
+                continue;
+            };
+            if is_from_site(name) || kind == "wifi-device" {
+                continue;
+            }
+            let mut edits = device.edits.iter();
+            let edit = edits.find(|e| e.package == *package && e.name == *name);
+            let label = edit.map_or("", |e| &e.label);
+            let what = describe(kind, if label.is_empty() { name } else { label });
+            lines.extend(match (old, new) {
+                // Said already, together with the Wi-Fi of the site.
+                (_, Some(_)) if kind == "wifi-iface" => None,
+                (Some(old), None) if kind == "wifi-iface" => {
+                    let own = original(self.router, package, old);
+                    let name = own.map_or(*name, |s| scalar(s, "ssid"));
+                    let state = if is_off(old) { "off" } else { "on" };
+                    Some(format!(
+                        "No longer manages the router's own Wi-Fi {name}, which stays {state}"
+                    ))
+                }
+                (_, Some(new)) if new.remove => Some(format!("Removes {what}")),
+                (Some(old), Some(new)) if old.remove => Some(match scalar(new, "name") {
+                    "" => format!("Brings back {what}"),
+                    name => format!("Brings back {}", describe(kind, name)),
+                }),
+                (Some(old), Some(new)) => Some(compare_options(&what, old, new)),
+                (None, Some(_)) => Some(format!("Adds {what}")),
+                (Some(old), None) if old.remove => None,
+                (Some(old), None) if old.patch || old.adopt => {
+                    Some(format!("No longer manages {what}, which stays as it is"))
+                }
+                (Some(_), None) => Some(format!("Removes {what}")),
+                (None, None) => None,
+            });
+        }
+        // The same Wi-Fi on two radios.
+        lines.dedup();
+        self.out.summary.extend(lines);
+    }
+
+    fn tailscale(&mut self, old: Option<&Tailscale>, new: Option<&Tailscale>) {
+        let routes = |t: &Tailscale| t.advertise_routes.join(" and ");
+        let line = match (old, new) {
+            (None, Some(new)) => {
+                let mut line = String::from("Sets up Tailscale");
+                if !new.advertise_routes.is_empty() {
+                    line += &format!(", which makes {} reachable from the tailnet", routes(new));
+                }
+                if new.advertise_exit_node {
+                    line += ", as an exit node";
+                }
+                line
+            }
+            (Some(_), None) => "Turns off Tailscale and leaves the tailnet".into(),
+            (Some(old), Some(new)) if old != new => {
+                let mut parts = Vec::new();
+                if old.advertise_routes != new.advertise_routes {
+                    parts.push(match routes(new).as_str() {
+                        "" => "no networks to offer".into(),
+                        routes => format!("offers {routes}"),
+                    });
+                }
+                if old.advertise_exit_node != new.advertise_exit_node {
+                    let not = if new.advertise_exit_node { "" } else { "no " };
+                    parts.push(format!("{not}exit node"));
+                }
+                if old.accept_routes != new.accept_routes {
+                    let not = if new.accept_routes { "uses" } else { "ignores" };
+                    parts.push(format!("{not} the networks of others"));
+                }
+                if old.hostname != new.hostname {
+                    parts.push(format!("name {}", new.hostname));
+                }
+                match parts.is_empty() {
+                    true => "Tries to set up Tailscale again".into(),
+                    false => format!("Changes Tailscale: {}", parts.join(", ")),
+                }
+            }
+            _ if self.ids(&["t"]).is_empty() => return,
+            _ => "Updates the firewall for Tailscale".into(),
+        };
+        self.say(line);
+    }
+}
+
+fn security(network: &Section) -> &'static str {
+    match scalar(network, "encryption").split('+').next() {
+        Some("" | "none") => "no password",
+        Some("psk" | "psk2" | "psk-mixed") => "WPA2",
+        Some("sae-mixed") => "WPA2/WPA3",
+        Some("sae") => "WPA3",
+        _ => "another kind of security",
+    }
+}
+
+fn wifi_option(name: &str) -> &str {
+    match name {
+        "key" => "password",
+        "encryption" => "security",
+        "hidden" => "visibility",
+        "isolate" => "isolation",
+        name => name,
+    }
+}
+
+/// What a section of the router's own config is called in a sentence.
+pub fn describe(kind: &str, label: &str) -> String {
+    let noun = match kind {
+        "interface" => "the network",
+        "device" => "the device",
+        "route" | "route6" => "the route to",
+        "dhcp" => "the address pool of",
+        "host" => "the fixed address of",
+        "domain" => "the local name",
+        "dnsmasq" => return "the DNS settings".into(),
+        "defaults" => return "the defaults of the firewall".into(),
+        "zone" => "the firewall zone",
+        "forwarding" => "the forwarding",
+        "rule" => "the firewall rule",
+        "redirect" => "the port forward",
+        "system" => return "the system settings".into(),
+        "timeserver" => return "the time servers".into(),
+        "wifi-iface" => "the router's own Wi-Fi",
+        // Such as "VLAN 20".
+        _ => "",
+    };
+    format!("{noun} {label}").trim().into()
+}
+
+fn compare_options(what: &str, old: &Section, new: &Section) -> String {
+    let (old, new) = (texts(old), texts(new));
+    let names: BTreeSet<_> = old.keys().chain(new.keys()).copied().collect();
+    let differ: Vec<_> = names
+        .into_iter()
+        .filter(|n| old.get(n) != new.get(n))
+        .collect();
+    if let [name @ ("disabled" | "ignore" | "enabled")] = differ[..] {
+        let set = new.get(name).is_some_and(|v| v == "'1'");
+        let verb = if set == (name == "enabled") {
+            "on"
+        } else {
+            "off"
+        };
+        return format!("Turns {verb} {what}");
+    }
+    let value = |options: &BTreeMap<&str, String>, name| {
+        let value = options.get(name).filter(|v| *v != UNSET);
+        value.map(|v| v.replace('\'', ""))
+    };
+    let mut parts: Vec<String> = (differ.iter().take(3))
+        .map(|name| match (value(&old, name), value(&new, name)) {
+            _ if policy::is_secret(name) => name.to_string(),
+            (Some(old), Some(new)) => format!("{name} {new} instead of {old}"),
+            (None, Some(new)) => format!("{name} {new}"),
+            (_, None) => format!("no {name}"),
+        })
+        .collect();
+    if differ.len() > 3 {
+        parts.push(format!("and {} more", differ.len() - 3));
+    }
+    format!("Changes {what}: {}", parts.join(", "))
+}
+
+/// For example "a, b and c".
+fn and(words: &[&str]) -> String {
+    match words {
+        [] => String::new(),
+        [word] => word.to_string(),
+        [first @ .., last] => format!("{} and {last}", first.join(", ")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::samples::{access_point, gateway, section};
+    use crate::{history, render};
+    use openwrt_mgmt_proto::settings::{
+        Action, Edit, Network, OwnNetwork, Radio, Reservation, Security, Wifi,
+    };
+    use openwrt_mgmt_proto::v1::Package;
+
+    fn site() -> SiteSettings {
+        let wifi = |id, ssid: &str, bands: &[Band], network| Wifi {
+            id,
+            ssid: ssid.into(),
+            security: Security::Wpa2Wpa3.into(),
+            password: "correct horse".into(),
+            bands: bands.iter().map(|b| *b as i32).collect(),
+            network,
+            ..Default::default()
+        };
+        SiteSettings {
+            wifi: vec![
+                wifi(1, "Home", &[Band::Band2g, Band::Band5g], 0),
+                wifi(2, "Guests", &[Band::Band2g], 3),
+            ],
+            networks: vec![Network {
+                id: 3,
+                name: "Visitors".into(),
+                vlan: 50,
+                address: "10.1.50.1/24".into(),
+                ..Default::default()
+            }],
+            reservations: vec![Reservation {
+                id: 4,
+                name: "tv".into(),
+                mac: "02:00:00:aa:bb:cc".into(),
+                ip: "10.1.30.20".into(),
+            }],
+            last_id: 4,
+            ..Default::default()
+        }
+    }
+
+    fn edit(action: Action, kind: (&str, &str), name: &str, options: &[(&str, &str)]) -> Edit {
+        Edit {
+            action: action.into(),
+            package: kind.0.into(),
+            r#type: kind.1.into(),
+            name: name.into(),
+            options: section("", "", options).options,
+            label: name.replace("mgx", "Allow-"),
+            ..Default::default()
+        }
+    }
+
+    fn wanted(site: &SiteSettings, device: &DeviceSettings, router: &Report, now: &Apply) -> Apply {
+        let packages = render::render(site, device, router, &now.packages, 1);
+        Apply {
+            packages: packages.unwrap(),
+            tailscale: device.tailscale.clone(),
+            ..Default::default()
+        }
+    }
+
+    /// Reviews what a router gets that has `now` already.
+    fn of(site: &SiteSettings, device: &DeviceSettings, router: &Report, now: &Apply) -> Review {
+        let wanted = wanted(site, device, router, now);
+        let before = render::before(now, &wanted, router);
+        let review = review(site, device, router, &before, &wanted);
+        let is_same = render::diff(&before, &wanted).is_empty();
+        assert_eq!(review.summary.is_empty(), is_same, "{review:?}");
+        review
+    }
+
+    const NEW: Apply = Apply {
+        revision: 0,
+        confirm_timeout_secs: 0,
+        overwrite_local_changes: false,
+        packages: Vec::new(),
+        tailscale: None,
+    };
+
+    #[test]
+    fn a_router_joins_a_site() {
+        let (site, router) = (site(), access_point());
+        let mut device = DeviceSettings {
+            access_point: true,
+            ..Default::default()
+        };
+        let first = of(&site, &device, &router, &NEW);
+        assert_eq!(
+            first.summary,
+            [
+                "Adds the Wi-Fi Home on 2.4 and 5 GHz",
+                "Adds the Wi-Fi Guests on 2.4 GHz, in the network Visitors",
+                "Adds the network Visitors on VLAN 50",
+            ]
+        );
+        assert_eq!(first.warnings.len(), 1);
+        assert!(first.warnings[0].contains("Home would be on the air twice"));
+        assert_eq!(first.duplicates, ["IMPORT_KIND_WIFI Home"]);
+
+        // Without the router's own.
+        let off = ["default_radio0", "default_radio1", "things"];
+        let off = off.map(|name| {
+            edit(
+                Action::Change,
+                ("wireless", "wifi-iface"),
+                name,
+                &[("disabled", "1")],
+            )
+        });
+        device.edits = off.into();
+        let second = of(&site, &device, &router, &NEW);
+        assert_eq!(
+            second.summary,
+            [
+                "Replaces the router's own Wi-Fi Home with that of the site, on 2.4 and 5 GHz",
+                "Adds the Wi-Fi Guests on 2.4 GHz, in the network Visitors",
+                "Turns off the router's own Wi-Fi Things",
+                "Adds the network Visitors on VLAN 50",
+            ]
+        );
+        assert_eq!(second.warnings.len(), 1);
+        assert!(second.warnings[0].contains("Home goes from WPA2 to WPA2/WPA3."));
+        assert!(second.duplicates.is_empty());
+
+        // Once it has that, only what is new counts.
+        let now = wanted(&site, &device, &router, &NEW);
+        assert!(of(&site, &device, &router, &now).summary.is_empty());
+        let mut later = site.clone();
+        later.wifi[0].ssid = "New Home".into();
+        later.wifi[0].password = "battery staple".into();
+        later.wifi[1].network = 0;
+        later.wifi[1].bands = vec![Band::Band5g.into()];
+        later.networks.clear();
+        device.radios.push(Radio {
+            name: "radio1".into(),
+            channel: "6".into(),
+            width: 40,
+            ..Default::default()
+        });
+        let third = of(&later, &device, &router, &now);
+        assert_eq!(
+            third.summary,
+            [
+                "Renames the Wi-Fi Home to New Home",
+                "Changes the password of the Wi-Fi New Home",
+                "Adds the Wi-Fi Guests on 5 GHz",
+                "Removes the Wi-Fi Guests from 2.4 GHz",
+                "Removes the network on VLAN 50",
+                "Sets the 2.4 GHz radio to channel 6 and a width of 40 MHz",
+            ]
+        );
+        assert_eq!(third.warnings.len(), 2, "{:?}", third.warnings);
+
+        // Nothing for it anymore. That is not the same as going back.
+        let fourth = of(&Default::default(), &Default::default(), &router, &now);
+        assert_eq!(
+            fourth.summary,
+            [
+                "Removes the Wi-Fi Home",
+                "Removes the Wi-Fi Guests",
+                "Removes the network on VLAN 50",
+                "No longer manages the 5 GHz radio, which stays as it is",
+                "No longer manages the 2.4 GHz radio, which stays as it is",
+                "No longer manages the router's own Wi-Fi Home, which stays off",
+                "No longer manages the router's own Wi-Fi Things, which stays off",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_gateway_changes_its_own_config() {
+        let mut router = gateway();
+        let host = [("name", "tv"), ("ip", "10.1.30.20")];
+        let host = section("host", "tv", &host);
+        router.config[1].sections.push(host);
+        let mut site = site();
+        site.country = "DE".into();
+        site.wifi.remove(1);
+        let mut device = DeviceSettings {
+            own_networks: vec![OwnNetwork {
+                network: 0,
+                interface: "VLAN20".into(),
+            }],
+            tailscale: Some(Tailscale {
+                advertise_routes: vec!["10.1.20.0/24".into()],
+                advertise_exit_node: true,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        device.edits = vec![
+            edit(Action::Remove, ("dhcp", "host"), "tv", &[]),
+            edit(
+                Action::Change,
+                ("network", "interface"),
+                "VLAN20",
+                &[("ipaddr", "10.1.20.2"), ("mtu", "1400")],
+            ),
+            edit(
+                Action::Add,
+                ("firewall", "rule"),
+                "mgxPing",
+                &[("src", "uplink"), ("target", "ACCEPT")],
+            ),
+            edit(
+                Action::Change,
+                ("dhcp", "dhcp"),
+                "VLAN20",
+                &[("ignore", "1")],
+            ),
+        ];
+        for name in ["wifinet0", "wifinet1"] {
+            let wifi = ("wireless", "wifi-iface");
+            let off = edit(Action::Change, wifi, name, &[("disabled", "1")]);
+            device.edits.push(off);
+        }
+        let first = of(&site, &device, &router, &NEW);
+        assert_eq!(
+            first.summary,
+            [
+                "Replaces the router's own Wi-Fi Home with that of the site, on 2.4 and 5 GHz",
+                "Adds the network Visitors on VLAN 50 with the address 10.1.50.1/24",
+                "Replaces the router's own fixed address of tv with that of the site",
+                "Changes the country of Wi-Fi from CH to DE",
+                "Turns off the address pool of VLAN20",
+                "Adds the firewall rule Allow-Ping",
+                "Changes the network VLAN20: ipaddr 10.1.20.2 instead of 10.1.20.1, mtu 1400",
+                "Sets up Tailscale, which makes 10.1.20.0/24 reachable from the tailnet, as an \
+                 exit node",
+            ]
+        );
+        // It was in another network.
+        assert_eq!(first.warnings.len(), 2);
+        assert!(first.warnings[1].contains("Home move from VLAN30 to the LAN"));
+
+        let now = wanted(&site, &device, &router, &NEW);
+        let replaced = render::replaced(&NEW, &now, &router);
+        let (back, unknown) = history::with_own(NEW, vec![replaced], &router);
+        assert!(unknown.is_empty(), "{unknown:?}");
+        let before = render::before(&now, &back, &router);
+        let undone = review(&site, &device, &router, &before, &back);
+        assert_eq!(
+            undone.summary,
+            [
+                "Replaces the site's Wi-Fi Home with the router's own",
+                "Removes the network Visitors",
+                "Replaces the site's fixed address of tv with that of the router",
+                "Changes the country of Wi-Fi from DE to CH",
+                "Turns on the address pool of VLAN20",
+                "Removes the firewall rule Allow-Ping",
+                "Changes the network VLAN20: ipaddr 10.1.20.1 instead of 10.1.20.2, no mtu",
+                "Turns off Tailscale and leaves the tailnet",
+            ]
+        );
+        assert_eq!(undone.warnings.len(), 1, "{:?}", undone.warnings);
+        assert!(undone.warnings[0].contains("Home move from the LAN to VLAN30"));
+
+        site.networks[0].address = "10.1.51.1/24".into();
+        site.networks[0].reaches_lan = true;
+        site.reservations.clear();
+        device.tailscale = None;
+        device.edits.truncate(3);
+        let second = of(&site, &device, &router, &now);
+        assert_eq!(
+            second.summary,
+            [
+                "Changes the network Visitors: address 10.1.51.1/24 instead of 10.1.50.1/24, \
+                 access to the LAN",
+                "Removes the fixed address of tv",
+                "No longer manages the address pool of VLAN20, which stays as it is",
+                "No longer manages the router's own Wi-Fi Home, which stays off",
+                "Turns off Tailscale and leaves the tailnet",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_radio_that_comes_on_is_said() {
+        let mut router = access_point();
+        let off = section("", "", &[("disabled", "1")]).options.remove(0);
+        router.radios[0].options.push(off);
+        let open = &mut router.other_wifi[0].options;
+        open[2] = section("", "", &[("ssid", "OpenWrt")]).options.remove(0);
+        open[3] = section("", "", &[("encryption", "none")]).options.remove(0);
+        let mut site = site();
+        site.wifi.remove(1);
+        let device = DeviceSettings {
+            access_point: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            of(&site, &device, &router, &NEW).summary,
+            [
+                "Adds the Wi-Fi Home on 2.4 and 5 GHz",
+                "Keeps the router's own Wi-Fi OpenWrt off the air",
+                "Adds the network Visitors on VLAN 50",
+                "Turns on the 5 GHz radio",
+            ]
+        );
+        // Even what has no words of its own does not go unnoticed.
+        let odd = |value| Apply {
+            packages: vec![Package {
+                name: "firewall".into(),
+                sections: vec![section("zone", "mgq", &[("mtu_fix", value)])],
+            }],
+            ..Default::default()
+        };
+        let review = review(&site, &device, &router, &odd("0"), &odd("1"));
+        assert_eq!(
+            review.summary,
+            ["Changes the firewall zone mgq: mtu_fix 1 instead of 0"]
+        );
+    }
+}

@@ -8,7 +8,7 @@ import {
 } from "@mantine/core";
 import { IconSearch } from "@tabler/icons-react";
 import { type ReactNode, useState } from "react";
-import { Section } from "../ui";
+import { Facts, Section } from "../ui";
 import { isOn, one } from "./config";
 import { EntryCard, type TabProps } from "./Edit";
 import { posix, ZONES } from "./timezone";
@@ -131,25 +131,6 @@ export function System(props: TabProps) {
         }))}
       />
     </>
-  );
-}
-
-export function Facts({ facts }: { facts: [string, ReactNode][] }) {
-  return (
-    <SimpleGrid component="dl" cols={{ base: 2, md: 3 }} m={0} spacing="md">
-      {facts
-        .filter(([, value]) => value)
-        .map(([label, value]) => (
-          <div key={label}>
-            <Text component="dt" size="xs" c="dimmed">
-              {label}
-            </Text>
-            <Text component="dd" size="sm" fw={500} m={0}>
-              {value}
-            </Text>
-          </div>
-        ))}
-    </SimpleGrid>
   );
 }
 

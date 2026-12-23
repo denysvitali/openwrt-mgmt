@@ -1,5 +1,16 @@
-import { Alert, Badge, Group, SegmentedControl, Text } from "@mantine/core";
+import { create } from "@bufbuild/protobuf";
 import {
+  Alert,
+  Badge,
+  Button,
+  Group,
+  NativeSelect,
+  SegmentedControl,
+  SimpleGrid,
+  Text,
+} from "@mantine/core";
+import {
+  IconAccessPoint,
   IconArrowsSplit2,
   IconInfoCircle,
   IconNetwork,
@@ -7,9 +18,12 @@ import {
   IconRoute,
   IconWorld,
 } from "@tabler/icons-react";
+import { useContext } from "react";
+import type { SiteNetwork } from "../../gen/openwrt_mgmt/portal/v1/portal_pb";
+import { OwnNetworkSchema } from "../../gen/openwrt_mgmt/settings/v1/settings_pb";
 import { bytes, duration, linkSpeed } from "../format";
-import { ErrorNotice, List, Section, Status, useAction } from "../ui";
-import { type Entry, names, one, type Values } from "./config";
+import { CanEdit, ErrorNotice, List, Section, Status, useAction } from "../ui";
+import { type Entry, lanOf, names, one, type Values } from "./config";
 import { EntryList, type Field, save, type TabProps } from "./Edit";
 import { Ports } from "./Ports";
 
@@ -134,6 +148,7 @@ function interfaceFields({ detail }: TabProps): Field[] {
 export function Network(props: TabProps) {
   const { device, detail } = props;
   const report = detail.report;
+  const lan = lanOf(detail);
   const networks = names(detail, "interface").map((value) => ({
     value,
     label: value,
@@ -163,7 +178,7 @@ export function Network(props: TabProps) {
   const routes = {
     title: "IPv4 routes",
     empty: "Tell the router how to reach networks behind other routers.",
-    start: { interface: ["lan"] },
+    start: { interface: [lan] },
     icon: () => <IconRoute size={18} />,
     toggle: { name: "disabled", not: true },
     columns: [
@@ -191,9 +206,9 @@ export function Network(props: TabProps) {
         }
         only={(e) => e.name !== "loopback"}
         // Without it, almost nothing works.
-        fixed={(e) => e.name === "lan"}
+        fixed={(e) => e.name === lan}
         warning={(e) =>
-          e.name === "lan" && (
+          e.name === lan && (
             <Alert color="orange" icon={<IconInfoCircle size={20} />}>
               Everything behind the router depends on this network. After
               changing its address, devices have to connect again to get a new
@@ -421,30 +436,102 @@ export function Network(props: TabProps) {
   );
 }
 
-function Role({ device, detail, act }: TabProps) {
+function Role(props: TabProps) {
+  const { device, detail, act } = props;
   const { busy, error, run } = useAction();
+  const canEdit = useContext(CanEdit);
+  const isAccessPoint = detail.settings?.accessPoint ?? false;
+  const set = (accessPoint: boolean) =>
+    run(() => act(() => save(device.id, (s) => ({ ...s, accessPoint }))));
   return (
     <Section
       title="Role in the site"
-      about="The gateway connects the site to the internet and hands out addresses. This decides what the router gets from the site, it does not change its LAN."
+      about="The gateway connects the site to the internet and hands out addresses."
+      action={
+        <SegmentedControl
+          disabled={busy || !canEdit}
+          aria-label="Role in the site"
+          value={isAccessPoint ? "ap" : "gateway"}
+          onChange={(value) => set(value === "ap")}
+          data={[
+            { value: "gateway", label: "Gateway" },
+            { value: "ap", label: "Access point" },
+          ]}
+        />
+      }
     >
-      <SegmentedControl
-        disabled={busy}
-        aria-label="Role in the site"
-        value={detail.settings?.accessPoint ? "ap" : "gateway"}
-        onChange={(value) =>
-          run(() =>
-            act(() =>
-              save(device.id, (s) => ({ ...s, accessPoint: value === "ap" })),
-            ),
-          )
-        }
-        data={[
-          { value: "gateway", label: "Gateway" },
-          { value: "ap", label: "Access point" },
-        ]}
-      />
+      {device.accessPoint && !isAccessPoint && (
+        <Alert color="blue" icon={<IconAccessPoint size={20} />}>
+          <Group justify="space-between" gap="sm">
+            <Text size="sm" flex="1 1 240px">
+              This router reaches the internet through its LAN, so it is
+              probably an access point.
+            </Text>
+            <Button
+              className="edits"
+              size="xs"
+              loading={busy}
+              onClick={() => set(true)}
+            >
+              Make it an access point
+            </Button>
+          </Group>
+        </Alert>
+      )}
+      <SimpleGrid cols={{ base: 1, sm: 2, lg: 3 }}>
+        {detail.networks.map((network) => (
+          <NetworkChoice key={network.id} network={network} {...props} />
+        ))}
+      </SimpleGrid>
+      <Text size="sm" c="dimmed">
+        The router's own networks keep their address, DHCP and firewall. The
+        site only puts its Wi-Fi into them.
+      </Text>
       {error && <ErrorNotice>{error}</ErrorNotice>}
     </Section>
+  );
+}
+
+/** Which network of the router is this one of the site. */
+export function NetworkChoice({
+  network: { id, name, vlan, interface: chosen, problem },
+  device,
+  detail,
+  act,
+}: Pick<TabProps, "device" | "detail" | "act"> & { network: SiteNetwork }) {
+  const { busy, error, run } = useAction();
+  const canEdit = useContext(CanEdit);
+  const own = names(detail, "interface", (e) => !e.fromSite);
+  const isLan = id === 0;
+  const choices = own.map((value) => ({ value, label: value }));
+  if (!isLan) choices.unshift({ value: "", label: "Created by the site" });
+  if (!choices.some((c) => c.value === chosen))
+    choices.unshift({
+      value: chosen,
+      label: isLan && problem ? "Choose…" : chosen,
+    });
+  const set = (name: string) =>
+    run(() =>
+      act(() =>
+        save(device.id, (s) => ({
+          ...s,
+          ownNetworks: [
+            ...s.ownNetworks.filter((o) => o.network !== id),
+            ...(name
+              ? [create(OwnNetworkSchema, { network: id, interface: name })]
+              : []),
+          ],
+        })),
+      ),
+    );
+  return (
+    <NativeSelect
+      label={isLan ? "LAN of the site" : `${name}, VLAN ${vlan}`}
+      disabled={busy || !canEdit || own.length === 0}
+      value={chosen}
+      error={error || problem}
+      onChange={(e) => set(e.target.value)}
+      data={choices}
+    />
   );
 }

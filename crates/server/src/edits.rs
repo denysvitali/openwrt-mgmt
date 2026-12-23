@@ -4,13 +4,14 @@
 //! the router. Sections without a name are found by what is in them, and get a
 //! name starting with `mgx` once they are changed.
 
+use crate::own::is_from_site;
 use crate::render::{self, Output, Subnet, scalar, values};
 use crate::{hex, random};
 use openwrt_mgmt_proto::policy;
 use openwrt_mgmt_proto::settings::{Action, DeviceSettings, Edit};
 use openwrt_mgmt_proto::v1::{Package, Report, Section, Tailscale, option::Value};
 use ring::digest;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::net::{IpAddr, Ipv4Addr};
 
 type Result<T> = std::result::Result<T, String>;
@@ -28,6 +29,39 @@ pub fn sections<'a>(router: &'a Report, package: &str) -> impl Iterator<Item = &
         .chain(wifi.filter(move |_| wireless))
         .collect::<Vec<_>>()
         .into_iter()
+}
+
+/// What the router has itself in a package once the edits are applied.
+pub fn applied(device: &DeviceSettings, router: &Report, package: &str) -> Vec<Section> {
+    let own = sections(router, package).filter(|s| !is_from_site(&s.name));
+    let mut own: Vec<Section> = own.cloned().collect();
+    for edit in device.edits.iter().filter(|e| e.package == package) {
+        let named = own.iter().position(|s| s.name == edit.name);
+        let found = named.or_else(|| own.iter().position(|s| is_about(edit, s)));
+        let i = match (edit.action(), found) {
+            (Action::Remove, Some(i)) => {
+                own.remove(i);
+                continue;
+            }
+            (Action::Add, None) => {
+                own.push(Section {
+                    r#type: edit.r#type.clone(),
+                    name: edit.name.clone(),
+                    ..Default::default()
+                });
+                own.len() - 1
+            }
+            (Action::Add | Action::Change, Some(i)) => i,
+            _ => continue,
+        };
+        for option in &edit.options {
+            own[i].options.retain(|o| o.name != option.name);
+            if option.value.is_some() {
+                own[i].options.push(option.clone());
+            }
+        }
+    }
+    own
 }
 
 /// Identifies a section by what the portal may know about it. The router's own
@@ -134,8 +168,8 @@ fn check_edit(edit: &mut Edit, old: Option<&Edit>) -> Result<()> {
         if !good || interface && action == Action::Add && !short {
             return Err("A network's name has up to 11 small letters, digits and _".into());
         }
-        let ours = edit.name.starts_with("mg") && !edit.name.starts_with(PREFIX);
-        if ours || edit.name.starts_with(PREFIX) && action == Action::Add {
+        let reserved = edit.name.starts_with(PREFIX) && action == Action::Add;
+        if is_from_site(&edit.name) || reserved {
             return Err("This comes from the site, change it there".into());
         }
     }
@@ -318,27 +352,25 @@ pub fn render(
     Ok(())
 }
 
-/// The address and size of the LAN once the edits are applied.
-pub fn lan_address(device: &DeviceSettings, router: &Report) -> String {
-    let edit = (device.edits.iter()).find(|e| e.package == "network" && e.name == "lan");
-    let Some(edit) = edit else {
-        return router.lan_address.clone();
-    };
-    let edited = Section {
-        options: edit.options.clone(),
-        ..Default::default()
-    };
-    address(&edited).unwrap_or_else(|| router.lan_address.clone())
+/// What the portal calls sections that got their name here, by package and name.
+pub fn labels(device: &DeviceSettings) -> HashMap<String, String> {
+    let edits = device.edits.iter();
+    edits
+        .filter(|e| e.name.starts_with(PREFIX) && !e.label.is_empty())
+        .map(|e| (format!("{}.{}", e.package, e.name), e.label.clone()))
+        .collect()
 }
 
-/// The first IPv4 address of an interface, with the size of its network.
-pub fn address(interface: &Section) -> Option<String> {
-    let address = *values(interface, "ipaddr").first()?;
-    if address.contains('/') {
-        return Some(address.into());
-    }
-    let mask: Ipv4Addr = scalar(interface, "netmask").parse().ok()?;
-    Some(format!("{address}/{}", mask.to_bits().count_ones()))
+/// The IPv4 addresses of an interface, with the size of its network.
+pub fn addresses(interface: &Section) -> Vec<String> {
+    let mask: Option<Ipv4Addr> = scalar(interface, "netmask").parse().ok();
+    let addresses = values(interface, "ipaddr").into_iter();
+    addresses
+        .filter_map(|address| match address.contains('/') {
+            true => Some(address.into()),
+            false => Some(format!("{address}/{}", mask?.to_bits().count_ones())),
+        })
+        .collect()
 }
 
 /// Older agents ignore `patch` and would replace whole sections, or do
@@ -449,7 +481,8 @@ mod tests {
             drop_ping,
         ])
         .unwrap();
-        assert_eq!(lan_address(&settings, &router), "10.1.0.1/24");
+        let network = applied(&settings, &router, "network");
+        assert_eq!(addresses(&network[0]), ["10.1.0.1/24"]);
         let render = |router: &Report, owned: &[Package]| {
             render::render(&Default::default(), &settings, router, owned, 1)
         };

@@ -43,6 +43,11 @@ service:
 # Prometheus metrics on port 9090 of the pod, readable by anyone who reaches it.
 metrics:
   enabled: false
+  # For the Prometheus Operator: a PodMonitor to collect them, and a
+  # PrometheusRule with alerts, for example when a router goes offline.
+  operator: false
+  # Of these two, if your Prometheus only looks for certain ones.
+  labels: {}
 
 # Added to the server's pod.
 initContainers: []

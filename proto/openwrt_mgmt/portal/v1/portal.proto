@@ -128,6 +128,9 @@ message Overview {
   repeated Site sites = 2;
   // The agent version routers should have.
   string latest_agent = 3;
+  // The agent of the newest commit, for sites that do not wait for releases.
+  // Empty if this server only knows releases.
+  string rolling_agent = 4;
 }
 
 message Site {
@@ -135,6 +138,8 @@ message Site {
   string name = 2;
   // Its routers update their agent by themselves.
   bool auto_update = 3;
+  // They get the agent of the newest commit instead of the last release.
+  bool rolling_updates = 4;
 }
 
 message Device {
@@ -165,6 +170,22 @@ message Device {
   string agent_update_message = 19;
   // While it is running.
   AgentUpdateStep agent_update_step = 20;
+  // It only passes on the network of another router, because of its settings or
+  // because it reaches the internet through its LAN.
+  bool access_point = 21;
+  // For a day after a new config, if devices were on its Wi-Fi before.
+  ReturnedClients returned_clients = 22;
+  // What an update of its agent leads to, unless it has the latest version.
+  string new_agent = 23;
+}
+
+// Whether those that were on the Wi-Fi of a router before its last config found
+// the way back to the site. The router cannot tell if a config locks them out.
+message ReturnedClients {
+  uint32 before = 1;
+  uint32 back = 2;
+  // Since the router has the config.
+  uint32 seconds = 3;
 }
 
 // The last measurements in short. Bytes, degrees Celsius, seconds.
@@ -181,6 +202,9 @@ message Summary {
   // On the way to the internet.
   optional double received_per_sec = 8;
   optional double sent_per_sec = 9;
+  // Of all devices on its Wi-Fi, as they see it.
+  optional double wifi_download_per_sec = 10;
+  optional double wifi_upload_per_sec = 11;
 }
 
 enum AgentUpdateStep {
@@ -220,6 +244,43 @@ enum ConfigState {
   CONFIG_STATE_BLOCKED = 5;
 }
 
+// GET /api/clients: the devices on the networks of all sites, as the routers
+// that are online see them.
+message Clients {
+  repeated Client clients = 1;
+}
+
+message Client {
+  int64 site_id = 1;
+  string mac = 2;
+  // From its fixed address, or else what it calls itself. Can be empty.
+  string name = 3;
+  repeated string addresses = 4;
+  // The network it is in, such as LAN or Guests. Empty if unknown.
+  string network = 5;
+  // The router it is connected to, or that knows it.
+  int64 device_id = 6;
+  WifiLink wifi = 7;
+  // It got an address, but no router sees it right now.
+  bool away = 8;
+  // It has a fixed address in the settings of the site.
+  bool fixed = 9;
+  // Without Wi-Fi: which port of the router it is behind, if that is known.
+  string port = 10;
+  // It was on the Wi-Fi of the router before the last config, and is not back.
+  bool missing = 11;
+}
+
+message WifiLink {
+  string ssid = 1;
+  uint32 frequency_mhz = 2;
+  int32 signal_dbm = 3;
+  uint64 connected_secs = 4;
+  // Since then, as the device sees it.
+  uint64 downloaded_bytes = 5;
+  uint64 uploaded_bytes = 6;
+}
+
 // POST /api/sites
 message AddSiteRequest {
   string name = 1;
@@ -239,6 +300,8 @@ message SiteDetail {
   uint64 version = 3;
   // Why settings cannot be edited, empty if they can.
   string unavailable = 4;
+  // What its routers have, if the settings have no country.
+  string suggested_country = 5;
 }
 
 // PUT /api/sites/{id}. DELETE removes a site without routers.
@@ -266,6 +329,13 @@ message PlannedChange {
   repeated string local_changes = 7;
   // New routers all have the same name.
   string fingerprint = 8;
+  // The same as the diff in plain words, one change each.
+  repeated string summary = 9;
+  // What this means for the devices that use the router.
+  repeated string warnings = 10;
+  // Wi-Fi that would be on the air twice, because the router has one of its own
+  // with the same name. For ImportRequest, which turns off the router's own.
+  repeated string duplicates = 11;
 }
 
 message DiffLine {
@@ -297,6 +367,20 @@ message DeviceDetail {
   repeated Revision revisions = 3;
   // Its agent can change the router's own config, set up Tailscale and import.
   bool full_control = 4;
+  // The networks of the site and what the router has for them. The LAN is first.
+  repeated SiteNetwork networks = 5;
+}
+
+message SiteNetwork {
+  // As in OwnNetwork.
+  uint32 id = 1;
+  string name = 2;
+  // 0 for the LAN.
+  uint32 vlan = 3;
+  // The router's own network for it. Empty if the site creates one.
+  string interface = 4;
+  // Why that does not work.
+  string problem = 5;
 }
 
 message Revision {
@@ -353,15 +437,26 @@ message ImportRequest {
 
 // POST /api/devices/{id}/cancel drops a revision that is not applied yet, and
 // everything that waits for it.
-// POST /api/devices/{id}/revisions/{number}/restore applies it again.
 
-// GET /api/devices/{id}/revisions/{number}
+// GET /api/devices/{id}/revisions/{number}: what going back to it would do. 0 is
+// what the router had before the first one, as long as that is in the list.
 message RevisionDetail {
   // Compared to what the router has now.
   repeated DiffLine diff = 1;
+  // The same in plain words.
+  repeated string summary = 2;
+  // What this means for the devices that use the router, and what cannot be
+  // brought back.
+  repeated string warnings = 3;
 }
 
-// POST /api/devices/{id}/update installs the latest agent.
+// POST /api/devices/{id}/revisions/{number}/restore goes back to it.
+message RestoreRequest {
+  // Replace what was edited on the router.
+  bool overwrite = 1;
+}
+
+// POST /api/devices/{id}/update installs the agent it should have.
 // PUT or DELETE /api/sites/{id}/auto-update turns automatic updates on or off.
 
 // GET /api/devices/{id}/metrics/{hours}

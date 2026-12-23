@@ -1,10 +1,12 @@
 //! Prometheus metrics, on an address of their own because they need no login.
 
-use crate::{App, fleet};
+use crate::device::BACK_AFTER;
+use crate::{App, fleet, updates};
 use axum::Router;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::get;
+use openwrt_mgmt_proto::portal::AgentUpdate;
 use std::fmt::Write;
 
 pub fn routes(app: App) -> Router {
@@ -14,20 +16,23 @@ pub fn routes(app: App) -> Router {
 }
 
 async fn metrics(State(app): State<App>) -> Result<String, StatusCode> {
-    let plans = fleet::plans(&app, None, None).await.map_err(|e| {
+    let failed = |e| {
         tracing::error!("metrics failed: {e}");
         StatusCode::INTERNAL_SERVER_ERROR
-    })?;
+    };
+    let plans = fleet::plans(&app, None, None).await.map_err(failed)?;
+    let updates = updates::states(&app, None).await.map_err(failed)?;
     let mut out = String::new();
     let mut gauge = |name: &str, help: &str, value: &dyn Fn(&fleet::Plan) -> Option<f64>| {
         let _ = writeln!(out, "# HELP {name} {help}\n# TYPE {name} gauge");
         for plan in plans.iter().filter(|p| p.device.approved) {
             if let Some(value) = value(plan) {
-                let id = plan.device.id;
-                let (org, router) = (escape(&plan.device.org), escape(&plan.device.hostname));
+                let fleet::Row { id, org, site, .. } = &plan.device;
+                let (org, site) = (escape(org), escape(site));
+                let router = escape(&plan.device.hostname);
                 let _ = writeln!(
                     out,
-                    "{name}{{id=\"{id}\",org=\"{org}\",router=\"{router}\"}} {value}"
+                    "{name}{{id=\"{id}\",org=\"{org}\",site=\"{site}\",router=\"{router}\"}} {value}"
                 );
             }
         }
@@ -49,6 +54,20 @@ async fn metrics(State(app): State<App>) -> Result<String, StatusCode> {
         "openwrt_mgmt_router_local_changes",
         "Managed sections that were edited on the router.",
         &|p| Some(report(p)?.local_changes.len() as f64),
+    );
+    gauge(
+        "openwrt_mgmt_router_missing_clients",
+        "Devices on its Wi-Fi before the last config, if none of them came back.",
+        &|p| {
+            let clients = app.0.online.returned_clients(p.device.id);
+            let gone = clients.filter(|c| c.back == 0 && c.seconds as u64 > BACK_AFTER.as_secs());
+            Some(gone.map_or(0.0, |c| c.before.into()))
+        },
+    );
+    gauge(
+        "openwrt_mgmt_router_agent_update_failed",
+        "The router kept its old agent.",
+        &|p| yes(updates.get(&p.device.id)?.state == AgentUpdate::Failed),
     );
     gauge(
         "openwrt_mgmt_router_uptime_seconds",
@@ -84,5 +103,7 @@ async fn metrics(State(app): State<App>) -> Result<String, StatusCode> {
 }
 
 fn escape(text: &str) -> String {
-    text.replace('\\', r"\\").replace('"', "\\\"")
+    text.replace('\\', r"\\")
+        .replace('"', "\\\"")
+        .replace('\n', r"\n")
 }

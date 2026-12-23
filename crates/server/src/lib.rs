@@ -3,23 +3,30 @@
 //! Runs as a single instance: which routers are online is kept in memory.
 
 mod auth;
+mod clients;
 mod config;
 mod device;
 mod edits;
 mod fleet;
 mod google;
+mod history;
 mod http;
 mod import;
 mod metrics;
 mod orgs;
+mod own;
 mod portal;
 pub mod render;
+mod review;
+#[cfg(test)]
+mod samples;
 mod telemetry;
 mod updates;
 mod vault;
 
 use axum::Router;
 use axum::http::Uri;
+use openwrt_mgmt_proto::parse_version;
 use ring::hmac;
 use ring::rand::{SecureRandom, SystemRandom};
 use sqlx::PgPool;
@@ -56,6 +63,7 @@ struct Inner {
     online: device::Online,
     /// Without it, the portal only shows routers.
     vault: Option<vault::Vault>,
+    rolling_agent: Option<String>,
 }
 
 /// How to run the server.
@@ -68,6 +76,8 @@ pub struct Config {
     pub admin_emails: Vec<String>,
     pub sign_ups: bool,
     pub encryption_key: Option<String>,
+    /// The agent of the commit this server was built from, if there are packages of it.
+    pub rolling_agent: Option<String>,
 }
 
 impl App {
@@ -85,6 +95,9 @@ impl App {
         }
         if config.google.is_some() && config.admin_emails.is_empty() {
             return Err("with Google, ADMIN_EMAILS says who is in charge".into());
+        }
+        if (config.rolling_agent.as_ref()).is_some_and(|v| parse_version(v).is_none()) {
+            return Err("ROLLING_AGENT must be a version such as 1.2.3.4".into());
         }
         let key = hmac::Key::generate(hmac::HMAC_SHA256, &SystemRandom::new())
             .map_err(|_| "no randomness")?;
@@ -107,6 +120,7 @@ impl App {
             vault: (config.encryption_key.as_deref())
                 .map(vault::Vault::new)
                 .transpose()?,
+            rolling_agent: config.rolling_agent,
         })))
     }
 }

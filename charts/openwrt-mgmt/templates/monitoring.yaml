@@ -1,0 +1,85 @@
+{{- with .Values.metrics }}
+{{- if .operator }}
+{{- if not .enabled }}
+{{- fail "metrics.operator needs metrics.enabled" }}
+{{- end }}
+{{- $job := printf "%s/%s" $.Release.Namespace $.Release.Name }}
+{{- $page := printf "https://%s/#routers/{{ $labels.id }}" $.Values.hostname }}
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: {{ $.Release.Name }}
+  namespace: {{ $.Release.Namespace }}
+  {{- with .labels }}
+  labels: {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: openwrt-mgmt
+      app.kubernetes.io/instance: {{ $.Release.Name }}
+  podMetricsEndpoints:
+    - port: metrics
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ $.Release.Name }}
+  namespace: {{ $.Release.Namespace }}
+  {{- with .labels }}
+  labels: {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  groups:
+    - name: openwrt-mgmt
+      rules:
+        # Much longer than an update of the server takes.
+        - alert: OpenWrtRouterOffline
+          expr: max by (id, org, site, router) (openwrt_mgmt_router_online{job="{{ $job }}"}) == 0
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: {{ `{{ $labels.router }} in {{ $labels.site }} is offline` | quote }}
+            description: {{ printf "The router has not been connected for 10 minutes. %s" $page | quote }}
+        - alert: OpenWrtConfigFailed
+          expr: max by (id, org, site, router) (openwrt_mgmt_router_config_failed{job="{{ $job }}"}) == 1
+          labels:
+            severity: warning
+          annotations:
+            summary: {{ `A change did not work on {{ $labels.router }} in {{ $labels.site }}` | quote }}
+            description: {{ printf "The router kept its old config, or went back to it. The reason is on its page. %s" $page | quote }}
+        - alert: OpenWrtClientsMissing
+          expr: max by (id, org, site, router) (openwrt_mgmt_router_missing_clients{job="{{ $job }}"}) > 0
+          labels:
+            severity: warning
+          annotations:
+            summary: {{ `Nothing came back to the Wi-Fi of {{ $labels.router }} in {{ $labels.site }}` | quote }}
+            description: {{ printf "There were {{ $value }} devices on it before the last change. They may need another password, or the config from before. %s/history" $page | quote }}
+        # The server tries more often than that.
+        - alert: OpenWrtAgentUpdateFailed
+          expr: max by (id, org, site, router) (openwrt_mgmt_router_agent_update_failed{job="{{ $job }}"}) == 1
+          for: 1h
+          labels:
+            severity: warning
+          annotations:
+            summary: {{ `The agent of {{ $labels.router }} in {{ $labels.site }} cannot be updated` | quote }}
+            description: {{ printf "The router keeps its old agent, and other routers may wait for it. The reason is on its page. %s" $page | quote }}
+        - alert: OpenWrtRouterHot
+          expr: max by (id, org, site, router) (openwrt_mgmt_router_temperature_celsius{job="{{ $job }}"}) > 100
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: {{ `{{ $labels.router }} in {{ $labels.site }} is {{ $value }} °C hot` | quote }}
+            description: {{ printf "Chips slow down at about 105 °C to protect themselves. %s" $page | quote }}
+        - alert: OpenWrtMgmtDown
+          expr: absent(up{job="{{ $job }}"} == 1)
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: The server that manages the routers is down
+            description: The routers keep working. Until it is back, nothing watches them and they cannot be changed.
+{{- end }}
+{{- end }}

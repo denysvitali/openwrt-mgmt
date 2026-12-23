@@ -1,0 +1,34 @@
+# Packages the agent for all architectures, as artifacts called agent-*.
+name: Agent
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: Empty for the one in Cargo.toml
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: namespace-profile-basic
+    strategy:
+      matrix:
+        arch: [x86_64, mips, mipsel, aarch64, armv7]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v5
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.arch }}
+          workspaces: . -> target/${{ matrix.arch }}
+      - run: mise run agent package ${{ matrix.arch }}
+        env:
+          AGENT_VERSION: ${{ inputs.version }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: agent-${{ matrix.arch }}
+          path: target/dist/*
+          if-no-files-found: error

@@ -25,7 +25,7 @@ usage: openwrt-mgmt-agent run --url wss://HOST/PATH [options]
 
 run      connect to the server and apply its config
 recover  revert an unconfirmed config; for use at boot, before the network starts
-upgrade  replace this agent with release VERSION; started by the agent itself
+upgrade  replace this agent with a newer one; started by the agent itself
 
 options:
   --url URL          server address
@@ -34,9 +34,10 @@ options:
   --config-dir DIR   must be on the same filesystem as the state [/etc/config]
   --reload-cmd FILE  [/sbin/reload_config]
   --settle-secs N    wait after a reload before testing the connection [15]
-  --releases URL     where to get upgrades, which are at URL/vVERSION/
+  --releases URL     where to get upgrades: releases are at URL/vVERSION/, what comes
+                     between them at URL/rolling/
                      [https://github.com/denysvitali/openwrt-mgmt/releases/download]
-  --version VERSION  release to upgrade to
+  --version VERSION  what to upgrade to
 
 environment:
   ENROLLMENT_TOKEN   lets the server accept a router it does not know yet";

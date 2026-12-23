@@ -6,7 +6,7 @@ import {
   IconShield,
 } from "@tabler/icons-react";
 import { Status } from "../ui";
-import { type Entry, isOn, names, one } from "./config";
+import { type Entry, isOn, mainZones, names, one } from "./config";
 import { EntryCard, EntryList, type Field, type TabProps } from "./Edit";
 
 const POLICIES = [
@@ -74,6 +74,7 @@ const protocol = (entry: Entry) => {
 export function Firewall(props: TabProps) {
   const { detail } = props;
   const zoneNames = names(detail, "zone");
+  const { lan, wan } = mainZones(detail);
   const zones = zoneNames.map((value) => ({ value, label: value }));
   const zone = (value: string, none: string) =>
     value === "*" ? "Anywhere" : value || none;
@@ -88,8 +89,8 @@ export function Firewall(props: TabProps) {
         icon={() => <IconDoorEnter size={18} />}
         toggle={TOGGLE}
         start={{
-          src: ["wan"],
-          dest: ["lan"],
+          src: [wan],
+          dest: [lan],
           proto: ["tcp udp"],
           target: ["DNAT"],
         }}
@@ -160,7 +161,7 @@ export function Firewall(props: TabProps) {
         empty="Rules are exceptions from what the zones say."
         icon={() => <IconListCheck size={18} />}
         toggle={TOGGLE}
-        start={{ src: ["wan"], proto: ["tcp udp"], target: ["ACCEPT"] }}
+        start={{ src: [wan], proto: ["tcp udp"], target: ["ACCEPT"] }}
         kind={{
           of: ["firewall", "rule"],
           noun: "rule",
@@ -255,7 +256,7 @@ export function Firewall(props: TabProps) {
         empty="The router did not report any."
         icon={() => <IconShield size={18} />}
         start={{ input: ["REJECT"], output: ["ACCEPT"], forward: ["REJECT"] }}
-        fixed={(e) => ["lan", "wan"].includes(one(e, "name"))}
+        fixed={(e) => [lan, wan].includes(one(e, "name"))}
         kind={{
           of: ["firewall", "zone"],
           noun: "zone",
@@ -314,7 +315,7 @@ export function Firewall(props: TabProps) {
         empty="No zone reaches another one."
         icon={() => <IconArrowRight size={18} />}
         toggle={TOGGLE}
-        start={{ src: ["lan"], dest: ["wan"] }}
+        start={{ src: [lan], dest: [wan] }}
         kind={{
           of: ["firewall", "forwarding"],
           noun: "permission",

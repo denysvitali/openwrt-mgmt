@@ -7,6 +7,7 @@ import {
   NativeSelect,
   PasswordInput,
   Switch,
+  Text,
   TextInput,
 } from "@mantine/core";
 import {
@@ -18,10 +19,11 @@ import {
   IconWifiOff,
   IconWorld,
 } from "@tabler/icons-react";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useContext, useState } from "react";
 import type {
   Device,
   SiteDetail,
+  Site as SiteInfo,
 } from "../gen/openwrt_mgmt/portal/v1/portal_pb";
 import {
   Band,
@@ -39,6 +41,7 @@ import { type Act, Loading } from "./App";
 import * as api from "./api";
 import { needsReview, Review } from "./Review";
 import {
+  CanEdit,
   ChangeBar,
   type Column,
   ErrorNotice,
@@ -80,21 +83,22 @@ type Editing =
   | { kind: "reservation"; item: Reservation };
 
 export function Site({
-  id,
-  autoUpdate,
+  site,
+  rollingAgent,
   devices,
   act,
 }: {
-  id: bigint;
-  autoUpdate: boolean;
+  site: SiteInfo;
+  /** Empty if the server only offers releases. */
+  rollingAgent: string;
   devices: Device[];
   act: Act;
 }) {
+  const { id } = site;
   const { data: detail, error, reload } = useLoad(() => api.site(id), [id]);
   // With what it was opened on, so that saving notices changes by others.
   const [editing, setEditing] = useState<Editing & { detail: SiteDetail }>();
   const [reviewing, setReviewing] = useState(false);
-  const updating = useAction();
 
   if (!detail) return error ? <ErrorNotice>{error}</ErrorNotice> : <Loading />;
 
@@ -140,9 +144,7 @@ export function Site({
 
       {detail.unavailable && <ErrorNotice>{detail.unavailable}</ErrorNotice>}
       {settings.wifi.length > 0 && !settings.country && (
-        <Alert color="blue" icon={<IconWorld size={20} />}>
-          Set the country of the site. Many routers keep 5 GHz off without it.
-        </Alert>
+        <Country id={id} detail={detail} act={act} onSaved={reload} />
       )}
 
       {!detail.unavailable && (
@@ -241,19 +243,7 @@ export function Site({
         </>
       )}
 
-      <Section title="Agent updates">
-        <Switch
-          label="Keep the agents on these routers up to date"
-          description="One router goes first, and the others follow once it works. A router goes back to its old agent if the new one cannot connect. This does not update OpenWrt itself."
-          checked={autoUpdate}
-          disabled={updating.busy}
-          onChange={(e) => {
-            const on = e.target.checked;
-            updating.run(() => act(() => api.setAutoUpdate(id, on)));
-          }}
-        />
-        {updating.error && <ErrorNotice>{updating.error}</ErrorNotice>}
-      </Section>
+      <Updates site={site} rollingAgent={rollingAgent} act={act} />
 
       {waiting > 0 && (
         <ChangeBar
@@ -279,6 +269,92 @@ export function Site({
         <ReservationForm {...dialog} item={editing.item} />
       )}
     </>
+  );
+}
+
+/** Without one, a router may only use the few channels every country allows. */
+function Country({
+  id,
+  detail,
+  act,
+  onSaved,
+}: {
+  id: bigint;
+  detail: SiteDetail;
+  act: Act;
+  onSaved: () => void;
+}) {
+  const { busy, error, run } = useAction();
+  const country = detail.suggestedCountry;
+  const settings = { ...settingsOf(detail), country };
+  return (
+    <Alert color="blue" icon={<IconWorld size={20} />}>
+      <Group justify="space-between" gap="sm">
+        <Text size="sm" flex="1 1 240px">
+          Set the country of the site. Many routers keep 5 GHz off without it.
+        </Text>
+        {country && (
+          <Button
+            className="edits"
+            size="xs"
+            loading={busy}
+            onClick={async () => {
+              const save = () => api.saveSite(id, { ...detail, settings });
+              if (await run(() => act(save))) onSaved();
+            }}
+          >
+            Use {countryList().find((c) => c.value === country)?.label}, like
+            the routers
+          </Button>
+        )}
+      </Group>
+      {error && <ErrorNotice>{error}</ErrorNotice>}
+    </Alert>
+  );
+}
+
+function Updates({
+  site: { id, autoUpdate, rollingUpdates },
+  rollingAgent,
+  act,
+}: {
+  site: SiteInfo;
+  rollingAgent: string;
+  act: Act;
+}) {
+  const { busy, error, run } = useAction();
+  const canEdit = useContext(CanEdit);
+  return (
+    <Section
+      title="Agent updates"
+      about="The agent connects a router to this server. OpenWrt itself is not updated."
+    >
+      <Switch
+        label="Keep the agents of these routers up to date"
+        description="One router goes first, and the others follow once it works. A router goes back to its old agent if the new one does not."
+        checked={autoUpdate}
+        disabled={busy || !canEdit}
+        onChange={(e) => {
+          const on = e.target.checked;
+          run(() => act(() => api.setAutoUpdate(id, on)));
+        }}
+      />
+      <Switch
+        label="Rolling: do not wait for releases"
+        description={
+          rollingAgent
+            ? `These routers get every new version as soon as its tests pass, now ${rollingAgent}. Good for trying things out, but expect a few seconds offline more often.`
+            : "This server only offers releases. Its rolling version offers more."
+        }
+        checked={rollingUpdates}
+        disabled={busy || !canEdit || (!rollingAgent && !rollingUpdates)}
+        onChange={(e) => {
+          const on = e.target.checked;
+          run(() => act(() => api.setRollingUpdates(id, on)));
+        }}
+      />
+      {error && <ErrorNotice>{error}</ErrorNotice>}
+    </Section>
   );
 }
 

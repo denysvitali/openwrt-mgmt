@@ -1,4 +1,4 @@
-# Everything runs natively. release.yml cross-compiles the other architectures.
+# Tests run natively. Only the packages of the agent are cross-compiled.
 name: CI
 
 on:
@@ -52,9 +52,75 @@ jobs:
           name: console
           path: target/e2e.log
 
+  # Sites with rolling updates get the agent of every commit on main.
+  rolling:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: namespace-profile-basic
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      missing: ${{ steps.version.outputs.missing }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      # Most commits do not change the agent, and release.yml packages the releases.
+      - id: version
+        run: |
+          version=$(mise-tasks/rolling)
+          missing=false
+          if [[ $version == *.*.*.* ]] &&
+            ! curl -fsSL -o /dev/null "https://github.com/$GITHUB_REPOSITORY/releases/download/rolling/SHA256SUMS-$version"; then
+            missing=true
+          fi
+          echo "version=$version missing=$missing"
+          printf '%s\n' "version=$version" "missing=$missing" >>"$GITHUB_OUTPUT"
+
+  agent:
+    needs: rolling
+    if: needs.rolling.outputs.missing == 'true'
+    uses: ./.github/workflows/agent.yml
+    with:
+      version: ${{ needs.rolling.outputs.version }}
+
+  publish:
+    needs: [check, e2e, rolling, agent]
+    runs-on: namespace-profile-basic
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: agent-*
+          path: dist
+          merge-multiple: true
+      - working-directory: dist
+        run: |
+          sha256sum -- * >"../SHA256SUMS-$VERSION"
+          gh release view rolling --json name >/dev/null 2>&1 ||
+            gh release create rolling --prerelease --target "$GITHUB_SHA" --title Rolling \
+              --notes "The agent of the newest commits, for sites with rolling updates. To install the agent by hand, use a release."
+          # The checksums come last, because routers look for them first.
+          gh release upload rolling --clobber ./*
+          gh release upload rolling --clobber "../SHA256SUMS-$VERSION"
+          gh api --silent -X PATCH "repos/$GH_REPO/git/refs/tags/rolling" -f sha="$GITHUB_SHA" -F force=true
+          # A router needs the newest one, and its own to go back to. If that is gone,
+          # it goes back to the last release.
+          gh release view rolling --json assets --jq '.assets[].name' >../assets
+          sed -n 's/^SHA256SUMS-//p' ../assets | sort -V | tail -n 10 >../keep
+          while read -r name; do
+            version=${name#SHA256SUMS-} version=${version#openwrt-mgmt-agent-}
+            grep -qxF "${version%%-r1-*}" ../keep || gh release delete-asset rolling "$name" --yes
+          done <../assets
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.rolling.outputs.version }}
+
   # The `main` tag may be deployed as soon as it changes.
   image:
-    needs: [check, e2e]
+    needs: [check, e2e, rolling, agent, publish]
+    # Without a new agent, some of these are skipped.
+    if: ${{ !cancelled() && !failure() }}
     runs-on: namespace-profile-basic
     permissions:
       contents: read
@@ -64,9 +130,11 @@ jobs:
       - uses: jdx/mise-action@v5
         with:
           install_args: helm
-      - run: helm lint --strict charts/openwrt-mgmt --set hostname=example.com
+      - run: helm lint --strict charts/openwrt-mgmt --set hostname=example.com,metrics.enabled=true,metrics.operator=true
       - run: mise run image
         timeout-minutes: 30
+        env:
+          ROLLING_AGENT: ${{ needs.rolling.outputs.version }}
       # Servers tell routers to install the agent of their own version, so it has
       # to be there first. For the commit of a release, that is still being built.
       - if: github.event_name == 'push' && github.ref == 'refs/heads/main'

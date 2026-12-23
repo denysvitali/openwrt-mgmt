@@ -10,14 +10,14 @@ use openwrt_mgmt_proto::Message;
 use openwrt_mgmt_proto::portal::apply_request::Item;
 use openwrt_mgmt_proto::portal::{
     AddSiteRequest, AgentUpdate, ApplyRequest, ConfigState, Device, DeviceDetail, EnrollmentToken,
-    Import, ImportRequest, LoginRequest, Metrics, Overview, Preview, RevisionState,
-    SaveSiteRequest, SiteDetail,
+    Import, ImportRequest, LoginRequest, Metrics, Overview, Preview, RestoreRequest,
+    RevisionDetail, RevisionState, SaveSiteRequest, SiteDetail,
 };
 use openwrt_mgmt_proto::settings::{
-    Action, Band, DeviceSettings, Edit, Security, SiteSettings, Wifi,
+    Action, Band, DeviceSettings, Edit, OwnNetwork, Security, SiteSettings, Wifi,
 };
 use openwrt_mgmt_proto::v1::{Option as UciOption, option::Value};
-use openwrt_mgmt_server::{App, Config, MIGRATOR, router};
+use openwrt_mgmt_server::{App, Config, MIGRATOR, metrics, router};
 use sqlx::PgPool;
 use std::fs;
 use std::net::{Shutdown, SocketAddr};
@@ -34,6 +34,8 @@ use tower::ServiceExt;
 const PASSWORD: &str = "correct horse battery";
 const KEY: &str = "5a";
 const INTERNAL: &str = "https://internal.example";
+/// Newer than the release this is, and older than the next.
+const ROLLING: &str = concat!(env!("CARGO_PKG_VERSION"), ".4");
 
 /// Second handles to the accepted sockets, to cut them like a dying process.
 type Sockets = Arc<Mutex<Vec<std::net::TcpStream>>>;
@@ -71,6 +73,7 @@ struct Server {
     tls: TlsAcceptor,
     db: PgPool,
     router: Router,
+    metrics: Router,
     cookie: String,
     task: JoinHandle<()>,
     sockets: Sockets,
@@ -78,10 +81,19 @@ struct Server {
 
 impl Server {
     async fn start(db: PgPool, tls: TlsAcceptor, port: u16) -> Self {
-        let listener = TcpListener::bind(("127.0.0.1", port)).await.unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let listener = loop {
+            match TcpListener::bind(("127.0.0.1", port)).await {
+                Ok(listener) => break listener,
+                // A program that another test is starting right now has a copy of
+                // the old one for a moment.
+                Err(e) => assert!(Instant::now() < deadline, "{e}"),
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
         let port = listener.local_addr().unwrap().port();
         let app = App::new(db.clone(), config(port)).unwrap();
-        let router = router(app);
+        let (router, metrics) = (router(app.clone()), metrics(app));
         let service = router.clone();
         let sockets = Sockets::default();
         let accept = TlsListener {
@@ -95,6 +107,7 @@ impl Server {
             tls,
             db,
             router,
+            metrics,
             cookie: String::new(),
             task,
             sockets,
@@ -182,6 +195,7 @@ fn config(port: u16) -> Config {
         internal_url: Some(INTERNAL.into()),
         admin_password: Some(PASSWORD.into()),
         encryption_key: Some(KEY.repeat(32)),
+        rolling_agent: Some(ROLLING.into()),
         ..Default::default()
     }
 }
@@ -354,6 +368,8 @@ async fn portal_is_closed_to_strangers(db: PgPool) {
             (Method::POST, "/api/devices/1/update"),
             (Method::GET, "/api/devices/1/metrics/1"),
             (Method::PUT, "/api/sites/1/auto-update"),
+            (Method::PUT, "/api/sites/1/rolling-updates"),
+            (Method::GET, "/api/clients"),
             (Method::GET, "/api/members"),
             (Method::PUT, "/api/members"),
             (Method::GET, "/api/keys"),
@@ -368,7 +384,7 @@ async fn portal_is_closed_to_strangers(db: PgPool) {
     assert!(server.overview().await.sites.is_empty());
 }
 
-const NETWORK: &str = "config interface 'lan'\n\toption device 'br-lan'\n\toption ipaddr '192.168.1.1'\n\toption netmask '255.255.255.0'\n";
+const NETWORK: &str = "config device\n\toption name 'br-lan'\n\toption type 'bridge'\n\nconfig interface 'lan'\n\toption device 'br-lan'\n\toption ipaddr '192.168.1.1'\n\toption netmask '255.255.255.0'\n";
 const WIRELESS: &str = "config wifi-device 'radio0'\n\toption type 'mac80211'\n\toption band '5g'\n\toption channel '36'\n\toption htmode 'HE80'\n\toption disabled '1'\n\nconfig wifi-iface 'default_radio0'\n\toption device 'radio0'\n\toption ssid 'OpenWrt'\n\toption encryption 'none'\n";
 
 /// A directory of its own for one more router that trusts the same server.
@@ -473,6 +489,12 @@ impl Server {
         self.change(Method::POST, "/api/apply", request).await;
     }
 
+    async fn go_back(&self, id: i64, number: i64, overwrite: bool) {
+        let path = format!("/api/devices/{id}/revisions/{number}/restore");
+        self.change(Method::POST, &path, RestoreRequest { overwrite })
+            .await;
+    }
+
     async fn detail(&self, id: i64) -> DeviceDetail {
         decode(
             self.send(Method::GET, &format!("/api/devices/{id}"), ())
@@ -528,11 +550,21 @@ async fn settings_reach_the_router(db: PgPool) {
     assert!(agent.config("wireless").contains("Home 3"));
 
     // An older revision can come back, and then differs from the settings.
+    let edited = agent.config("wireless").replace("Home 3", "Edited");
+    fs::write(agent.dir.path().join("config/wireless"), &edited).unwrap();
     let revisions = server.detail(id).await.revisions;
     assert!(revisions.iter().all(|r| r.author == "admin"));
-    let first = revisions.last().unwrap().number;
-    let path = format!("/api/devices/{id}/revisions/{first}/restore");
-    server.change(Method::POST, &path, ()).await;
+    let (first, last) = (revisions.last().unwrap().number, revisions[0].number);
+    server.go_back(id, first, false).await;
+    let refused = async || {
+        let newest = server.detail(id).await.revisions.swap_remove(0);
+        newest.number > last && newest.state() == RevisionState::Failed
+    };
+    while !refused().await {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(agent.config("wireless"), edited);
+    server.go_back(id, first, true).await;
     server.wait_for_config(id, ConfigState::Changed).await;
     assert!(agent.config("wireless").contains("ssid 'Home'"));
 
@@ -625,6 +657,13 @@ async fn the_routers_own_config_can_be_changed(db: PgPool) {
     assert!(network.contains("username 'me'") && network.contains("password 'new secret'"));
     assert!(server.preview().await.changes.is_empty());
 
+    // Nobody told the server the old password.
+    let undo = format!("/api/devices/{id}/revisions/0");
+    let undo: RevisionDetail = decode(server.send(Method::GET, &undo, ()).await).await;
+    assert!(undo.summary[0].contains("Allow-Ping: target ACCEPT instead of DROP"));
+    assert!(undo.summary[1].contains("No longer manages the network wan"));
+    assert!(undo.warnings[0].contains("The password of the network wan stays"));
+
     // What the portal sends back without the password keeps it.
     let settings = server.detail(id).await.settings.unwrap();
     assert!(!format!("{settings:?}").contains("secret"));
@@ -646,16 +685,19 @@ async fn the_routers_own_config_can_be_changed(db: PgPool) {
 #[sqlx::test(migrator = "MIGRATOR")]
 async fn a_router_brings_its_config_to_the_site(db: PgPool) {
     let (server, ca) = setup(db).await;
+    // Someone gave the LAN another name.
+    let network = NETWORK.replace("'lan'", "'home'");
     let wireless = WIRELESS
         .replace("\toption disabled '1'\n", "")
         .replace(
             "'none'",
-            "'psk2'\n\toption key 'from the router'\n\toption network 'lan'",
+            "'psk2'\n\toption key 'from the router'\n\toption network 'home'",
         )
         .replace("OpenWrt", "Home");
     let dir = router_dir(&ca, &wireless);
     let host = "config host\n\toption name 'tv'\n\toption mac '02:00:00:aa:bb:cc'\n\toption ip '192.168.1.20'\n";
     fs::write(dir.path().join("config/dhcp"), host).unwrap();
+    fs::write(dir.path().join("config/network"), network).unwrap();
     let (agent, id) = server.enroll(dir).await;
     server
         .wait(|all| all.iter().any(|d| d.summary.is_some()))
@@ -665,22 +707,73 @@ async fn a_router_brings_its_config_to_the_site(db: PgPool) {
     let found: Import = decode(server.send(Method::GET, &path, ()).await).await;
     let keys: Vec<String> = found.items.into_iter().map(|i| i.key).collect();
     assert_eq!(keys.len(), 2, "{keys:?}");
-    server
-        .change(Method::POST, &path, ImportRequest { keys })
-        .await;
+    let request = ImportRequest { keys };
+    // First, it has to be clear where the site's Wi-Fi goes.
+    let refused = server.send(Method::POST, &path, request.clone()).await;
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+    let detail = server.detail(id).await;
+    assert!(detail.networks[0].problem.contains("no network called lan"));
+    let settings = DeviceSettings {
+        own_networks: vec![OwnNetwork {
+            network: 0,
+            interface: "home".into(),
+        }],
+        ..detail.settings.unwrap()
+    };
+    let settings_path = format!("/api/devices/{id}/settings");
+    server.change(Method::PUT, &settings_path, settings).await;
+    assert_eq!(server.detail(id).await.networks[0].problem, "");
+    server.change(Method::POST, &path, request).await;
     let found: Import = decode(server.send(Method::GET, &path, ()).await).await;
     assert!(found.items.is_empty());
+    assert_eq!(
+        server.preview().await.changes[0].summary,
+        [
+            "Replaces the router's own Wi-Fi Home with that of the site, on 5 GHz",
+            "Replaces the router's own fixed address of tv with that of the site",
+        ]
+    );
 
     // Nothing happens on the router before it is applied.
-    assert_eq!(agent.config("wireless"), wireless);
+    let original = agent.config("wireless");
+    assert_eq!(original, wireless);
     server.apply(false).await;
     server.wait_for_config(id, ConfigState::Unspecified).await;
     let wireless = agent.config("wireless");
     let (own, sites) = wireless.split_once("'mgw").unwrap();
     assert!(own.contains("option disabled '1'") && own.contains("from the router"));
     assert!(sites.contains("ssid 'Home'") && sites.contains("key 'from the router'"));
+    assert!(sites.contains("network 'home'"), "{sites}");
     let dhcp = agent.config("dhcp");
     assert_eq!(dhcp.matches("192.168.1.20").count(), 1, "{dhcp}");
+
+    // Before the first change, it had its own.
+    let path = format!("/api/devices/{id}/revisions/0");
+    let before: RevisionDetail = decode(server.send(Method::GET, &path, ()).await).await;
+    assert_eq!(
+        before.summary,
+        [
+            "Replaces the site's Wi-Fi Home with the router's own",
+            "Replaces the site's fixed address of tv with that of the router",
+        ]
+    );
+    let sorted = |text: &str| {
+        let mut lines: Vec<String> = text.lines().map(String::from).collect();
+        lines.retain(|l| !l.is_empty());
+        lines.sort();
+        lines
+    };
+    for _ in 0..2 {
+        server.go_back(id, 0, false).await;
+        server.wait_for_config(id, ConfigState::Changed).await;
+        assert_eq!(sorted(&agent.config("wireless")), sorted(&original));
+        let dhcp = agent.config("dhcp");
+        assert!(dhcp.contains("192.168.1.20") && !dhcp.contains("mgh"));
+        // The settings are still there.
+        server.apply(false).await;
+        server.wait_for_config(id, ConfigState::Unspecified).await;
+        assert_eq!(agent.config("wireless"), wireless);
+    }
     agent.stop();
 }
 
@@ -867,6 +960,27 @@ async fn metrics_are_kept_for_a_while(db: PgPool) {
     cleaner.abort();
 }
 
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn prometheus_has_what_the_alerts_use(db: PgPool) {
+    let (server, ca) = setup(db).await;
+    let (_agent, id) = server.enroll(router_dir(&ca, WIRELESS)).await;
+    let request = Request::get("/metrics").body(Body::empty()).unwrap();
+    let metrics = server.metrics.clone().oneshot(request).await.unwrap();
+    let metrics = metrics.into_body().collect().await.unwrap().to_bytes();
+    let metrics = String::from_utf8(metrics.to_vec()).unwrap();
+    let online = format!("openwrt_mgmt_router_online{{id=\"{id}\",org=\"Default\",site=\"Home\",");
+    let online = metrics.lines().find(|l| l.starts_with(&online));
+    assert!(online.unwrap().ends_with("} 1"), "{metrics}");
+    let alerts = include_str!("../../../charts/openwrt-mgmt/templates/monitoring.yaml");
+    let mut names = 0;
+    for part in alerts.split("(openwrt_mgmt_").skip(1) {
+        let name = part.split('{').next().unwrap();
+        assert!(metrics.contains(&format!("# TYPE openwrt_mgmt_{name} gauge\n")));
+        names += 1;
+    }
+    assert_eq!(names, alerts.matches("- alert:").count() - 1);
+}
+
 /// Who is told to update, and when. The installation is tested in the VM.
 #[sqlx::test(migrator = "MIGRATOR")]
 async fn agents_update_one_after_the_other(db: PgPool) {
@@ -961,6 +1075,26 @@ async fn agents_update_one_after_the_other(db: PgPool) {
     set(&format!("agent_version = '{latest}' WHERE id = {first}")).await;
     turn_on().await;
     assert_eq!(told().await, [other]);
+
+    // Those that do not wait for releases get what comes after, one by one again.
+    set(&format!("agent_version = '{latest}', update_sent = ''")).await;
+    let rolling = format!("/api/sites/{site}/rolling-updates");
+    server.change(Method::PUT, &rolling, ()).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(told().await.is_empty(), "too old for these versions");
+    set("protocol_version = 3").await;
+    turn_on().await;
+    let first = told().await;
+    assert_eq!(first.len(), 1);
+    let new = async || server.overview().await.devices[0].new_agent.clone();
+    assert_eq!(new().await, ROLLING);
+    set(&format!("agent_version = '{ROLLING}'")).await;
+    assert_eq!(states().await, [Latest, Latest]);
+    // Nobody goes back to a release that is older.
+    server.change(Method::DELETE, &rolling, ()).await;
+    assert_eq!(states().await, [Latest, Latest]);
+    set("agent_version = '0.0.1'").await;
+    assert_eq!(new().await, latest);
     a.stop();
     b.stop();
 }

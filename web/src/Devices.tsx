@@ -3,7 +3,6 @@ import {
   Button,
   Card,
   Center,
-  Chip,
   EmptyState,
   Group,
   NativeSelect,
@@ -13,6 +12,7 @@ import {
   Tooltip,
 } from "@mantine/core";
 import {
+  IconAccessPoint,
   IconAlertTriangle,
   IconMapPin,
   IconPlus,
@@ -33,6 +33,8 @@ import { ago, bitRate, percent } from "./format";
 import { ConfigBadge, needsReview } from "./Review";
 import {
   ErrorNotice,
+  type Filter,
+  Filters,
   FormDialog,
   Header,
   Key,
@@ -46,7 +48,7 @@ import {
   useAction,
 } from "./ui";
 
-const ALL = { label: "All", test: (_: Device) => true };
+const ALL: Filter<Device> = { label: "All", test: () => true };
 const FILTERS = [
   ALL,
   { label: "Online", test: (d: Device) => d.online },
@@ -191,30 +193,12 @@ export function Devices({
                 />
               )}
             </Group>
-            <Chip.Group
-              value={filter.label}
-              onChange={(label) =>
-                setFilter(FILTERS.find((f) => f.label === label) ?? ALL)
-              }
-            >
-              <Group gap="xs">
-                {FILTERS.map((f) => {
-                  const count = found.filter(f.test).length;
-                  // The rest would only be noise.
-                  if (!count && f !== ALL && f !== filter) return null;
-                  return (
-                    <Chip
-                      key={f.label}
-                      value={f.label}
-                      size="sm"
-                      variant="light"
-                    >
-                      {f.label} {count}
-                    </Chip>
-                  );
-                })}
-              </Group>
-            </Chip.Group>
+            <Filters
+              filters={FILTERS}
+              items={found}
+              chosen={filter}
+              onChange={setFilter}
+            />
           </Stack>
           {shown.length > 0 ? (
             <Card padding={0}>
@@ -257,14 +241,28 @@ export function Devices({
 /** All routers together. */
 function Totals({ devices }: { devices: Device[] }) {
   const online = devices.filter((d) => d.online).length;
-  const sum = (value: (summary: Summary) => number | undefined) =>
-    devices.reduce((n, d) => n + ((d.summary && value(d.summary)) ?? 0), 0);
+  // What access points pass on is counted at the gateway.
+  const gateways = devices.filter((d) => !d.accessPoint);
+  const sum = (
+    devices: Device[],
+    value: (summary: Summary) => number | undefined,
+  ) => devices.reduce((n, d) => n + ((d.summary && value(d.summary)) ?? 0), 0);
   return (
     <Stats>
       <Stat label="Online" value={online} about={`of ${devices.length}`} />
-      <Stat label="Wi-Fi clients" value={sum((s) => s.wifiClients)} />
-      <Stat label="Download" value={bitRate(sum((s) => s.receivedPerSec))} />
-      <Stat label="Upload" value={bitRate(sum((s) => s.sentPerSec))} />
+      <Stat label="Wi-Fi clients" value={sum(devices, (s) => s.wifiClients)} />
+      {gateways.length > 0 && (
+        <>
+          <Stat
+            label="Download"
+            value={bitRate(sum(gateways, (s) => s.receivedPerSec))}
+          />
+          <Stat
+            label="Upload"
+            value={bitRate(sum(gateways, (s) => s.sentPerSec))}
+          />
+        </>
+      )}
     </Stats>
   );
 }
@@ -314,6 +312,28 @@ export const OnlineStatus = ({ device }: { device: Device }) => (
   </Status>
 );
 
+export const RouterIcon = ({
+  device,
+  size = 20,
+}: {
+  device: Device;
+  size?: number;
+}) =>
+  device.accessPoint ? (
+    <IconAccessPoint size={size} stroke={1.6} />
+  ) : (
+    <IconRouter size={size} stroke={1.6} />
+  );
+
+/** From the internet to the clients and back. */
+function traffic({ accessPoint, summary }: Device) {
+  // Its cable only shows what is for the access point itself.
+  const [down, up] = accessPoint
+    ? [summary?.wifiDownloadPerSec, summary?.wifiUploadPerSec]
+    : [summary?.receivedPerSec, summary?.sentPerSec];
+  return down !== undefined && `↓ ${bitRate(down)} ↑ ${bitRate(up ?? 0)}`;
+}
+
 const RouterList = ({ devices }: { devices: Device[] }) => (
   <List
     items={devices}
@@ -321,7 +341,7 @@ const RouterList = ({ devices }: { devices: Device[] }) => (
     title="Name"
     name={nameOf}
     href={(d) => `#routers/${d.id}`}
-    icon={() => <IconRouter size={20} stroke={1.6} />}
+    icon={(d) => <RouterIcon device={d} />}
     badge={(d) => (
       <>
         {d.agentUpdate !== AgentUpdate.MANUAL && <ConfigBadge device={d} />}
@@ -350,12 +370,7 @@ const RouterList = ({ devices }: { devices: Device[] }) => (
           ),
       },
       { title: "Clients", cell: ({ summary }) => summary?.wifiClients },
-      {
-        title: "Internet",
-        cell: ({ summary }) =>
-          summary?.receivedPerSec !== undefined &&
-          `↓ ${bitRate(summary.receivedPerSec)} ↑ ${bitRate(summary.sentPerSec ?? 0)}`,
-      },
+      { title: "Traffic", cell: traffic },
       {
         title: "OpenWrt",
         cell: (d) =>

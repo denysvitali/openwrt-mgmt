@@ -2,8 +2,9 @@
 
 use crate::auth::{self, Access, DeviceId, SiteId};
 use crate::device::Event;
+use crate::fleet::{self, Plan};
 use crate::http::{self, Body, Proto, Result, refuse};
-use crate::{App, config, fleet, hex, orgs, random, updates};
+use crate::{App, clients, config, hex, orgs, random, updates};
 use axum::Extension;
 use axum::Router;
 use axum::extract::{DefaultBodyLimit, Request, State};
@@ -12,7 +13,7 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use openwrt_mgmt_proto::portal::{
-    AddSiteRequest, AgentUpdate, ConfigState, Device, EnrollmentToken, Overview, Site,
+    AddSiteRequest, AgentUpdate, Device, EnrollmentToken, Overview, Site,
 };
 use std::collections::HashMap;
 
@@ -41,6 +42,7 @@ pub fn routes(app: App) -> Router<App> {
         .route("/api/devices/{id}/approve", post(approve))
         .route("/api/sites", post(add_site))
         .route("/api/sites/{id}/token", post(add_token))
+        .merge(clients::routes())
         .merge(config::routes())
         .merge(orgs::org_routes())
         .layer(middleware::from_fn_with_state(
@@ -129,11 +131,12 @@ async fn overview(
     State(app): State<App>,
     Extension(access): Extension<Access>,
 ) -> Result<Proto<Overview>> {
-    let sites: Vec<(i64, String, bool)> =
-        sqlx::query_as("SELECT id, name, auto_update FROM site WHERE org_id = $1 ORDER BY name")
-            .bind(access.org)
-            .fetch_all(&app.0.db)
-            .await?;
+    let sites: Vec<(i64, String, bool, bool)> = sqlx::query_as(
+        "SELECT id, name, auto_update, rolling_updates FROM site WHERE org_id = $1 ORDER BY name",
+    )
+    .bind(access.org)
+    .fetch_all(&app.0.db)
+    .await?;
     let devices: Vec<DeviceRow> = sqlx::query_as(
         "SELECT device.id, site.id AS site_id, site.name AS site, approved, hostname, model, openwrt_release,
          openwrt_target, agent_version,
@@ -146,26 +149,28 @@ async fn overview(
     .fetch_all(&app.0.db)
     .await?;
     let plans = fleet::plans(&app, Some(access.org), None).await?;
-    let mut configs: HashMap<i64, (ConfigState, String)> = (plans.iter())
-        .map(|plan| (plan.device.id, config::state(plan)))
-        .collect();
-    let mut updates = updates::states(&app, access.org).await?;
+    let plans: HashMap<i64, Plan> = plans.into_iter().map(|p| (p.device.id, p)).collect();
+    let mut updates = updates::states(&app, Some(access.org)).await?;
     let mut device = |row: DeviceRow| {
-        let (config, config_message) = configs.remove(&row.id).unwrap_or_default();
+        let plan = plans.get(&row.id);
+        let (config, config_message) = plan.map(config::state).unwrap_or_default();
         let report = app.0.online.report(row.id).unwrap_or_default();
-        let (agent_update, agent_update_message) = updates.remove(&row.id).unwrap_or_default();
+        let update = updates.remove(&row.id).unwrap_or_default();
         Device {
             id: row.id,
             site_id: row.site_id,
             config: config.into(),
             config_message,
             summary: app.0.online.summary(row.id),
-            agent_update: agent_update.into(),
-            agent_update_message,
-            agent_update_step: match agent_update {
+            access_point: plan.is_some_and(Plan::access_point),
+            returned_clients: app.0.online.returned_clients(row.id),
+            agent_update: update.state.into(),
+            agent_update_message: update.error,
+            agent_update_step: match update.state {
                 AgentUpdate::Running => updates::step(&app, row.id).into(),
                 _ => 0,
             },
+            new_agent: update.version,
             local_changes: report.local_changes.len() as u32,
             site: row.site,
             approved: row.approved,
@@ -184,13 +189,15 @@ async fn overview(
         devices: devices.into_iter().map(&mut device).collect(),
         sites: sites
             .into_iter()
-            .map(|(id, name, auto_update)| Site {
+            .map(|(id, name, auto_update, rolling_updates)| Site {
                 id,
                 name,
                 auto_update,
+                rolling_updates,
             })
             .collect(),
-        latest_agent: updates::LATEST.into(),
+        latest_agent: updates::RELEASE.into(),
+        rolling_agent: app.0.rolling_agent.clone().unwrap_or_default(),
     }))
 }
 

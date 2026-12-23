@@ -163,11 +163,17 @@ message NetworkDevice {
   uint64 tx_bytes = 11;
 }
 
-// Another device the router talked to on a cable or Wi-Fi.
+// Another device the router talked to, on a cable or Wi-Fi, or whose traffic one
+// of its bridges passes on.
 message Neighbor {
+  // Empty if the router itself did not talk to it.
   string ip = 1;
   string mac = 2;
   string device = 3;
+  // Where the bridge heard it in the last minutes, for example lan2.
+  string port = 4;
+  // The bridge has not heard it for minutes, so it is probably gone.
+  bool silent = 5;
 }
 
 message Service {

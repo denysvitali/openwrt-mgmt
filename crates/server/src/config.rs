@@ -5,8 +5,10 @@ use crate::device::Event;
 use crate::fleet::{self, Change, Plan};
 use crate::http::{Body, Error, Proto, Result, missing, refuse};
 use crate::orgs::check_name;
+use crate::own::Own;
+use crate::review::review;
 use crate::vault::Vault;
-use crate::{App, edits, import, render, telemetry};
+use crate::{App, edits, history, import, render, telemetry, updates};
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post, put};
@@ -14,9 +16,9 @@ use axum::{Extension, Router};
 use openwrt_mgmt_proto::Message;
 use openwrt_mgmt_proto::portal::{
     ApplyRequest, ConfigState, DeviceDetail, DiffLine, Metrics, PlannedChange, Preview, Revision,
-    RevisionDetail, RevisionState, Role, SaveSiteRequest, SiteDetail,
+    RevisionState, Role, SaveSiteRequest, SiteDetail, SiteNetwork,
 };
-use openwrt_mgmt_proto::settings::DeviceSettings;
+use openwrt_mgmt_proto::settings::{DeviceSettings, Network, SiteSettings};
 use openwrt_mgmt_proto::v1::{Apply, Report};
 use std::collections::HashMap;
 
@@ -41,10 +43,14 @@ pub fn routes() -> Router<App> {
             "/api/sites/{id}/auto-update",
             put(auto_update_on).delete(auto_update_off),
         )
-        .route("/api/devices/{id}/revisions/{number}", get(revision))
+        .route(
+            "/api/sites/{id}/rolling-updates",
+            put(rolling_updates_on).delete(rolling_updates_off),
+        )
+        .route("/api/devices/{id}/revisions/{number}", get(history::show))
         .route(
             "/api/devices/{id}/revisions/{number}/restore",
-            post(restore),
+            post(history::restore),
         )
 }
 
@@ -56,6 +62,11 @@ pub async fn load_site(app: &App, id: i64) -> Result<SiteRow> {
         .fetch_optional(&app.0.db)
         .await?
         .ok_or_else(|| missing("site"))
+}
+
+pub async fn open_site(app: &App, id: i64) -> Result<SiteSettings> {
+    let (_, sealed, _) = load_site(app, id).await?;
+    fleet::open_site(app, id, sealed.as_deref()).map_err(refuse)
 }
 
 async fn site(State(app): State<App>, SiteId(id): SiteId) -> Result<Proto<SiteDetail>> {
@@ -70,12 +81,36 @@ async fn site(State(app): State<App>, SiteId(id): SiteId) -> Result<Proto<SiteDe
     for wifi in &mut settings.wifi {
         wifi.password.clear();
     }
+    let suggested_country = match settings.country.is_empty() {
+        true => common_country(&app, id).await?,
+        false => String::new(),
+    };
     Ok(Proto(SiteDetail {
         name,
         settings: Some(settings),
         version: version as u64,
         unavailable,
+        suggested_country,
     }))
+}
+
+/// The country that all radios of a site have, if they agree on one.
+async fn common_country(app: &App, site: i64) -> Result<String> {
+    let inventories: Vec<Vec<u8>> = sqlx::query_scalar(
+        "SELECT inventory FROM device WHERE site_id = $1 AND approved AND inventory IS NOT NULL",
+    )
+    .bind(site)
+    .fetch_all(&app.0.db)
+    .await?;
+    let reports = inventories.iter().filter_map(|i| Report::decode(&**i).ok());
+    let mut countries: Vec<String> = (reports.flat_map(|r| r.radios))
+        .map(|radio| render::scalar(&radio, "country").to_string())
+        // 00 stands for the whole world.
+        .filter(|c| c.len() == 2 && c.bytes().all(|b| b.is_ascii_uppercase()))
+        .collect();
+    countries.dedup();
+    let common = countries.pop().filter(|_| countries.is_empty());
+    Ok(common.unwrap_or_default())
 }
 
 async fn save_site(
@@ -144,32 +179,28 @@ pub fn state(plan: &Plan) -> (ConfigState, String) {
     }
 }
 
-fn diff(old: &Apply, new: &Apply) -> Vec<DiffLine> {
+/// What changes from one config to another, line by line.
+pub fn diff(old: &Apply, new: &Apply, device: &DeviceSettings) -> Vec<DiffLine> {
+    let labels = edits::labels(device);
     let lines = render::diff(old, new).into_iter();
     lines
-        .map(|(added, text)| DiffLine { added, text })
+        .map(|(added, text)| {
+            let mut parts = text.splitn(3, ['.', '=']);
+            let mut part = || parts.next().unwrap_or_default();
+            let path = format!("{}.{}", part(), part());
+            // Says which section is meant where its name does not.
+            let text = match labels.get(&path) {
+                Some(label) => format!("{path} ({label}){}", &text[path.len()..]),
+                None => text,
+            };
+            DiffLine { added, text }
+        })
         .collect()
-}
-
-/// Says which section is meant where the name does not.
-fn with_labels(mut diff: Vec<DiffLine>, labels: &HashMap<String, String>) -> Vec<DiffLine> {
-    for line in &mut diff {
-        let mut parts = line.text.splitn(3, ['.', '=']);
-        let path = format!(
-            "{}.{}",
-            parts.next().unwrap_or_default(),
-            parts.next().unwrap_or_default()
-        );
-        if let Some(label) = labels.get(&path) {
-            let rest = &line.text[path.len()..];
-            line.text = format!("{path} ({label}){rest}");
-        }
-    }
-    diff
 }
 
 async fn preview(State(app): State<App>, SiteId(id): SiteId) -> Result<Proto<Preview>> {
     let plans = fleet::plans(&app, None, Some(id)).await?;
+    let site = open_site(&app, id).await.unwrap_or_default();
     let changes = (plans.iter())
         .filter(|plan| plan.device.approved)
         .filter_map(|plan| {
@@ -187,7 +218,13 @@ async fn preview(State(app): State<App>, SiteId(id): SiteId) -> Result<Proto<Pre
                 Ok(_) if !plan.changed && local_changes.is_empty() => return None,
                 Ok(wanted) => {
                     let before = render::before(&plan.current, wanted, &plan.report);
-                    change.diff = with_labels(diff(&before, wanted), &plan.labels);
+                    let review = review(&site, &plan.settings, &plan.report, &before, wanted);
+                    change.summary = review.summary;
+                    change.warnings = review.warnings;
+                    if plan.full_control() {
+                        change.duplicates = review.duplicates;
+                    }
+                    change.diff = diff(&before, wanted, &plan.settings);
                     change.digest = plan.digest(&app);
                     change.local_changes = local_changes;
                 }
@@ -215,9 +252,11 @@ async fn apply(
         let plan = (plans.remove(&item.device_id))
             .filter(|plan| plan.device.approved && plan.digest(&app) == item.digest)
             .ok_or_else(|| refuse("The settings changed in the meantime, look at them again"))?;
+        let config = plan.wanted.map_err(refuse)?;
         changes.push(Change {
             device: item.device_id,
-            config: plan.wanted.map_err(refuse)?,
+            replaced: render::replaced(&plan.current, &config, &plan.report),
+            config,
             overwrite: item.overwrite,
         });
     }
@@ -289,6 +328,9 @@ async fn device(
     DeviceId(id): DeviceId,
 ) -> Result<Proto<DeviceDetail>> {
     let device = load_device(&app, id).await?;
+    // Without the key, there are none.
+    let site = open_site(&app, device.site).await.unwrap_or_default();
+    let networks = networks(&site, &Own::new(&device.settings, &device.report));
     let mut settings = device.settings;
     edits::hide_secrets(&mut settings);
     let revisions: Vec<RevisionRow> = sqlx::query_as(
@@ -331,7 +373,26 @@ async fn device(
         report: Some(report),
         full_control: device.full_control,
         revisions: revisions.into_iter().map(revision).collect(),
+        networks,
     }))
+}
+
+/// What a router has for each network of its site.
+fn networks(site: &SiteSettings, own: &Own) -> Vec<SiteNetwork> {
+    let lan = Network {
+        name: "LAN".into(),
+        ..Default::default()
+    };
+    let networks = std::iter::once(&lan).chain(&site.networks);
+    networks
+        .map(|n| SiteNetwork {
+            id: n.id,
+            name: n.name.clone(),
+            vlan: n.vlan,
+            interface: own.name(n.id).unwrap_or_default().into(),
+            problem: own.problem(n).unwrap_or_default(),
+        })
+        .collect()
 }
 
 async fn save_device(
@@ -340,8 +401,9 @@ async fn save_device(
     Body(mut settings): Body<DeviceSettings>,
 ) -> Result<StatusCode> {
     let vault = app.0.vault.as_ref().ok_or(refuse(fleet::NO_KEY))?;
-    let old = load_device(&app, id).await?.settings;
-    render::check_device(&mut settings, &old).map_err(refuse)?;
+    let device = load_device(&app, id).await?;
+    let site = open_site(&app, device.site).await?;
+    render::check_device(&mut settings, &device.settings, &site).map_err(refuse)?;
     store_device(vault, &app.0.db, id, &settings).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -359,97 +421,40 @@ async fn cancel(State(app): State<App>, DeviceId(id): DeviceId) -> Result<Status
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// The config of a revision, and of the one the router has.
-async fn load_revision(app: &App, id: i64, number: i64) -> Result<(Apply, Apply)> {
-    let rows: Vec<(i64, bool, Vec<u8>)> = sqlx::query_as(
-        "SELECT * FROM (SELECT number, number IS NOT DISTINCT FROM
-             (SELECT max(number) FROM revision WHERE device_id = $1 AND state = 'applied')
-             AS current, config FROM revision WHERE device_id = $1) all_of_it
-         WHERE current OR number = $2",
-    )
-    .bind(id)
-    .bind(number)
-    .fetch_all(&app.0.db)
-    .await?;
-    let (mut this, mut current) = (None, Apply::default());
-    for (n, is_current, config) in rows {
-        let config = fleet::open_revision(app, id, n, &config).map_err(refuse)?;
-        if n == number {
-            this = Some(config.clone());
-        }
-        if is_current {
-            current = config;
-        }
-    }
-    let this = this.ok_or_else(|| missing("revision"))?;
-    Ok((this, current))
-}
-
-async fn revision(
-    State(app): State<App>,
-    DeviceId(id): DeviceId,
-    Path((_, number)): Path<(i64, i64)>,
-) -> Result<Proto<RevisionDetail>> {
-    let (this, current) = load_revision(&app, id, number).await?;
-    Ok(Proto(RevisionDetail {
-        diff: diff(&current, &this),
-    }))
-}
-
-async fn restore(
-    State(app): State<App>,
-    Extension(access): Extension<Access>,
-    DeviceId(id): DeviceId,
-    Path((_, number)): Path<(i64, i64)>,
-) -> Result<StatusCode> {
-    let (config, _) = load_revision(&app, id, number).await?;
-    let change = Change {
-        device: id,
-        config,
-        overwrite: false,
-    };
-    fleet::roll_out(&app, vec![change], &access.actor.name)
-        .await
-        .map_err(Error::Internal)?;
-    Ok(StatusCode::NO_CONTENT)
-}
-
 async fn update_agent(State(app): State<App>, DeviceId(id): DeviceId) -> Result<StatusCode> {
-    sqlx::query("UPDATE device SET update_requested = true WHERE id = $1 AND approved AND agent_version <> $2")
-        .bind(id)
-        .bind(crate::updates::LATEST)
-        .execute(&app.0.db)
-        .await?;
+    updates::request(&app, id).await?;
     app.0.online.send(id, Event::Update);
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn auto_update_on(app: State<App>, id: SiteId) -> Result<StatusCode> {
-    set_auto_update(app, id, true).await
+async fn auto_update_on(State(app): State<App>, SiteId(id): SiteId) -> Result<StatusCode> {
+    set_updates(&app, id, "auto_update = true").await
 }
 
-async fn auto_update_off(app: State<App>, id: SiteId) -> Result<StatusCode> {
-    set_auto_update(app, id, false).await
+async fn auto_update_off(State(app): State<App>, SiteId(id): SiteId) -> Result<StatusCode> {
+    set_updates(&app, id, "auto_update = false").await
 }
 
-async fn set_auto_update(
-    State(app): State<App>,
-    SiteId(id): SiteId,
-    on: bool,
-) -> Result<StatusCode> {
-    sqlx::query("UPDATE site SET auto_update = $2 WHERE id = $1")
+async fn rolling_updates_on(State(app): State<App>, SiteId(id): SiteId) -> Result<StatusCode> {
+    set_updates(&app, id, "rolling_updates = true").await
+}
+
+async fn rolling_updates_off(State(app): State<App>, SiteId(id): SiteId) -> Result<StatusCode> {
+    set_updates(&app, id, "rolling_updates = false").await
+}
+
+async fn set_updates(app: &App, id: i64, change: &'static str) -> Result<StatusCode> {
+    let query = format!("UPDATE site SET {change} WHERE id = $1");
+    sqlx::query(sqlx::AssertSqlSafe(query))
         .bind(id)
-        .bind(on)
         .execute(&app.0.db)
         .await?;
-    if on {
-        let devices: Vec<i64> = sqlx::query_scalar("SELECT id FROM device WHERE site_id = $1")
-            .bind(id)
-            .fetch_all(&app.0.db)
-            .await?;
-        for device in devices {
-            app.0.online.send(device, Event::Update);
-        }
+    let devices: Vec<i64> = sqlx::query_scalar("SELECT id FROM device WHERE site_id = $1")
+        .bind(id)
+        .fetch_all(&app.0.db)
+        .await?;
+    for device in devices {
+        app.0.online.send(device, Event::Update);
     }
     Ok(StatusCode::NO_CONTENT)
 }

@@ -22,5 +22,5 @@ gunzip -c "$cache/rootfs.img.gz" >"$cache/rootfs.img" || [ $? -eq 2 ]
 # By hand from the first to the second, by the agent itself to the third.
 mise run agent package x86_64 1
 mise run agent package x86_64 2
-AGENT_VERSION=99.0.0 mise run agent package x86_64
+AGENT_VERSION=99.0.0.1 mise run agent package x86_64
 cargo test --locked -p openwrt-mgmt-e2e --test vm -- --ignored --nocapture

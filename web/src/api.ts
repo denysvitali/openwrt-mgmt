@@ -9,6 +9,7 @@ import {
   AddSiteRequestSchema,
   ApiKeysSchema,
   ApplyRequestSchema,
+  ClientsSchema,
   CreateApiKeyRequestSchema,
   CreatedApiKeySchema,
   DeviceDetailSchema,
@@ -20,6 +21,7 @@ import {
   MetricsSchema,
   OverviewSchema,
   PreviewSchema,
+  RestoreRequestSchema,
   RevisionDetailSchema,
   type Role,
   SaveMemberRequestSchema,
@@ -72,6 +74,9 @@ export const login = (password: string) =>
 
 export const overview = async () =>
   read(OverviewSchema, await send("GET", "overview"));
+
+export const clients = async () =>
+  read(ClientsSchema, await send("GET", "clients"));
 
 export const approve = (device: bigint) =>
   send("POST", `devices/${device}/approve`);
@@ -151,14 +156,21 @@ export const revision = async (device: bigint, number: bigint) =>
     await send("GET", `devices/${device}/revisions/${number}`),
   );
 
-export const restore = (device: bigint, number: bigint) =>
-  send("POST", `devices/${device}/revisions/${number}/restore`);
+export const restore = (device: bigint, number: bigint, overwrite: boolean) =>
+  send(
+    "POST",
+    `devices/${device}/revisions/${number}/restore`,
+    toBinary(RestoreRequestSchema, create(RestoreRequestSchema, { overwrite })),
+  );
 
 export const updateAgent = (device: bigint) =>
   send("POST", `devices/${device}/update`);
 
 export const setAutoUpdate = (site: bigint, on: boolean) =>
   send(on ? "PUT" : "DELETE", `sites/${site}/auto-update`);
+
+export const setRollingUpdates = (site: bigint, on: boolean) =>
+  send(on ? "PUT" : "DELETE", `sites/${site}/rolling-updates`);
 
 export const metrics = async (device: bigint, hours: number) =>
   read(MetricsSchema, await send("GET", `devices/${device}/metrics/${hours}`));

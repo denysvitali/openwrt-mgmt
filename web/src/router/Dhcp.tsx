@@ -4,7 +4,7 @@ import {
   IconMapPin2,
   IconWorldWww,
 } from "@tabler/icons-react";
-import { type Entry, isOn, names, one } from "./config";
+import { type Entry, isOn, lanOf, names, one } from "./config";
 import { EntryCard, EntryList, type Field, type TabProps } from "./Edit";
 
 const v6 = (name: string, label: string): Field => ({
@@ -45,7 +45,7 @@ export function Dhcp(props: TabProps) {
         icon={() => <IconAddressBook size={18} />}
         toggle={{ name: "ignore", not: true }}
         start={{
-          interface: ["lan"],
+          interface: [lanOf(props.detail)],
           start: ["100"],
           limit: ["150"],
           leasetime: ["12h"],

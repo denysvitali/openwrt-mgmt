@@ -8,33 +8,25 @@ permissions:
   contents: read
 
 jobs:
+  # What the agent reports, and what servers tell routers to install.
+  version:
+    runs-on: namespace-profile-basic
+    steps:
+      - uses: actions/checkout@v7
+      - run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+
   test:
+    needs: version
     uses: ./.github/workflows/ci.yml
-    # The image job publishes the server with this version.
+    # The image job publishes the server with this version. The one that writes to
+    # the contents only runs on main, but it has to be allowed here too.
     permissions:
-      contents: read
+      contents: write
       packages: write
 
   agent:
-    runs-on: namespace-profile-basic
-    strategy:
-      matrix:
-        arch: [x86_64, mips, mipsel, aarch64, armv7]
-    steps:
-      - uses: actions/checkout@v7
-      - uses: jdx/mise-action@v5
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: ${{ matrix.arch }}
-          workspaces: . -> target/${{ matrix.arch }}
-      - name: Check that the tag matches the version the agent reports
-        run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
-      - run: mise run agent package ${{ matrix.arch }}
-      - uses: actions/upload-artifact@v7
-        with:
-          name: agent-${{ matrix.arch }}
-          path: target/dist/*
-          if-no-files-found: error
+    needs: version
+    uses: ./.github/workflows/agent.yml
 
   publish:
     needs: [test, agent]

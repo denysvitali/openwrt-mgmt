@@ -3,10 +3,9 @@ import type { Report } from "../../gen/openwrt_mgmt/agent/v1/agent_pb";
 import type { Device } from "../../gen/openwrt_mgmt/portal/v1/portal_pb";
 import { Charts } from "../Charts";
 import { bitRate, bytes, duration, percent } from "../format";
-import { Key, Section, Stat, Stats, Status } from "../ui";
+import { Facts, Key, Section, Stat, Stats, Status } from "../ui";
 import type { TabProps } from "./Edit";
 import { Ports } from "./Ports";
-import { Facts } from "./System";
 
 export function Overview({
   device,
@@ -19,12 +18,12 @@ export function Overview({
       {device.summary && <Gauges {...{ device, detail }} />}
       {device.online && report && detail.fullControl && (
         <SimpleGrid cols={{ base: 1, lg: 2 }}>
-          <Internet device={device} report={report} />
+          <Uplink device={device} report={report} />
           <Ports report={report} />
         </SimpleGrid>
       )}
       <Charts
-        device={device.id}
+        device={device}
         uplink={report?.uplinkDevice ?? ""}
         loadedAt={loadedAt}
       />
@@ -71,26 +70,37 @@ function Gauges({ device, detail }: Pick<TabProps, "device" | "detail">) {
           share={heat / 105}
         />
       )}
-      <Stat label="Wi-Fi clients" value={summary.wifiClients} />
+      <Stat
+        label="Wi-Fi clients"
+        value={summary.wifiClients}
+        about={
+          summary.wifiClients > 0 &&
+          summary.wifiDownloadPerSec !== undefined &&
+          `↓ ${bitRate(summary.wifiDownloadPerSec)} ↑ ${bitRate(summary.wifiUploadPerSec ?? 0)}`
+        }
+      />
       <Stat label="Running for" value={duration(summary.uptimeSecs)} />
     </Stats>
   );
 }
 
-function Internet({ device, report }: { device: Device; report: Report }) {
+/** How it reaches the internet, or the gateway in front of it. */
+function Uplink({ device, report }: { device: Device; report: Report }) {
   const uplinks = report.interfaces.filter((i) => i.gateways.length);
-  const { summary } = device;
+  const { summary, accessPoint } = device;
   return (
     <Section
       title={
         <Group gap="xs">
-          Internet
+          {accessPoint ? "Uplink" : "Internet"}
           <Status color={uplinks.length ? "green" : "red"}>
             {uplinks.length ? "Connected" : "No way to the internet"}
           </Status>
         </Group>
       }
       action={
+        // What it passes on for others does not show up there.
+        !accessPoint &&
         summary?.receivedPerSec !== undefined && (
           <Text size="sm" fw={600} ta="right">
             ↓ {bitRate(summary.receivedPerSec)}

@@ -6,6 +6,7 @@
 
 use crate::App;
 use crate::device::Event;
+use crate::own::Own;
 use crate::vault::Vault;
 use crate::{edits, render};
 use openwrt_mgmt_proto::Message;
@@ -30,6 +31,7 @@ pub struct Row {
     pub id: i64,
     pub site_id: i64,
     pub org: String,
+    pub site: String,
     pub hostname: String,
     pub fingerprint: String,
     pub approved: bool,
@@ -49,19 +51,33 @@ pub struct Row {
 /// What a router should have, compared to what it has.
 pub struct Plan {
     pub device: Row,
+    pub settings: DeviceSettings,
     /// Or why there is none.
     pub wanted: Result<Apply, String>,
     /// What the router has from the server, as far as it knows.
     pub current: Apply,
     /// What the router said last.
     pub report: Report,
-    /// What the portal calls sections that got their name from the server.
-    pub labels: HashMap<String, String>,
     /// Applying would change something that is not on its way already.
     pub changed: bool,
 }
 
 impl Plan {
+    /// The agent can change the router's own config.
+    pub fn full_control(&self) -> bool {
+        self.device.protocol_version >= FULL_CONTROL
+    }
+
+    /// It only passes on the network of another router: an admin said so, or it
+    /// reaches the internet through its LAN. Only for show, as what a router
+    /// gets must not depend on a cable.
+    pub fn access_point(&self) -> bool {
+        let uplink = &self.report.uplink_device;
+        self.settings.access_point
+            || !uplink.is_empty()
+                && Own::new(&self.settings, &self.report).lan_device() == uplink.as_str()
+    }
+
     /// Ties the approval of an admin to what they looked at.
     /// Only this server can compute it, or viewers could use it to guess the
     /// Wi-Fi passwords in there.
@@ -122,12 +138,12 @@ pub async fn plans(
     .fetch_all(&app.0.db)
     .await?;
     let rows: Vec<Row> = sqlx::query_as(
-        "SELECT device.id, site_id, org.name AS org, hostname, approved,
+        "SELECT device.id, site_id, org.name AS org, site.name AS site, hostname, approved,
          left(encode(sha256(public_key), 'hex'), 16) AS fingerprint, protocol_version, applied_revision,
-         settings, sealed_settings, inventory, last.state AS last_state, last.reason AS last_reason,
+         device.settings, sealed_settings, inventory, last.state AS last_state, last.reason AS last_reason,
          live.number AS live_number, live.config AS live_config,
          done.number AS done_number, done.config AS done_config
-         FROM device JOIN org ON org.id = device.org_id
+         FROM device JOIN org ON org.id = device.org_id JOIN site ON site.id = site_id
          LEFT JOIN LATERAL (SELECT state, reason FROM revision
              WHERE device_id = device.id ORDER BY number DESC LIMIT 1) last ON true
          LEFT JOIN LATERAL (SELECT number, config FROM revision
@@ -136,7 +152,7 @@ pub async fn plans(
          LEFT JOIN LATERAL (SELECT number, config FROM revision
              WHERE device_id = device.id AND state = 'applied'
              ORDER BY number DESC LIMIT 1) done ON true
-         WHERE ($1::bigint IS NULL OR site_id = $1) AND ($2::bigint IS NULL OR org_id = $2)
+         WHERE ($1::bigint IS NULL OR site_id = $1) AND ($2::bigint IS NULL OR device.org_id = $2)
          ORDER BY hostname, device.id",
     )
     .bind(site)
@@ -215,20 +231,15 @@ fn plan(
         })
     })();
     let live = live.ok().flatten().unwrap_or_default();
-    let edits = settings.iter().flat_map(|s| &s.edits);
-    let labels = edits
-        .filter(|e| e.name.starts_with("mgx") && !e.label.is_empty())
-        .map(|e| (format!("{}.{}", e.package, e.name), e.label.clone()))
-        .collect();
     let changed = unknown_leftovers
         || wanted
             .as_ref()
             .is_ok_and(|w| !render::diff(&live, w).is_empty());
     Plan {
+        settings: settings.unwrap_or_default(),
         wanted,
         current,
         report: inventory.unwrap_or_default(),
-        labels,
         changed,
         device,
     }
@@ -239,9 +250,21 @@ pub fn open_revision(app: &App, device: i64, number: i64, config: &[u8]) -> Resu
     Ok(vault.open(&revision_place(device, number), config)?)
 }
 
+/// Next to the config of the same revision.
+fn replaced_place(device: i64, number: i64) -> String {
+    format!("{} replaced", revision_place(device, number))
+}
+
+pub fn open_replaced(app: &App, device: i64, number: i64, sealed: &[u8]) -> Result<Apply, String> {
+    let vault = app.0.vault.as_ref().ok_or(NO_KEY)?;
+    Ok(vault.open(&replaced_place(device, number), sealed)?)
+}
+
 pub struct Change {
     pub device: i64,
     pub config: Apply,
+    /// What this takes from the router's own config.
+    pub replaced: Apply,
     /// Also replaces what was edited on the router.
     pub overwrite: bool,
 }
@@ -281,8 +304,9 @@ pub async fn roll_out(app: &App, mut changes: Vec<Change>, author: &str) -> Resu
         .execute(&mut *tx)
         .await?;
         sqlx::query(
-            "INSERT INTO revision (org_id, device_id, number, rollout, first, overwrite, config, author)
-             SELECT org_id, id, $2, $3, $4, $5, $6, $7 FROM device WHERE id = $1",
+            "INSERT INTO revision (org_id, device_id, number, rollout, first, overwrite, config,
+             replaced, author)
+             SELECT org_id, id, $2, $3, $4, $5, $6, $7, $8 FROM device WHERE id = $1",
         )
         .bind(change.device)
         .bind(number)
@@ -290,6 +314,7 @@ pub async fn roll_out(app: &App, mut changes: Vec<Change>, author: &str) -> Resu
         .bind(i == 0)
         .bind(change.overwrite)
         .bind(vault.seal(&revision_place(change.device, number), &change.config))
+        .bind(vault.seal(&replaced_place(change.device, number), &change.replaced))
         .bind(author)
         .execute(&mut *tx)
         .await?;
@@ -338,6 +363,7 @@ pub async fn react(app: &App, device: i64, status: &Status) -> Result<Option<Bod
     .fetch_optional(db)
     .await?;
     if let Some(rollout) = rollout {
+        app.0.online.config_works(device);
         let waiting: Vec<i64> = sqlx::query_scalar(
             "SELECT device_id FROM revision WHERE rollout = $1 AND state = 'queued'",
         )
@@ -362,6 +388,7 @@ pub async fn react(app: &App, device: i64, status: &Status) -> Result<Option<Bod
     .fetch_optional(&mut *tx)
     .await?;
     if let Some(rollout) = rollout {
+        app.0.online.config_failed(device);
         // Those sent may not have arrived. A router that has it live already
         // gets no confirmation and goes back.
         sqlx::query(
@@ -462,6 +489,7 @@ async fn next(
     .await?;
     drop_orphans(&mut *tx).await?;
     tx.commit().await?;
+    app.0.online.sending_config(device);
     tracing::info!(device, revision = number, "sending config");
     Ok(Some(Body::Apply(Apply {
         revision: number.try_into()?,

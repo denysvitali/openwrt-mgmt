@@ -77,7 +77,8 @@ impl<T: Message + Name + Default> FromRequest<App> for Body<T> {
         let bytes = Bytes::from_request(request, app)
             .await
             .map_err(IntoResponse::into_response)?;
-        let decoded = if json {
+        // An empty body is a message without fields either way.
+        let decoded = if json && !bytes.is_empty() {
             from_json(&bytes).map_err(refuse)
         } else {
             T::decode(bytes).map_err(|_| refuse("Reload the page, the server was updated"))

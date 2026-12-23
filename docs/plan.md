@@ -15,7 +15,7 @@ Same toy agent in both languages (mTLS + WebSocket + JSON), size-optimised and s
 | mipsel, `xz -9e` | 0.49 MB | 1.85 MB |
 | Idle RSS, connected (x86_64) | 3.3 MB | 7.6 MB |
 
-The ARM and MIPS binaries were built but not run on a router. The real agent will be larger.
+The ARM and MIPS binaries of this comparison were not run on a router. The real agent is larger, and runs on ARMv7 and big-endian MIPS.
 
 - The agent is blocking code, `rustls` + `ring`, `tungstenite`. No tokio.
 - Skip UPX: squashfs/jffs2 already compress, and UPX costs RAM.
@@ -27,8 +27,9 @@ Both 32-bit soft-float variants are release-blocking: `mips_24kc` (big-endian, e
 Checked 2026-12-22 under QEMU's 24Kc CPU: Ed25519 signing and a TLS 1.3 connection work on both, at about 1.44 MB per binary.
 
 - It is a tier 3 Rust target: no prebuilt std and no upstream guarantee. mise pins a stable toolchain and the build compiles std itself; upgrade it deliberately.
-- All tests run natively, including the VM test on x86-64 OpenWrt. A `vX.Y.Z` tag cross-compiles every architecture and publishes if the native tests pass.
-  No CI step runs a MIPS binary, so try a release on a big- and a little-endian router before rolling it out.
+- All tests run natively, including the VM test on x86-64 OpenWrt. Every architecture is cross-compiled for releases and rolling versions, and
+  published if the native tests pass. No CI step runs a MIPS binary. Routers go back if a new agent does not work, and sites with rolling
+  updates notice first.
 - No 64-bit atomics on 32-bit MIPS: no `AtomicU64` in the agent, and check new dependencies for it.
 - Devices with 8 MB flash or 64 MB RAM are out of scope until measured.
 
@@ -95,9 +96,14 @@ The agent touches only sections it created or that an admin explicitly adopted. 
 Drift is computed on owned sections only. Local edits are shown in the portal, never silently overwritten.
 Dropping a created section deletes it; dropping an adopted one leaves it in place.
 
-For a site, the server creates only sections named `mg...`, and adopts only radios. `lan` and `wan` stay out of its hands: an extra network is a
+For a site, the server creates only sections named `mg...`, and adopts only radios. The router's own networks stay out of its hands: an extra network is a
 bridge of its own on a VLAN of the LAN device. A radio that gets turned on would also bring up dormant networks such as the default
 open "OpenWrt" one, so those are adopted too, and turned off.
+
+Real routers do not look like the default config. The LAN may have another name, or be one of several VLANs on one bridge. So an admin says which
+of a router's networks is the LAN of the site, and which it has already of the others. The server never guesses: until that is clear,
+nothing can be applied, because Wi-Fi in a network that does not exist is on the air and leads nowhere. It looks at the config and not
+at the state, as what a router gets must not depend on a cable.
 
 ### Changing a router's own config
 
@@ -107,15 +113,26 @@ review, test and rollback as anything else.
 
 - Most firewall sections have no name. The router finds them by a hash of their content and gives them one (`mgx...`). If the content
   changed since, the edit is refused and the admin has to look again.
-- An edit that is dropped leaves the value on the router. The server does not know what was there before.
+- An edit that is dropped leaves the value on the router, because someone may count on it by now. Going back does not.
 - Reports contain the config, but options outside the policy, and passwords, only by name. The hash the portal gets leaves them out too, so
   that nobody can use it to guess a password.
 
+### Going back
+
+A rollback by itself only helps if the router loses the server. A new Wi-Fi password can lock out everyone at the site while the router is fine.
+So the server remembers who was on the Wi-Fi before a change and says if they do not return, and an admin can go back.
+
+A revision only has what the server wanted, and that is not enough to undo it: the router's own Wi-Fi would stay off. So each revision keeps
+what it took from the router's own config, whole sections or single options. Going back sends the older revision together with what later
+ones took. That way, even the state before the first revision can return, as long as all are there: 50 are kept. What the router never reported,
+such as passwords, stays as it is, and the review says so. Settings do not change, so applying them brings the change again.
+
 ### Importing
 
-A new router often has a config that should become the site's. Importing moves its Wi-Fi, networks and fixed addresses to the site, and adds edits that
-turn off the router's own ones. Both arrive in one revision, so the Wi-Fi is never there twice or not at all. What the site has already wins.
-The router sends its Wi-Fi passwords only when asked during an import, never in reports.
+A new router often has a config that should become the site's. Importing moves its Wi-Fi and fixed addresses to the site, and adds edits that
+turn off the router's own ones. Both arrive in one revision, so the Wi-Fi is never there twice or not at all. Networks stay on the router, and
+the site only learns about them, so that access points can offer them. What the site has already wins, but a Wi-Fi with another password is not
+imported, or its devices could not join anymore. The router sends its Wi-Fi passwords only when asked during an import, never in reports.
 
 ### Tailscale
 
@@ -125,21 +142,28 @@ power cut in the middle, and once if the server is gone for 10 minutes. It never
 
 ### Rolling out
 
-Saving settings changes no router. An admin reviews a diff per router and applies it; the request carries a digest of what was shown.
+Saving settings changes no router. An admin reviews what would change on each one, in plain words and with a warning if devices may not be able to
+join anymore, and applies it. The config itself is one click away. The request carries a digest of what was shown.
 That creates one revision per router. The first one goes alone, preferably an online one. The others follow once it is confirmed, and
 are cancelled if it fails. The server confirms a revision only if it has sent it and not replaced it since.
 
 ### Agent updates
 
-The server asks for its own version, by number only. The agent downloads that release from GitHub, or from a mirror set on the
-router, checks it against the release's checksums and refuses anything older. So a compromised server cannot supply code, and
+The server asks for a version, by number only. The agent downloads it from GitHub, or from a mirror set on the
+router, checks it against the published checksums and refuses anything older. So a compromised server cannot supply code, and
 whoever can publish releases of this repository can. The work is done by a copy of the old agent as a service of its own:
 
-1. Put the current release on flash as a fallback. Without space for it, there is no upgrade.
+1. Put the current version on flash as a fallback. Without space for it, there is no upgrade.
 2. Install the new one. Its package restarts the agent.
-3. If it has not reached the server after 3 minutes, install the fallback. After a power cut, the boot script does.
+3. If it has not sent a report after 3 minutes, install the fallback. After a power cut, the boot script does. Connecting is not enough:
+   collecting a report is where a new version may trip over what it finds on a router.
 
 Unless an admin asks for it, one router goes first. The others follow once any router works with the new version, and stay if one had to go back.
+
+Normally, that is the release the server was built as. Sites can opt in to **rolling updates** and get the agent of every commit on `main` that
+passes CI. Such a version is the release plus the number of commits that changed the agent since, like `0.3.0.7`, so it is between two
+releases and the next one replaces it. The packages are in one GitHub prerelease that keeps the newest ones. Only the server image of
+`main` knows its rolling version. Agents before 0.3.0 do not understand such numbers and get the release first.
 
 ### Data model
 
@@ -148,16 +172,17 @@ Every table carries `org_id`. A request is about one org, and handlers only get 
 the thing belongs to it. Queries for lists filter by org themselves. Updates of one org do not wait for or fail with another's.
 
 - `site.settings` and `device.sealed_settings` are protobuf messages (`settings.proto`), encrypted and always edited as a whole. They are stored, so changes are additive only. `device.settings` is what older versions saved.
-- `revision`: immutable rendered config per device, with its state. Doubles as the audit log.
+- `revision`: immutable rendered config per device, with its state and what it replaced. Doubles as the audit log.
 - `device`: applied and failed revision, last seen, model, OpenWrt version, and its radios and LAN as last reported.
-- Clients and leases are kept in memory for connected routers only.
+- Clients and leases are kept in memory for connected routers only, and put together when someone looks: the gateway knows names and addresses, an access point who is on its Wi-Fi.
 - `sample`: one row per router and minute with all its measurements, kept for 30 days, about 20 MB per router. `series` says what they are.
 
 ### Measurements
 
 The agent sends OpenTelemetry metrics (OTLP) over its connection, so they need no second login or port. The server uses its own
 clock, as routers may start in the past. Counters are stored as they are and turned into rates when read. Prometheus gets the
-current values for alerts.
+current values, and the Helm chart has rules for alerts, so that the server does not have to send messages itself. An access point has
+no internet traffic of its own, so it shows what goes over its Wi-Fi, and only gateways count towards a total.
 
 ### Portal
 
@@ -190,7 +215,7 @@ A compromised server can reconfigure every router, so limit what it can ask for:
 Each phase ends with something usable.
 
 **0. Prove the dangerous part.** Agent on an OpenWrt 25.12 VM and one real MIPS router, no portal.
-Status: works in the VM, with 1.6 MB RSS on x86-64. Left: a real MIPS router.
+Status: works in the VM, with 1.6 MB RSS on x86-64, and the agent runs on a big-endian MIPS and an ARMv7 router. Left: a revert on one of them.
 Done when: a config that kills WAN reverts by itself, also after power is pulled at each step of the transaction; size and RSS are measured on the router.
 
 **1. Enrollment and inventory.** Protocol, device keys, tokens, approval, online/offline, device list.
@@ -198,21 +223,21 @@ Status: works in CI, with the package installed, upgraded and removed on the VM.
 Done when: a new router appears after installing one package and entering one token, and reconnects after server and router restarts.
 
 **2. Config.** SSIDs and radios first, then DHCP reservations, then networks/VLANs (the riskiest, so last). Diff preview, revisions, drift, revert.
-Status: works in CI against the real agent, and the rendered networks on the VM. Left: Wi-Fi and VLANs between routers on real hardware.
+Status: works in CI against the real agent, and the rendered networks on the VM, including the way back. Left: Wi-Fi and VLANs between routers on real hardware.
 Done when: a site-wide SSID change lands on all devices, and a broken one reverts and is reported.
 
 **3. Agent upgrades and staged rollout.** One device, then all; stop on first failure. Needed before relying on this for remote sites.
-Status: works on the VM, with a wrong release and a power cut. Left: a real MIPS router, and signatures.
+Status: works on the VM, with a wrong release and a power cut, and on real MIPS and ARMv7 routers. Left: signatures.
 Done when: a deliberately broken agent release stops at the first device and that device recovers.
 
 **4. Visibility.** Clients, leases, radio stats, alerts for offline and failed applies.
-Status: done, with charts of the last 30 days. Alerts are left to Prometheus.
+Status: done, with charts of the last 30 days, a list of all clients, and alerts through Prometheus.
 
 **5. More users.** OIDC, roles per org/site, org UI, backup/restore drill, threat-model review.
 Status: Google login, orgs, roles and API keys work. Left: roles per site, the restore drill.
 
 **6. The whole router.** Its state and config, changes to it, import into a site, Tailscale.
-Status: works on the VM, including the installation of Tailscale. Left: a real router, and a login to a real tailnet.
+Status: works on the VM, including the installation of Tailscale, and in tests with routers set up like a real pair without a `lan`. Left: a change on a real router, and a login to a real tailnet.
 
 **Not now:** firmware upgrades (later through `owut`), WireGuard mesh, RADIUS, captive portal, topology map, OpenWISP import.
 

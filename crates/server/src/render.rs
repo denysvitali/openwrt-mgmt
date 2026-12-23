@@ -1,11 +1,13 @@
 //! Checks settings and turns them into the UCI sections of one router.
 //!
 //! What belongs to the site never touches the router's own networks. Extra ones
-//! are bridges of their own on a VLAN of the LAN device. All sections created
-//! here have names starting with `mg` and the id of what they stand for. The
-//! router's own sections only change through `edits`.
+//! are bridges of their own on a VLAN of the LAN device, unless the router has
+//! one that an admin chose for it. All sections created here have names starting
+//! with `mg` and the id of what they stand for. The router's own sections only
+//! change through `edits`.
 
 use crate::edits;
+use crate::own::{Own, is_from_site};
 use openwrt_mgmt_proto::policy;
 use openwrt_mgmt_proto::settings::{
     Band, DeviceSettings, Network, Radio, Security, SiteSettings, Wifi,
@@ -80,14 +82,12 @@ pub fn check_site(mut new: SiteSettings, old: &SiteSettings) -> Result<SiteSetti
         n.address = n.address.trim().into();
     }
     for n in &new.networks {
-        let subnet = Subnet::parse(&n.address)
-            .filter(|s| (16..=29).contains(&s.prefix) && s.address.is_private() && s.is_host())
-            .ok_or_else(|| {
-                format!(
-                    "{}: the address must be private and look like 10.0.20.1/24",
-                    n.name
-                )
-            })?;
+        let subnet = network_address(&n.address).ok_or_else(|| {
+            format!(
+                "{}: the address must be private and look like 10.0.20.1/24",
+                n.name
+            )
+        })?;
         if let Some((_, other)) = subnets.iter().find(|(s, _)| s.overlaps(&subnet)) {
             return Err(format!("{} and {other} overlap", n.name));
         }
@@ -155,9 +155,34 @@ pub fn check_site(mut new: SiteSettings, old: &SiteSettings) -> Result<SiteSetti
     Ok(new)
 }
 
+/// What a network of a site may have.
+pub fn network_address(text: &str) -> Option<Subnet> {
+    Subnet::parse(text)
+        .filter(|s| (16..=29).contains(&s.prefix) && s.address.is_private() && s.is_host())
+}
+
 /// Checks what came from the portal and fills in what it does not know.
-pub fn check_device(settings: &mut DeviceSettings, old: &DeviceSettings) -> Result<()> {
+pub fn check_device(
+    settings: &mut DeviceSettings,
+    old: &DeviceSettings,
+    site: &SiteSettings,
+) -> Result<()> {
     edits::check(settings, old)?;
+    // Those of networks that are gone, and what counts anyway.
+    settings.own_networks.retain(|o| match o.network {
+        0 => o.interface != "lan",
+        id => site.networks.iter().any(|n| n.id == id),
+    });
+    let (mut ids, mut interfaces) = (BTreeSet::new(), BTreeSet::new());
+    for own in &settings.own_networks {
+        let name = &own.interface;
+        if !policy::is_section_name(name) || name.len() > 64 || is_from_site(name) {
+            return Err("The network of the router is not valid".into());
+        }
+        if !ids.insert(own.network) || !interfaces.insert(name) {
+            return Err(format!("{name} can only be one network of the site"));
+        }
+    }
     let mut names = BTreeSet::new();
     for radio in &settings.radios {
         let channel: std::result::Result<u8, _> = radio.channel.parse();
@@ -227,10 +252,11 @@ pub fn render(
     owned: &[Package],
     gateways: usize,
 ) -> Result<Vec<Package>> {
+    let own = Own::new(device, router);
     let mut out = Output::default();
     edits::render(&mut out, device, router, owned)?;
     if let Some(tailscale) = &device.tailscale {
-        add_tailscale(&mut out, tailscale, router);
+        add_tailscale(&mut out, tailscale, &own)?;
     }
     if gateways > 1
         && !device.access_point
@@ -241,7 +267,9 @@ pub fn render(
         );
     }
     for network in &site.networks {
-        add_network(&mut out, network, device, router)?;
+        if own.find(network.id, &network.name)?.is_none() {
+            add_network(&mut out, network, &own)?;
+        }
     }
     if !device.access_point {
         for r in &site.reservations {
@@ -251,7 +279,7 @@ pub fn render(
         }
     }
     for radio in &router.radios {
-        add_radio(&mut out, radio, site, device, router, owned)?;
+        add_radio(&mut out, radio, site, owned, &own)?;
     }
     let packages = out.0.into_iter();
     Ok(packages
@@ -308,30 +336,11 @@ fn many<const N: usize>(values: [&str; N]) -> Value {
     })
 }
 
-fn add_network(
-    out: &mut Output,
-    network: &Network,
-    device: &DeviceSettings,
-    router: &Report,
-) -> Result<()> {
+fn add_network(out: &mut Output, network: &Network, own: &Own) -> Result<()> {
     let id = network.id;
     let (interface, bridge) = (format!("mg{id}"), format!("br-mg{id}"));
-    let lan = &router.lan_device;
-    if lan.is_empty() {
-        return Err("This router has no LAN to add networks to".into());
-    }
-    if lan.contains('.') {
-        return Err("This router's LAN already uses VLANs, so networks cannot be added".into());
-    }
+    let port = format!("{}.{}", own.trunk(network)?, network.vlan);
     let subnet = Subnet::parse(&network.address).ok_or("A network has no valid address")?;
-    if !device.access_point
-        && let Some(lan) = Subnet::parse(&edits::lan_address(device, router))
-        && lan.overlaps(&subnet)
-    {
-        return Err(format!("{} overlaps with this router's LAN", network.name));
-    }
-
-    let port = format!("{lan}.{}", network.vlan);
     out.add(
         "network",
         "device",
@@ -344,7 +353,7 @@ fn add_network(
         ],
     );
     let mut options = vec![("device", one(&bridge))];
-    if device.access_point {
+    if own.device.access_point {
         options.push(("proto", one("none")));
         out.add("network", "interface", interface, options);
         return Ok(());
@@ -387,9 +396,9 @@ fn add_network(
         let options = [("src", one(&interface)), ("dest", one(to))];
         out.add("firewall", "forwarding", section, options);
     };
-    forward(format!("mgf{id}"), "wan");
+    forward(format!("mgf{id}"), own.internet_zone()?);
     if network.reaches_lan {
-        forward(format!("mgl{id}"), "lan");
+        forward(format!("mgl{id}"), own.lan_zone()?);
         return Ok(());
     }
     // Everything else on the router itself stays out of reach.
@@ -414,16 +423,14 @@ fn add_network(
 }
 
 /// Lets through what Tailscale's own rules do. They cannot overrule the firewall.
-fn add_tailscale(out: &mut Output, tailscale: &Tailscale, router: &Report) {
-    let own = edits::sections(router, "firewall").any(|zone| {
-        zone.r#type == "zone"
-            && !zone.name.starts_with("mg")
-            && (scalar(zone, "name") == "tailscale" || values(zone, "device").contains(&DEVICE))
-    });
+fn add_tailscale(out: &mut Output, tailscale: &Tailscale, own: &Own) -> Result<()> {
     const DEVICE: &str = "tailscale0";
     // Someone set it up on the router, as the documentation of OpenWrt suggests.
-    if own {
-        return;
+    let by_hand = own.zones.iter().any(|zone| {
+        scalar(zone, "name") == "tailscale" || values(zone, "device").contains(&DEVICE)
+    });
+    if by_hand {
+        return Ok(());
     }
     let zone = [
         ("name", one("tailscale")),
@@ -441,14 +448,15 @@ fn add_tailscale(out: &mut Output, tailscale: &Tailscale, router: &Report) {
         out.add("firewall", "forwarding", section.into(), options);
     };
     if !tailscale.advertise_routes.is_empty() {
-        forward("mgti", "tailscale", "lan");
+        forward("mgti", "tailscale", own.lan_zone()?);
     }
     if tailscale.accept_routes {
-        forward("mgto", "lan", "tailscale");
+        forward("mgto", own.lan_zone()?, "tailscale");
     }
     if tailscale.advertise_exit_node {
-        forward("mgtw", "tailscale", "wan");
+        forward("mgtw", "tailscale", own.internet_zone()?);
     }
+    Ok(())
 }
 
 /// All values, also of an option that is not a list.
@@ -473,6 +481,26 @@ pub fn scalar<'a>(section: &'a Section, option: &str) -> &'a str {
 
 pub fn is_off(section: &Section) -> bool {
     ["1", "true", "on", "yes", "enabled"].contains(&scalar(section, "disabled"))
+}
+
+pub fn band_of(radio: &Section) -> Option<Band> {
+    Some(match scalar(radio, "band") {
+        "2g" => Band::Band2g,
+        "5g" => Band::Band5g,
+        "6g" => Band::Band6g,
+        _ => return None,
+    })
+}
+
+/// For example "2.4 and 5 GHz".
+pub fn band_names(bands: &[Band]) -> String {
+    let bands: BTreeSet<_> = bands.iter().map(|b| *b as i32).collect();
+    let names = bands.into_iter().map(|b| match Band::try_from(b) {
+        Ok(Band::Band2g) => "2.4",
+        Ok(Band::Band5g) => "5",
+        _ => "6",
+    });
+    format!("{} GHz", names.collect::<Vec<_>>().join(" and "))
 }
 
 fn is_on_radio(network: &Section, radio: &str) -> bool {
@@ -514,15 +542,12 @@ fn add_radio(
     out: &mut Output,
     radio: &Section,
     site: &SiteSettings,
-    device: &DeviceSettings,
-    router: &Report,
     owned: &[Package],
+    own: &Own,
 ) -> Result<()> {
-    let band = match scalar(radio, "band") {
-        "2g" => Band::Band2g,
-        "5g" => Band::Band5g,
-        "6g" => Band::Band6g,
-        _ => return Ok(()),
+    let Own { device, router, .. } = own;
+    let Some(band) = band_of(radio) else {
+        return Ok(());
     };
     let none = Radio::default();
     let wanted = device.radios.iter().find(|r| r.name == radio.name);
@@ -592,9 +617,10 @@ fn add_radio(
     }
 
     for w in wifi {
-        let network = match w.network {
-            0 => "lan".into(),
-            id => format!("mg{id}"),
+        let label = site.networks.iter().find(|n| n.id == w.network);
+        let network = match own.find_for_wifi(w.network, label.map_or("", |n| &n.name))? {
+            Some(name) => name.into(),
+            None => format!("mg{}", w.network),
         };
         let encryption = match w.security() {
             Security::Open | Security::Unspecified => "none",
@@ -655,22 +681,32 @@ pub fn diff(old: &Apply, new: &Apply) -> Vec<(bool, String)> {
     out
 }
 
-const UNSET: &str = "(not set)";
+pub const UNSET: &str = "(not set)";
+
+/// The options of a section as a diff shows them.
+pub fn texts(section: &Section) -> BTreeMap<&str, String> {
+    let text = |option: &UciOption| {
+        Some(match &option.value {
+            Some(Value::Scalar(v)) => format!("'{v}'"),
+            Some(Value::List(l)) => format!("'{}'", l.values.join("' '")),
+            None if option.hidden => "(hidden)".into(),
+            None if section.patch => UNSET.into(),
+            None => return None,
+        })
+    };
+    let options = section.options.iter();
+    options
+        .filter_map(|o| Some((o.name.as_str(), text(o)?)))
+        .collect()
+}
 
 fn lines(config: &Apply) -> BTreeMap<String, String> {
     let mut lines = BTreeMap::new();
     for package in &config.packages {
         for section in &package.sections {
             let path = format!("{}.{}", package.name, section.name);
-            for option in &section.options {
-                let value = match &option.value {
-                    Some(Value::Scalar(v)) => format!("'{v}'"),
-                    Some(Value::List(l)) => format!("'{}'", l.values.join("' '")),
-                    None if option.hidden => "(hidden)".into(),
-                    None if section.patch => UNSET.into(),
-                    None => continue,
-                };
-                lines.insert(format!("{path}.{}", option.name), value);
+            for (name, value) in texts(section) {
+                lines.insert(format!("{path}.{name}"), value);
             }
             if section.remove {
                 lines.insert(path, "(removed)".into());
@@ -702,31 +738,32 @@ fn lines(config: &Apply) -> BTreeMap<String, String> {
     lines
 }
 
-/// Adds what the router has itself of sections that are new in `wanted`, so
-/// that a diff shows what really changes on it.
-pub fn before(current: &Apply, wanted: &Apply, router: &Report) -> Apply {
-    let mut before = current.clone();
-    for package in &wanted.packages {
+/// What the router has where a section changes something of its own.
+pub fn original<'a>(router: &'a Report, package: &str, section: &Section) -> Option<&'a Section> {
+    edits::sections(router, package).find(|s| {
+        s.name == section.name
+            || s.name.is_empty()
+                && s.r#type == section.r#type
+                && s.fingerprint == section.fingerprint
+    })
+}
+
+/// What the router has itself of what `wanted` changes for the first time:
+/// whole sections if they are replaced or removed, or the options of a patch.
+pub fn replaced(current: &Apply, wanted: &Apply, router: &Report) -> Apply {
+    let of = |package: &Package| {
         let known = current.packages.iter().filter(|p| p.name == package.name);
         let known: Vec<_> = known.flat_map(|p| &p.sections).collect();
-        let mut added = Vec::new();
-        for section in &package.sections {
-            let taken = section.adopt || section.patch || section.remove;
+        let sections = package.sections.iter().filter_map(|section| {
             let old = known.iter().find(|s| s.name == section.name);
-            if !taken || old.is_some_and(|s| !s.patch || section.remove) {
-                continue;
+            let taken = section.adopt || section.patch || section.remove;
+            if !taken || old.is_some_and(|s| !s.patch) {
+                return None;
             }
-            let own = edits::sections(router, &package.name).find(|s| {
-                s.name == section.name
-                    || s.name.is_empty()
-                        && s.r#type == section.r#type
-                        && s.fingerprint == section.fingerprint
-            });
-            let Some(own) = own else { continue };
             let mut own = Section {
                 name: section.name.clone(),
                 patch: section.patch,
-                ..own.clone()
+                ..original(router, &package.name, section)?.clone()
             };
             if section.patch {
                 let options = section.options.iter().map(|wanted| {
@@ -737,18 +774,38 @@ pub fn before(current: &Apply, wanted: &Apply, router: &Report) -> Apply {
                     })
                 });
                 // What the server set counts, not what became of it on the router.
-                let set = old.map(|s| s.options.clone()).unwrap_or_default();
+                let set = old.map(|s| s.options.as_slice()).unwrap_or_default();
                 let options = options.filter(|o| !set.iter().any(|s| s.name == o.name));
                 own.options = options.collect();
             }
-            added.push(own);
+            Some(own)
+        });
+        Package {
+            name: package.name.clone(),
+            sections: sections.collect(),
         }
-        match before.packages.iter_mut().find(|p| p.name == package.name) {
-            Some(known) => known.sections.extend(added),
-            None => before.packages.push(Package {
-                name: package.name.clone(),
-                sections: added,
-            }),
+    };
+    Apply {
+        packages: wanted.packages.iter().map(of).collect(),
+        ..Default::default()
+    }
+}
+
+/// `current` with what the router has itself of what `wanted` changes, so that a
+/// diff shows what really happens on the router.
+pub fn before(current: &Apply, wanted: &Apply, router: &Report) -> Apply {
+    let mut before = current.clone();
+    for package in replaced(current, wanted, router).packages {
+        let Some(known) = before.packages.iter_mut().find(|p| p.name == package.name) else {
+            before.packages.push(package);
+            continue;
+        };
+        for section in package.sections {
+            match known.sections.iter_mut().find(|s| s.name == section.name) {
+                Some(old) if section.patch => old.options.extend(section.options),
+                Some(old) => *old = section,
+                None => known.sections.push(section),
+            }
         }
     }
     before
@@ -757,7 +814,7 @@ pub fn before(current: &Apply, wanted: &Apply, router: &Report) -> Apply {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use openwrt_mgmt_proto::settings::Reservation;
+    use openwrt_mgmt_proto::settings::{OwnNetwork, Reservation};
 
     fn section(kind: &str, name: &str, options: &[(&str, &str)]) -> Section {
         Section {
@@ -898,6 +955,72 @@ mod tests {
         assert_eq!(now.other_wifi.len(), 1);
         let second = render(&site(), &Default::default(), &now, &first, 1).unwrap();
         assert_eq!(diff(&config(&first), &config(&second)), []);
+    }
+
+    #[test]
+    fn fits_in_with_networks_the_router_has() {
+        let router = crate::samples::gateway();
+        let mut site = site();
+        let own = |network, interface: &str| OwnNetwork {
+            network,
+            interface: interface.into(),
+        };
+        let mut device = DeviceSettings::default();
+        let render = |site: &SiteSettings, device: &DeviceSettings| {
+            render(site, device, &router, &[], 1).map(|p| text(&p))
+        };
+        // Wi-Fi that leads nowhere would be worse than none.
+        let error = render(&site, &device).unwrap_err();
+        assert!(error.contains("no network called lan"), "{error}");
+        device.own_networks.push(own(0, "VLAN30"));
+        let error = render(&site, &device).unwrap_err();
+        assert!(error.contains("VLAN 20 already"), "{error}");
+
+        device.own_networks.push(own(1, "VLAN20"));
+        let config = render(&site, &device).unwrap();
+        assert!(config.contains("mgw2_radio1.network='VLAN30'"), "{config}");
+        assert!(config.contains("mgw4_radio1.network='VLAN20'"), "{config}");
+        assert!(!config.contains("network.mg") && !config.contains("firewall."));
+
+        // Or a new one, which its firewall treats as it should.
+        device.own_networks.pop();
+        site.networks[0].vlan = 50;
+        site.networks[0].reaches_lan = true;
+        let config = render(&site, &device).unwrap();
+        for line in [
+            "network.mgb1.ports='br-lan.50'",
+            "firewall.mgf1.dest='uplink'",
+            "firewall.mgl1.dest='home'",
+        ] {
+            assert!(config.contains(line), "{line} {config}");
+        }
+    }
+
+    #[test]
+    fn own_networks_are_checked() {
+        let old = DeviceSettings::default();
+        let check = |list: &[(u32, &str)]| {
+            let own = |(network, interface): &(u32, &str)| OwnNetwork {
+                network: *network,
+                interface: interface.to_string(),
+            };
+            let mut settings = DeviceSettings {
+                own_networks: list.iter().map(own).collect(),
+                ..Default::default()
+            };
+            check_device(&mut settings, &old, &site()).map(|()| settings.own_networks.len())
+        };
+        assert_eq!(check(&[(0, "VLAN30"), (1, "guest")]), Ok(2));
+        // The usual one, and one of a network that is gone.
+        assert_eq!(check(&[(0, "lan"), (9, "guest")]), Ok(0));
+        for bad in [
+            [(0, "VLAN30"), (1, "VLAN30")],
+            [(1, "a"), (1, "b")],
+            [(0, "mg1"), (1, "b")],
+            [(0, "a b"), (1, "b")],
+        ] {
+            assert!(check(&bad).is_err(), "{bad:?}");
+        }
     }
 
     #[test]

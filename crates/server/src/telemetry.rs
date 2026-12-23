@@ -7,6 +7,7 @@ use openwrt_mgmt_proto::otel::{
     AggregationTemporality, MetricsData, NumberDataPoint, any_value, metric, number_data_point,
 };
 use openwrt_mgmt_proto::portal::{Metrics, Series, Summary};
+use sqlx::{Postgres, Transaction};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -86,6 +87,7 @@ impl Recorder {
             series.push(id);
             numbers.push(*value);
         }
+        let mut tx = begin_unhurried(app).await?;
         // The time is ours: routers without a clock battery start in the past.
         sqlx::query(
             "INSERT INTO sample (device_id, series, value) SELECT id, $2, $3 FROM device
@@ -96,8 +98,9 @@ impl Recorder {
         .bind(device)
         .bind(series)
         .bind(numbers)
-        .execute(&app.0.db)
+        .execute(&mut *tx)
         .await?;
+        tx.commit().await?;
         let summary = summarize(
             &values,
             uplink,
@@ -106,6 +109,16 @@ impl Recorder {
         self.last = Some((now, values));
         Ok(Some(summary))
     }
+}
+
+/// For what comes every minute anyway: does not wait until the disk of the
+/// database has it, so a crash can lose the last second.
+pub async fn begin_unhurried(app: &App) -> Result<Transaction<'static, Postgres>, sqlx::Error> {
+    let mut tx = app.0.db.begin().await?;
+    sqlx::query("SET LOCAL synchronous_commit = off")
+        .execute(&mut *tx)
+        .await?;
+    Ok(tx)
 }
 
 async fn look_up(app: &App, device: i64, key: &Key) -> Result<Option<i32>, sqlx::Error> {
@@ -195,15 +208,20 @@ fn summarize(
 ) -> Summary {
     let all = |name: &'static str| values.iter().filter(move |(k, _)| k.name == name);
     let one = |name| all(name).map(|(_, v)| *v).next();
-    let rate = |direction: &str| {
+    let rate = |interface: &str, direction: &str| {
         let (key, now) = all("system.network.io").find(|(k, _)| {
-            k.attribute("network.interface.name") == uplink
+            k.attribute("network.interface.name") == interface
                 && k.attribute("network.io.direction") == direction
         })?;
         let (elapsed, before) = before?;
         let (_, then) = before.iter().find(|(k, _)| k == key)?;
         // It starts over when the interface or the router does.
         (now >= then).then(|| (now - then) / elapsed.as_secs_f64())
+    };
+    let wifi = |direction| {
+        let interfaces = all("wifi.clients").map(|(k, _)| k.attribute("network.interface.name"));
+        let rates = interfaces.filter_map(|i| rate(i, direction));
+        rates.reduce(|a, b| a + b)
     };
     Summary {
         uptime_secs: one("system.uptime").unwrap_or_default(),
@@ -213,8 +231,11 @@ fn summarize(
         memory_total: one("system.memory.limit").unwrap_or_default(),
         temperature: all("hw.temperature").map(|(_, v)| *v).reduce(f64::max),
         wifi_clients: all("wifi.clients").map(|(_, v)| *v).sum::<f64>() as u32,
-        received_per_sec: rate("receive"),
-        sent_per_sec: rate("transmit"),
+        received_per_sec: rate(uplink, "receive"),
+        sent_per_sec: rate(uplink, "transmit"),
+        // What the router sends is what its clients receive.
+        wifi_download_per_sec: wifi("transmit"),
+        wifi_upload_per_sec: wifi("receive"),
     }
 }
 

@@ -66,17 +66,9 @@ function Steps({ step }: { step: AgentUpdateStep }) {
 }
 
 /** Nothing if the agent is up to date, unless that just happened. */
-export function AgentNotice({
-  device,
-  latest,
-  act,
-}: {
-  device: Device;
-  latest: string;
-  act: Act;
-}) {
+export function AgentNotice({ device, act }: { device: Device; act: Act }) {
   const { busy, error, run } = useAction();
-  const { agentUpdate, agentVersion, agentUpdateMessage } = device;
+  const { agentUpdate, agentVersion, agentUpdateMessage, newAgent } = device;
   const [wasRunning, setWasRunning] = useState(false);
   if (agentUpdate === AgentUpdate.RUNNING && !wasRunning) setWasRunning(true);
   if (agentUpdate === AgentUpdate.UNSPECIFIED)
@@ -95,7 +87,7 @@ export function AgentNotice({
     <Alert color={color} title={title} icon={<IconDownload size={20} />}>
       <Stack gap="sm">
         <Text size="sm">
-          From {agentVersion || "an old version"} to {latest}.{" "}
+          From {agentVersion || "an old version"} to {newAgent}.{" "}
           {agentUpdate === AgentUpdate.FAILED &&
             `The router still has the old version: ${agentUpdateMessage}`}
           {agentUpdate === AgentUpdate.RUNNING &&
@@ -109,7 +101,7 @@ export function AgentNotice({
           <Steps step={device.agentUpdateStep} />
         )}
         {agentUpdate === AgentUpdate.MANUAL && (
-          <Code label="Update command" text={installCommand(latest)} />
+          <Code label="Update command" text={installCommand(newAgent)} />
         )}
         {error && <ErrorNotice>{error}</ErrorNotice>}
         {canStart && (

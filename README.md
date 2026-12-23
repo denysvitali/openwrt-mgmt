@@ -2,10 +2,12 @@
 
 Self-hosted portal for managing a fleet of OpenWrt routers. The rule above all others: a config push must never strand a remote router.
 
-Status: the portal shows how routers are doing, with 30 days of history, and keeps their agents up to date. It sets up Wi-Fi, extra networks with their own VLAN, and fixed addresses for the routers of a site, and can take these over
-from a router that has them already. On each router, it shows and changes interfaces, firewall, DHCP and DNS, and sets up Tailscale. It shows what
-would change, applies it to one router first, and every router reverts by itself if it loses contact. It has been tested on OpenWrt in
-a VM, but not on real hardware yet: start with a router you can reach. See [the plan](docs/plan.md) for what is missing.
+Status: the portal shows how routers and their clients are doing, with 30 days of history, and keeps their agents up to date. It sets up Wi-Fi,
+extra networks with their own VLAN, and fixed addresses for the routers of a site, and can take these over from a router that has them
+already. On each router, it shows and changes interfaces, firewall, DHCP and DNS, and sets up Tailscale. It says what would change, applies it
+to one router first, and every router reverts by itself if it loses contact. All of that has been tested on OpenWrt in a VM. On real
+hardware, the agent runs and updates itself on ARMv7 and big-endian MIPS, but has not changed a config yet: start with a router you
+can reach. See [the plan](docs/plan.md) for what is missing.
 
 ## Development
 
@@ -32,6 +34,10 @@ with TLS and WebSocket support in front, and do not expose it directly.
 Pushing a `vX.Y.Z` tag runs the tests, then publishes the server, its Helm chart and the agent for all architectures. **Routers install it by themselves** once a
 server with that version runs. Push the tag together with the commit that changes the version in `Cargo.toml`:
 the `main` image of that commit waits until the release is there.
+
+Between releases, each commit on `main` that changes the agent becomes a rolling version once its tests pass: `0.3.0.7` is the seventh since 0.3.0.
+They are in the prerelease `rolling`, and the `main` image offers its own to sites that asked for it under "Agent updates".
+`mise run rolling` prints the version of a commit.
 
 ## Logging in
 
@@ -72,23 +78,34 @@ To start over without it: `UPDATE site SET settings = NULL; UPDATE device SET se
 
 1. Open a site, set its country, and add Wi-Fi networks, networks and fixed addresses.
 2. If the site has several routers, make all but one of them access points, on the page of each router.
-3. Choose "Review changes" and apply them. Saving alone changes no router.
+3. If a router has no network called `lan`, choose which one is the LAN of the site, on its Network tab. Nothing can be applied before that.
+4. Choose "Review changes" and apply them. Saving alone changes no router.
 
-The settings of a site never touch the LAN and WAN of a router, or anything set up in LuCI, with two exceptions: the radios that
+The settings of a site never touch the networks a router has, or anything set up in LuCI, with two exceptions: the radios that
 carry a site's Wi-Fi, and open Wi-Fi networks that would come on air when such a radio is turned on. Those are turned off.
 Extra networks travel between routers as tagged VLANs on the LAN.
 
 A router that was set up before can bring its Wi-Fi, networks and fixed addresses to the site: choose "Import to the site" on its page.
-Its own version is turned off in the same step.
+Its own Wi-Fi and fixed addresses are replaced in one step once you apply it. Its networks stay as they are, and the site's access points can offer them too.
 
 The page of a router shows all of its config, and changes it one option at a time. What you do not touch stays as it is on the router.
-Undoing a change that was applied already does not bring back the old value; "History" does.
+Undoing a change that was applied already does not bring back the old value. "History" does: there, a router goes back to any earlier
+state, also to the one before the first change. Only passwords cannot come back, because the server never gets to see them.
 
 Tailscale is installed from OpenWrt's repositories and needs 24 MB of free storage. Use an auth key, or log in with the link that shows up
 after applying. If the router loses this server because of it, it turns Tailscale off again.
 
-Set `METRICS_LISTEN` to get Prometheus metrics, for example to be alerted when `openwrt_mgmt_router_online` is 0 or
-`openwrt_mgmt_router_config_failed` is 1. They need no login, so do not expose that address.
+## Alerts
+
+Set `METRICS_LISTEN` to get Prometheus metrics. They need no login, so do not expose that address. If you use the Prometheus Operator, the Helm
+chart brings alerts for routers that are offline or hot, changes and updates that failed, and Wi-Fi that nobody came back to after a change:
+
+```yaml
+metrics:
+  enabled: true
+  operator: true
+  labels: {} # what your Prometheus looks for, such as release: kube-prometheus-stack
+```
 
 ## Deploying the server
 
@@ -113,6 +130,6 @@ apk add --allow-untrusted /tmp/openwrt-mgmt-agent-*.apk # not signed yet
 ```
 
 The same command upgrades the agent and keeps its settings. From 0.2.0 on, agents do that themselves, unless turned off for the
-site: the router downloads the release that fits the server from GitHub, and goes back if the new agent cannot connect. To use
+site: the router downloads the version that fits the server from GitHub, and goes back if the new agent does not work. To use
 a mirror, set `openwrt-mgmt.agent.releases` on the router to what replaces `https://github.com/.../releases/download`.
 A firmware upgrade removes the package but keeps the settings and the router's identity, so install it again afterwards.

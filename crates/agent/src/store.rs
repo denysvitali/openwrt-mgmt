@@ -532,7 +532,7 @@ mod tests {
         };
         store.begin(&empty).unwrap().unwrap();
         store.commit().unwrap();
-        assert_eq!(router.files()["network"].trim_end(), NETWORK.trim_end());
+        assert_eq!(router.files()["network"], NETWORK);
         assert!(!router.files()["dhcp"].contains("tv"));
     }
 

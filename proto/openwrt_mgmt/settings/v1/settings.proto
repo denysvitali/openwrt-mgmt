@@ -76,6 +76,17 @@ message DeviceSettings {
   repeated Edit edits = 4;
   // Unset if the server has nothing to do with it.
   openwrt_mgmt.agent.v1.Tailscale tailscale = 5;
+  // Networks of the site that the router has already, and that stay its own.
+  // Others are created on it. The LAN never is: it is the one called "lan" if
+  // it is not listed.
+  repeated OwnNetwork own_networks = 6;
+}
+
+message OwnNetwork {
+  // Id of a network of the site, or 0 for the LAN.
+  uint32 network = 1;
+  // What the router calls it, for example VLAN30.
+  string interface = 2;
 }
 
 // A change to one section of the router's own config.

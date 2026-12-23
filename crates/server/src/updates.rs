@@ -1,10 +1,13 @@
 //! Keeps the agents on routers up to date.
 //!
 //! The agents of this server's own version fit it best, so that is the one all
-//! should have. Without an admin asking for it, one router goes first. The
-//! others of the org follow once any of its routers works with that version, and
-//! none does after the update had to be undone on one of them. Orgs do not
-//! affect each other, or a hostile router could hold up all of them.
+//! should have. A server built from `main` also knows the agent of its commit,
+//! for sites that do not wait for releases.
+//!
+//! Without an admin asking for it, one router goes first. The others of the org
+//! follow once any of its routers works with that version, and none does after
+//! the update had to be undone on one of them. Orgs do not affect each other, or
+//! a hostile router could hold up all of them.
 
 use crate::App;
 use openwrt_mgmt_proto::parse_version;
@@ -12,17 +15,51 @@ use openwrt_mgmt_proto::portal::{AgentUpdate, AgentUpdateStep};
 use openwrt_mgmt_proto::v1::{Upgrade, UpgradeFailure, UpgradeStep, server_message::Body};
 use std::collections::HashMap;
 
-pub const LATEST: &str = env!("CARGO_PKG_VERSION");
+pub const RELEASE: &str = env!("CARGO_PKG_VERSION");
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
 
 /// Older agents do not know how to replace themselves.
 const MIN_PROTOCOL: i64 = 2;
+/// Older agents only understand the versions of releases, so they get one first.
+const ROLLING_PROTOCOL: i64 = 3;
 /// Agents give up sooner.
-const IN_PROGRESS: &str = "o.update_error = '' AND o.update_sent = $2 AND o.update_sent_at > now() - interval '20 minutes'";
+const RECENT: &str = "coalesce(o.update_sent_at > now() - interval '20 minutes', false)";
 
-pub fn is_outdated(version: &str) -> bool {
-    parse_version(version).is_some_and(|v| Some(v) < parse_version(LATEST))
+#[derive(sqlx::FromRow)]
+struct Row {
+    id: i64,
+    agent_version: String,
+    protocol_version: i64,
+    rolling_updates: bool,
+    update_requested: bool,
+    update_sent: String,
+    recent: bool,
+    update_error: String,
+}
+
+impl Row {
+    /// The version it should have, if it has an older one.
+    fn newer<'a>(&self, app: &'a App) -> Option<&'a str> {
+        let rolling = self.rolling_updates && self.protocol_version >= ROLLING_PROTOCOL;
+        let rolling = app.0.rolling_agent.as_deref().filter(|_| rolling);
+        let wanted = rolling.unwrap_or(RELEASE);
+        let current = parse_version(&self.agent_version)?;
+        (Some(current) < parse_version(wanted)).then_some(wanted)
+    }
+}
+
+/// The approved routers of an org, or only one of them.
+async fn rows(app: &App, org: Option<i64>, device: Option<i64>) -> Result<Vec<Row>, sqlx::Error> {
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT o.id, agent_version, protocol_version, rolling_updates, update_requested,
+         update_sent, {RECENT} AS recent, update_error FROM device o JOIN site ON site.id = site_id
+         WHERE approved AND ($1::bigint IS NULL OR o.org_id = $1) AND ($2::bigint IS NULL OR o.id = $2)"
+    )))
+    .bind(org)
+    .bind(device)
+    .fetch_all(&app.0.db)
+    .await
 }
 
 pub async fn store_failure(
@@ -44,56 +81,58 @@ pub async fn store_failure(
     Ok(())
 }
 
+/// An admin wants the router to update without waiting for its turn.
+pub async fn request(app: &App, device: i64) -> Result<(), sqlx::Error> {
+    let rows = rows(app, None, Some(device)).await?;
+    if rows.iter().any(|row| row.newer(app).is_some()) {
+        sqlx::query("UPDATE device SET update_requested = true WHERE id = $1")
+            .bind(device)
+            .execute(&app.0.db)
+            .await?;
+    }
+    Ok(())
+}
+
 /// Tells the router to update if it is its turn. Only for approved routers that
 /// are not in the middle of something.
 pub async fn next(app: &App, device: i64) -> Result<Option<Body>, Error> {
+    let rows = rows(app, None, Some(device)).await?;
+    let Some(row) = rows.first().filter(|r| r.protocol_version >= MIN_PROTOCOL) else {
+        return Ok(None);
+    };
+    let Some(version) = row.newer(app) else {
+        return Ok(None);
+    };
     let mut tx = app.0.db.begin().await?;
     // Or two routers could both go first.
     sqlx::query("SELECT pg_advisory_xact_lock(1)")
         .execute(&mut *tx)
         .await?;
-    let version: Option<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        "SELECT agent_version FROM device JOIN site ON site.id = site_id
-         WHERE device.id = $1 AND protocol_version >= $3
+    let told = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "UPDATE device SET update_requested = false, update_sent = $2, update_sent_at = now(),
+         update_failed = '', update_error = '' FROM site
+         WHERE device.id = $1 AND site.id = site_id
          AND NOT EXISTS (SELECT FROM revision WHERE device_id = $1 AND state = 'sent')
          AND (update_requested OR (auto_update
              AND (update_sent <> $2 OR update_sent_at < now() - interval '1 hour'
                  OR (update_error <> '' AND update_sent_at < now() - interval '10 minutes'))
              AND NOT EXISTS (SELECT FROM device o WHERE o.org_id = device.org_id AND o.approved AND o.update_failed = $2)
              AND (EXISTS (SELECT FROM device o WHERE o.org_id = device.org_id AND o.approved AND o.agent_version = $2)
-                 OR NOT EXISTS (SELECT FROM device o WHERE o.org_id = device.org_id AND o.approved AND {IN_PROGRESS}))))"
+                 OR NOT EXISTS (SELECT FROM device o WHERE o.org_id = device.org_id AND o.approved
+                     AND o.update_sent = $2 AND o.update_error = '' AND {RECENT}))))"
     )))
     .bind(device)
-    .bind(LATEST)
-    .bind(MIN_PROTOCOL)
-    .fetch_optional(&mut *tx)
-    .await?;
-    if !version.is_some_and(|v| is_outdated(&v)) {
-        return Ok(None);
-    }
-    sqlx::query(
-        "UPDATE device SET update_requested = false, update_sent = $2, update_sent_at = now(),
-         update_failed = '', update_error = '' WHERE id = $1",
-    )
-    .bind(device)
-    .bind(LATEST)
+    .bind(version)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
-    tracing::info!(device, version = LATEST, "updating the agent");
+    if told.rows_affected() == 0 {
+        return Ok(None);
+    }
+    tracing::info!(device, version, "updating the agent");
     Ok(Some(Body::Upgrade(Upgrade {
-        version: LATEST.into(),
+        version: version.into(),
     })))
-}
-
-#[derive(sqlx::FromRow)]
-struct Row {
-    id: i64,
-    agent_version: String,
-    protocol_version: i64,
-    update_requested: bool,
-    updating: bool,
-    update_error: String,
 }
 
 /// How far a running update is, as far as the router tells.
@@ -107,36 +146,45 @@ pub fn step(app: &App, device: i64) -> AgentUpdateStep {
     }
 }
 
-/// For the portal: where the update of each router stands.
-pub async fn states(
-    app: &App,
-    org: i64,
-) -> Result<HashMap<i64, (AgentUpdate, String)>, sqlx::Error> {
-    let rows: Vec<Row> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT id, agent_version, protocol_version, update_requested, update_error,
-         coalesce({}, false) AS updating FROM device o WHERE approved AND org_id = $2",
-        IN_PROGRESS.replace("$2", "$1")
-    )))
-    .bind(LATEST)
-    .bind(org)
-    .fetch_all(&app.0.db)
-    .await?;
-    Ok(rows.into_iter().map(|row| (row.id, state(row))).collect())
+/// Where the update of a router stands.
+#[derive(Default)]
+pub struct Update {
+    pub state: AgentUpdate,
+    /// Why it failed.
+    pub error: String,
+    /// Empty if there is nothing newer.
+    pub version: String,
 }
 
-fn state(row: Row) -> (AgentUpdate, String) {
-    let state = if !is_outdated(&row.agent_version) {
-        AgentUpdate::Unspecified
-    } else if row.protocol_version < MIN_PROTOCOL {
-        AgentUpdate::Manual
-    } else if row.update_requested {
-        AgentUpdate::Requested
-    } else if !row.update_error.is_empty() {
-        return (AgentUpdate::Failed, row.update_error);
-    } else if row.updating {
-        AgentUpdate::Running
-    } else {
-        AgentUpdate::Available
+/// Of all approved routers, or those of one org.
+pub async fn states(app: &App, org: Option<i64>) -> Result<HashMap<i64, Update>, sqlx::Error> {
+    let rows = rows(app, org, None).await?;
+    let update = |row: Row| {
+        let Some(version) = row.newer(app) else {
+            return (row.id, Update::default());
+        };
+        let state = if row.protocol_version < MIN_PROTOCOL {
+            AgentUpdate::Manual
+        } else if row.update_requested {
+            AgentUpdate::Requested
+        } else if !row.update_error.is_empty() {
+            AgentUpdate::Failed
+        } else if row.recent && row.update_sent == version {
+            AgentUpdate::Running
+        } else {
+            AgentUpdate::Available
+        };
+        let failed = state == AgentUpdate::Failed;
+        let update = Update {
+            state,
+            error: if failed {
+                row.update_error
+            } else {
+                String::new()
+            },
+            version: version.into(),
+        };
+        (row.id, update)
     };
-    (state, String::new())
+    Ok(rows.into_iter().map(update).collect())
 }

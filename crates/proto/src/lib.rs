@@ -66,18 +66,24 @@ pub use prost::{Message, Name};
 pub static DESCRIPTORS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/descriptors.bin"));
 
 /// 2 added `Report`, without which the server cannot configure a router, and
-/// `Upgrade`. 3 added `Section.patch` and `remove`, Tailscale and `ReadWifi`.
-/// Older agents would misunderstand these, so they must not get them.
+/// `Upgrade`. 3 added `Section.patch` and `remove`, Tailscale, `ReadWifi` and
+/// versions such as 1.2.3.4. Older agents would misunderstand these, so they
+/// must not get them.
 pub const PROTOCOL_VERSION: u32 = 3;
 
-/// The numbers of a release such as 1.2.3. `None` for anything else, so that a
-/// version is safe to use in a URL.
-pub fn parse_version(version: &str) -> Option<[u32; 3]> {
+/// The numbers of a version: 1.2.3 is a release, and 1.2.3.4 the fourth change to
+/// the agent since then. `None` for anything else, so that a version is safe to
+/// use in a URL.
+pub fn parse_version(version: &str) -> Option<[u32; 4]> {
     let digits = |p: &str| p.bytes().all(|b| b.is_ascii_digit());
     let parts: Option<Vec<u32>> = (version.split('.'))
         .map(|p| p.parse().ok().filter(|_| digits(p)))
         .collect();
-    parts?.try_into().ok()
+    let mut parts = parts?;
+    if parts.len() == 3 {
+        parts.push(0);
+    }
+    parts.try_into().ok()
 }
 
 /// What `Hello.signature` signs.

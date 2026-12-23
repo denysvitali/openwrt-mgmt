@@ -7,7 +7,11 @@ import {
   Title,
 } from "@mantine/core";
 import { type CSSProperties, type PointerEvent, useId, useState } from "react";
-import type { Metrics, Series } from "../gen/openwrt_mgmt/portal/v1/portal_pb";
+import type {
+  Device,
+  Metrics,
+  Series,
+} from "../gen/openwrt_mgmt/portal/v1/portal_pb";
 import * as api from "./api";
 import { bitRate, percent } from "./format";
 import { ErrorNotice, Section, useLoad } from "./ui";
@@ -24,13 +28,17 @@ type Line = { label: string; points: Map<number, number> };
 const COLORS = ["#1f80ff", "#a259ff", "#f5a524", "#17c3b2"];
 const WIDTH = 600;
 const HEIGHT = 120;
+/** In place of an interface: all that clients connect to. */
+const WIFI = "wifi";
+/** With more of them, the chart only shows the hottest. */
+const MAX_SENSORS = 4;
 
 export function Charts({
-  device,
+  device: { id, accessPoint },
   uplink,
   loadedAt,
 }: {
-  device: bigint;
+  device: Device;
   uplink: string;
   loadedAt?: Date;
 }) {
@@ -39,22 +47,36 @@ export function Charts({
   // Routers send once a minute.
   const minute = Math.floor((loadedAt?.getTime() ?? 0) / 60_000);
   const { data, error } = useLoad(
-    () => api.metrics(device, hours),
-    [device, hours, minute],
+    () => api.metrics(id, hours),
+    [id, hours, minute],
   );
   const io = named(data, "system.network.io");
+  const wifi = [...new Set(named(data, "wifi.clients").map(interfaceOf))];
   const interfaces = [...new Set(io.map(interfaceOf))];
-  const wanted = chosen || uplink;
-  const shown = interfaces.includes(wanted) ? wanted : (interfaces[0] ?? "");
+  const choices = [
+    ...(wifi.length ? [{ value: WIFI, label: "All Wi-Fi" }] : []),
+    ...interfaces.map((value) => ({
+      value,
+      label: value === uplink && !accessPoint ? `${value} (internet)` : value,
+    })),
+  ];
+  // The cable of an access point only shows what is for itself.
+  const wanted = chosen || (accessPoint ? WIFI : uplink);
+  const shown = choices.some((c) => c.value === wanted)
+    ? wanted
+    : (choices[0]?.value ?? "");
   const direction = (name: string, label: string) =>
-    io
-      .filter(
+    combined(
+      io.filter(
         (s) =>
-          interfaceOf(s) === shown &&
+          (shown === WIFI
+            ? wifi.includes(interfaceOf(s))
+            : interfaceOf(s) === shown) &&
           s.attributes["network.io.direction"] === name,
-      )
-      .map((s) => line(s, label));
-  const temperatures = named(data, "hw.temperature");
+      ),
+      label,
+      add,
+    );
 
   return (
     <Section
@@ -98,10 +120,18 @@ export function Charts({
           />
           <Chart
             title="Network"
-            lines={[
-              ...direction("receive", "Received"),
-              ...direction("transmit", "Sent"),
-            ]}
+            lines={
+              // The router sends what its clients download.
+              shown === WIFI
+                ? [
+                    ...direction("transmit", "Download"),
+                    ...direction("receive", "Upload"),
+                  ]
+                : [
+                    ...direction("receive", "Received"),
+                    ...direction("transmit", "Sent"),
+                  ]
+            }
             step={data.step}
             hours={hours}
             format={bitRate}
@@ -111,26 +141,21 @@ export function Charts({
               aria-label="Network interface"
               value={shown}
               onChange={(e) => setChosen(e.target.value)}
-              data={interfaces.map((name) => ({
-                value: name,
-                label: name === uplink ? `${name} (internet)` : name,
-              }))}
+              data={choices}
             />
           </Chart>
           <Chart
             title="Wi-Fi clients"
-            lines={total(named(data, "wifi.clients"), "Clients")}
+            lines={combined(named(data, "wifi.clients"), "Clients", add)}
             step={data.step}
             hours={hours}
             max={4}
             format={(n) => String(Math.round(n * 10) / 10)}
           />
-          {temperatures.length > 0 && (
+          {named(data, "hw.temperature").length > 0 && (
             <Chart
               title="Temperature"
-              lines={temperatures.map((s) =>
-                line(s, s.attributes["hw.name"] || "Sensor"),
-              )}
+              lines={temperatures(named(data, "hw.temperature"))}
               step={data.step}
               hours={hours}
               max={60}
@@ -164,14 +189,38 @@ function memory(data: Metrics): Line[] {
   });
 }
 
-/** Adds up, for example the clients of all Wi-Fi networks. */
-function total(series: Series[], label: string): Line[] {
+const add = (a: number, b: number) => a + b;
+
+/** One line from several, for example the clients of all Wi-Fi networks. */
+function combined(
+  series: Series[],
+  label: string,
+  combine: (a: number, b: number) => number,
+): Line[] {
   const points = new Map<number, number>();
   for (const s of series)
-    for (const [at, value] of line(s, "").points)
-      points.set(at, (points.get(at) ?? 0) + value);
+    for (const [at, value] of line(s, "").points) {
+      const before = points.get(at);
+      points.set(at, before === undefined ? value : combine(before, value));
+    }
   const sorted = [...points].sort(([a], [b]) => a - b);
   return points.size ? [{ label, points: new Map(sorted) }] : [];
+}
+
+function temperatures(series: Series[]): Line[] {
+  // Older agents report some sensors twice, with one or the other.
+  const nameOf = (s: Series) =>
+    (s.attributes["hw.name"] || "Sensor").replaceAll("-", "_");
+  const names = [...new Set(series.map(nameOf))];
+  if (names.length > MAX_SENSORS)
+    return combined(series, `Hottest of ${names.length}`, Math.max);
+  return names.flatMap((name) =>
+    combined(
+      series.filter((s) => nameOf(s) === name),
+      name,
+      Math.max,
+    ),
+  );
 }
 
 /** The next number whose half is short to write too. */

@@ -18,7 +18,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_BACKOFF: Duration = Duration::from_secs(60);
-/// The VM test needs more than one version.
+/// Between releases, `mise run agent` gives it a version that Cargo has no room for.
 pub const VERSION: &str = match option_env!("AGENT_VERSION") {
     Some(version) => version,
     None => env!("CARGO_PKG_VERSION"),
@@ -96,6 +96,7 @@ impl Agent {
         mut connection: Connection,
     ) -> Result<Option<Connection>, Box<dyn std::error::Error>> {
         let mut reported: Option<Instant> = None;
+        let mut works = false;
         let mut shown = UpgradeStep::Unspecified;
         loop {
             let step = upgrade::step();
@@ -131,11 +132,16 @@ impl Agent {
                 connection.send_body(agent_message::Body::Report(Box::new(report)))?;
                 connection.send_body(agent_message::Body::Metrics(metrics))?;
             }
-            let apply = match connection.poll()? {
+            let message = connection.poll()?;
+            if reported.is_some() && !works {
+                // An upgrade waits for this. Reports are where a new version may
+                // trip over what it finds on this router.
+                works = true;
+                upgrade::works();
+            }
+            let apply = match message {
                 Some(Body::Apply(apply)) => apply,
                 Some(Body::Welcome(w)) => {
-                    // An upgrade waits for this.
-                    upgrade::connected();
                     if w.approved {
                         eprintln!("connected");
                     } else {

@@ -2,6 +2,8 @@ import {
   ActionIcon,
   Alert,
   Button,
+  Card,
+  EmptyState,
   Group,
   Menu,
   Stack,
@@ -15,11 +17,11 @@ import {
   IconDatabaseImport,
   IconDevices,
   IconDotsVertical,
+  IconDownload,
   IconGauge,
   IconGitCompare,
   IconHistory,
   IconNetwork,
-  IconRouter,
   IconServerCog,
   IconShield,
   IconTopologyStar3,
@@ -36,7 +38,7 @@ import {
 import { AgentNotice } from "../Agent";
 import { type Act, Loading } from "../App";
 import * as api from "../api";
-import { OnlineStatus, RemoveRouter, Vulnerable } from "../Devices";
+import { OnlineStatus, RemoveRouter, RouterIcon, Vulnerable } from "../Devices";
 import { ConfigBadge, needsReview, Review } from "../Review";
 import { ChangeBar, ErrorNotice, nameOf, useAction, useLoad } from "../ui";
 import { Clients } from "./Clients";
@@ -66,12 +68,13 @@ const TABS = [
   { id: "system", title: "System", icon: IconServerCog, Tab: System },
   { id: "history", title: "History", icon: IconHistory, Tab: History },
 ] as const;
+/** What routers with an old agent report too. */
+const BASICS = ["overview", "wifi", "clients", "history"];
 
 export function Router({
   device,
   tab,
   loadedAt,
-  latest,
   act,
 }: {
   device: Device;
@@ -79,7 +82,6 @@ export function Router({
   tab: string;
   /** When the device list was loaded. The details are loaded with it. */
   loadedAt?: Date;
-  latest: string;
   act: Act;
 }) {
   const { data, error } = useLoad(
@@ -117,7 +119,7 @@ export function Router({
         <aside>
           <div className="router-id">
             <span className="router-icon" data-online={device.online}>
-              <IconRouter size={26} stroke={1.5} />
+              <RouterIcon device={device} size={26} />
             </span>
             <div className="router-name">
               <Title order={1} size="lg" lineClamp={2}>
@@ -182,15 +184,16 @@ export function Router({
           <Stack gap="md">
             {error && <ErrorNotice>{error}</ErrorNotice>}
 
-            <Progress device={device} act={act} />
-            <AgentNotice device={device} latest={latest} act={act} />
-            {data && !data.fullControl && (
-              <Alert color="blue">
-                {device.agentUpdate === AgentUpdate.UNSPECIFIED
-                  ? "Showing and changing everything needs a newer agent than the latest release."
-                  : "The agent of this router is too old to show and change everything. Update it first."}
-              </Alert>
-            )}
+            <Progress
+              device={device}
+              // There, the choice is right below.
+              unclear={
+                active.id !== "network" && data?.networks.some((n) => n.problem)
+              }
+              act={act}
+            />
+            <Returned device={device} />
+            <AgentNotice device={device} act={act} />
             {active.id === "overview" &&
               data?.fullControl &&
               data.revisions.length === 0 && (
@@ -200,7 +203,19 @@ export function Router({
                   onOpen={() => open("import")}
                 />
               )}
-            {data ? (
+            {data && !data.fullControl && !BASICS.includes(active.id) ? (
+              <Card>
+                <EmptyState
+                  icon={<IconDownload />}
+                  title="This needs a newer agent"
+                  description={
+                    device.agentUpdate === AgentUpdate.UNSPECIFIED
+                      ? "The next release of the agent tells more about this router, and can change it."
+                      : "Update the agent of this router to see this part of it, and to change it from here."
+                  }
+                />
+              </Card>
+            ) : data ? (
               <active.Tab
                 device={device}
                 detail={data}
@@ -210,12 +225,17 @@ export function Router({
             ) : (
               !error && <Loading />
             )}
-            <Changes device={device} act={act} />
+            <Unapplied device={device} act={act} />
           </Stack>
         </Tabs.Panel>
       </Tabs>
-      {tab === "import" && (
-        <Import device={device} act={act} onClose={() => open("overview")} />
+      {tab === "import" && data && (
+        <Import
+          device={device}
+          detail={data}
+          act={act}
+          onClose={() => open("overview")}
+        />
       )}
       {removing && (
         <RemoveRouter
@@ -243,7 +263,7 @@ const COLORS: Partial<Record<ConfigState, string>> = {
 };
 
 /** What was not applied yet, or did not work. */
-function Changes({ device, act }: { device: Device; act: Act }) {
+function Unapplied({ device, act }: { device: Device; act: Act }) {
   const [reviewing, setReviewing] = useState(false);
   if (device.agentUpdate === AgentUpdate.MANUAL) return null;
   return (
@@ -270,7 +290,16 @@ function Changes({ device, act }: { device: Device; act: Act }) {
   );
 }
 
-function Progress({ device, act }: { device: Device; act: Act }) {
+function Progress({
+  device,
+  unclear,
+  act,
+}: {
+  device: Device;
+  /** An admin has to choose what its networks are for. */
+  unclear?: boolean;
+  act: Act;
+}) {
   const { busy, error, run } = useAction();
   const { config } = device;
   const color = COLORS[config];
@@ -296,8 +325,74 @@ function Progress({ device, act }: { device: Device; act: Act }) {
             Cancel
           </Button>
         )}
+        {config === ConfigState.BLOCKED && unclear && (
+          <Button component="a" href={`#routers/${device.id}/network`}>
+            Choose its networks
+          </Button>
+        )}
       </Group>
       {error && <ErrorNotice>{error}</ErrorNotice>}
+    </Alert>
+  );
+}
+
+const count = (devices: number) =>
+  `${devices} ${devices === 1 ? "device" : "devices"}`;
+
+/**
+ * A router goes back to its old config if it loses contact, but it cannot tell
+ * if the new one locks out everyone on its Wi-Fi.
+ */
+function Returned({ device: { id, returnedClients } }: { device: Device }) {
+  const { before = 0, back = 0, seconds = 0 } = returnedClients ?? {};
+  if (before === 0) return null;
+  const minutes = seconds / 60;
+  const icon = <IconDevices size={20} />;
+  if (back === before)
+    return (
+      minutes < 10 && (
+        <Alert color="green" icon={icon}>
+          Everything that was on the Wi-Fi before the change is back (
+          {count(before)}).
+        </Alert>
+      )
+    );
+  if (minutes < 5)
+    return (
+      <Alert color="blue" icon={icon}>
+        {back} of {count(before)} came back to the Wi-Fi after the change. This
+        takes a few minutes.
+      </Alert>
+    );
+  // Some always leave. After a while, that says nothing anymore.
+  if (back > 0 && minutes > 60) return null;
+  return (
+    <Alert
+      color={back === 0 ? "orange" : "gray"}
+      icon={icon}
+      title={
+        back === 0
+          ? "Nothing came back to the Wi-Fi after the change"
+          : `${count(before - back)} of ${before} did not come back to the Wi-Fi`
+      }
+    >
+      <Group justify="space-between" gap="sm">
+        <Text size="sm" flex="1 1 240px">
+          {back === 0
+            ? `Before, it had ${count(before)}. Maybe they need another password or a network that works. If you do not find out why, go back to the config from before.`
+            : "Maybe they left on their own. If not, they may need another password."}
+        </Text>
+        <Group gap="xs">
+          <Button component="a" href="#clients" variant="default">
+            Show clients
+          </Button>
+          {back === 0 && (
+            <Button component="a" href={`#routers/${id}/history`}>
+              Open history
+            </Button>
+          )}
+        </Group>
+      </Group>
     </Alert>
   );
 }
@@ -328,8 +423,8 @@ function ImportOffer({
     >
       <Group justify="space-between" gap="sm">
         <Text size="sm" flex="1 1 240px">
-          Bring its Wi-Fi, networks and fixed addresses to {device.site}, so
-          that all routers there share them.
+          Move its Wi-Fi and fixed addresses to {device.site}, so that all
+          routers there share them. Its networks stay as they are.
         </Text>
         <Button onClick={onOpen}>Choose what to import</Button>
       </Group>
