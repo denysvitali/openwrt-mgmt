@@ -727,8 +727,7 @@ async fn metrics_are_kept_for_a_while(db: PgPool) {
     cleaner.abort();
 }
 
-/// The installation itself is tested in the VM. Here it cannot work, because
-/// there is no package manager.
+/// Who is told to update, and when. The installation is tested in the VM.
 #[sqlx::test(migrator = "MIGRATOR")]
 async fn agents_update_one_after_the_other(db: PgPool) {
     let (server, ca) = setup(db.clone()).await;
@@ -758,7 +757,13 @@ async fn agents_update_one_after_the_other(db: PgPool) {
     set("protocol_version = 2").await;
     assert_eq!(states().await, [Available, Available]);
 
-    // They fail at once here, so look at who was told instead.
+    // Connected, but without an answer: they would fail at once, as there is no
+    // package manager here, and the outcome would depend on who is faster.
+    for agent in [&a, &b] {
+        let pid = agent.process.0.id().to_string();
+        let stopped = Command::new("kill").args(["-STOP", &pid]).status();
+        assert!(stopped.unwrap().success());
+    }
     let told = async || -> Vec<i64> {
         let query = "SELECT id FROM device WHERE update_sent <> '' ORDER BY id";
         sqlx::query_scalar(query).fetch_all(&db).await.unwrap()
@@ -768,8 +773,6 @@ async fn agents_update_one_after_the_other(db: PgPool) {
     turn_on().await;
     let first = told().await;
     assert_eq!(first.len(), 1);
-    // As if it were still at it. A router that failed holds up nobody.
-    set("update_error = ''").await;
     turn_on().await;
     assert_eq!(told().await, first);
     set(&format!(
