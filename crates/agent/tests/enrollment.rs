@@ -482,20 +482,30 @@ impl Server {
         decode(self.send(Method::GET, &path, ()).await).await
     }
 
+    /// Looks at the changes again if a router has reported another config since.
     async fn apply(&self, overwrite: bool) {
-        let items = self.preview().await.changes.into_iter();
-        let items = items.map(|change| {
-            assert_eq!(change.problem, "");
-            Item {
-                device_id: change.device_id,
-                digest: change.digest,
-                overwrite,
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let items = self.preview().await.changes.into_iter();
+            let items = items.map(|change| {
+                assert_eq!(change.problem, "");
+                Item {
+                    device_id: change.device_id,
+                    digest: change.digest,
+                    overwrite,
+                }
+            });
+            let request = ApplyRequest {
+                items: items.collect(),
+            };
+            let response = self.send(Method::POST, "/api/apply", request).await;
+            if response.status() == StatusCode::NO_CONTENT {
+                return;
             }
-        });
-        let request = ApplyRequest {
-            items: items.collect(),
-        };
-        self.change(Method::POST, "/api/apply", request).await;
+            let body = response.into_body().collect().await.unwrap().to_bytes();
+            let is_outdated = body.starts_with(b"The settings changed in the meantime");
+            assert!(is_outdated && Instant::now() < deadline, "{body:?}");
+        }
     }
 
     async fn go_back(&self, id: i64, number: i64, overwrite: bool) {
