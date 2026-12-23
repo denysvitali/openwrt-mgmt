@@ -60,6 +60,7 @@ pub fn routes(app: App) -> Router<App> {
         .route("/", asset!("text/html; charset=utf-8", "index.html"))
         .route("/app.js", asset!("text/javascript", "app.js"))
         .route("/app.css", asset!("text/css", "app.css"))
+        .route("/app.woff2", asset!("font/woff2", "app.woff2"))
         .route("/icon.svg", asset!("image/svg+xml", "icon.svg"))
         // The largest site needs about half of it. As JSON, it can take 50 times
         // as much memory.

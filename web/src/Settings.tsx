@@ -7,7 +7,7 @@ import {
   Text,
   TextInput,
 } from "@mantine/core";
-import { IconPlus } from "@tabler/icons-react";
+import { IconPlus, IconTrash } from "@tabler/icons-react";
 import { useState } from "react";
 import {
   type ApiKey,
@@ -27,8 +27,10 @@ import {
   ErrorNotice,
   FormDialog,
   Header,
-  Row,
+  IconButton,
+  List,
   Section,
+  Status,
   useLoad,
 } from "./ui";
 
@@ -92,16 +94,24 @@ export function Settings({
       {label}
     </Button>
   );
-  const button = (label: string, name: string, what: Editing) => (
-    <Button
-      variant="default"
-      size="xs"
-      aria-label={`${label} ${name}`}
-      onClick={() => setEditing(what)}
-    >
-      {label}
-    </Button>
-  );
+  const people = [
+    ...(members.data?.members ?? []).map((member) => ({
+      id: member.id,
+      invited: false,
+      name: member.email || member.name,
+      role: member.role,
+      seen: member.lastLogin === undefined ? "Never" : day(member.lastLogin),
+      edit: { kind: "member", member } as Editing,
+    })),
+    ...(members.data?.invitations ?? []).map((invitation) => ({
+      id: invitation.id,
+      invited: true,
+      name: invitation.email,
+      role: invitation.role,
+      seen: "Has not joined yet",
+      edit: { kind: "withdraw", invitation } as Editing,
+    })),
+  ];
 
   return (
     <>
@@ -117,44 +127,17 @@ export function Settings({
         action={add("Allow someone", { kind: "invite" })}
       >
         {members.error && <ErrorNotice>{members.error}</ErrorNotice>}
-        <ul className="rows">
-          {members.data?.members.map((member) => (
-            <Row
-              key={member.id}
-              title={member.email || member.name}
-              facts={
-                <>
-                  <RoleBadge role={member.role} />
-                  {member.lastLogin === undefined
-                    ? "Never logged in"
-                    : `Last login ${day(member.lastLogin)}`}
-                </>
-              }
-            >
-              {button("Edit", member.email || member.name, {
-                kind: "member",
-                member,
-              })}
-            </Row>
-          ))}
-          {members.data?.invitations.map((invitation) => (
-            <Row
-              key={`invited-${invitation.id}`}
-              title={invitation.email}
-              facts={
-                <>
-                  <RoleBadge role={invitation.role} />
-                  Has not joined yet
-                </>
-              }
-            >
-              {button("Withdraw", invitation.email, {
-                kind: "withdraw",
-                invitation,
-              })}
-            </Row>
-          ))}
-        </ul>
+        <List
+          items={people}
+          id={(p) => `${p.invited}${p.id}`}
+          title="Person"
+          name={(p) => p.name}
+          columns={[
+            { title: "Role", cell: (p) => <RoleBadge role={p.role} /> },
+            { title: "Last login", cell: (p) => p.seen },
+          ]}
+          onOpen={(p) => () => setEditing(p.edit)}
+        />
       </Section>
 
       <Section
@@ -163,33 +146,40 @@ export function Settings({
         action={add("Add key", { kind: "key" })}
       >
         {keys.error && <ErrorNotice>{keys.error}</ErrorNotice>}
-        <ul className="rows">
-          {keys.data?.keys.map((key) => (
-            <Row
-              key={key.id}
-              title={key.name}
-              facts={
-                <>
-                  <RoleBadge role={key.role} />
-                  <span>By {key.createdBy}</span>
-                  <span>
-                    {key.lastUsed === undefined
-                      ? "Never used"
-                      : `Last used ${day(key.lastUsed)}`}
-                  </span>
-                  {key.expiresAt !== undefined &&
-                    (Number(key.expiresAt) * 1000 < Date.now() ? (
-                      <Badge color="red">Expired</Badge>
-                    ) : (
-                      <span>Expires {day(key.expiresAt)}</span>
-                    ))}
-                </>
-              }
+        <List
+          items={keys.data?.keys ?? []}
+          id={(k) => k.id}
+          title="Name"
+          name={(k) => k.name}
+          columns={[
+            { title: "Role", cell: (k) => <RoleBadge role={k.role} /> },
+            { title: "Created by", cell: (k) => k.createdBy },
+            {
+              title: "Last used",
+              cell: (k) =>
+                k.lastUsed === undefined ? "Never" : day(k.lastUsed),
+            },
+            {
+              title: "Expires",
+              cell: (k) =>
+                k.expiresAt === undefined ? (
+                  "Never"
+                ) : Number(k.expiresAt) * 1000 < Date.now() ? (
+                  <Status color="red">Expired</Status>
+                ) : (
+                  day(k.expiresAt)
+                ),
+            },
+          ]}
+          actions={(k) => (
+            <IconButton
+              label={`Remove ${k.name}`}
+              onClick={() => setEditing({ kind: "remove-key", apiKey: k })}
             >
-              {button("Remove", key.name, { kind: "remove-key", apiKey: key })}
-            </Row>
-          ))}
-        </ul>
+              <IconTrash size={18} />
+            </IconButton>
+          )}
+        />
       </Section>
 
       {session.operator && (
@@ -198,13 +188,13 @@ export function Settings({
           about="Each has its own sites, routers, people and keys. Only admins of the server see this list."
           action={add("Add", { kind: "org" })}
         >
-          <ul className="rows">
-            {session.orgs.map((other) => (
-              <Row key={other.id} title={other.name}>
-                {button("Edit", other.name, { kind: "org", org: other })}
-              </Row>
-            ))}
-          </ul>
+          <List
+            items={session.orgs}
+            id={(o) => o.id}
+            title="Name"
+            name={(o) => o.name}
+            onOpen={(o) => () => setEditing({ kind: "org", org: o })}
+          />
         </Section>
       )}
 
@@ -346,7 +336,7 @@ function KeyForm({ act, onClose }: { act: Act; onClose: () => void }) {
   const [key, setKey] = useState("");
   if (key)
     return (
-      <Dialog title={`Key ${name}`} wide onClose={onClose}>
+      <Dialog title={`Key ${name}`} kind="wide" onClose={onClose}>
         <Text>Copy the key now, it is shown only once.</Text>
         <Code label="API key" text={key} />
         <Text>To try it out:</Text>

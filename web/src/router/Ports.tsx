@@ -1,12 +1,21 @@
 import { Group, Text } from "@mantine/core";
-import { IconNetwork, IconNetworkOff } from "@tabler/icons-react";
-import type { Report } from "../../gen/openwrt_mgmt/agent/v1/agent_pb";
+import type {
+  NetworkDevice,
+  Report,
+} from "../../gen/openwrt_mgmt/agent/v1/agent_pb";
 import { linkSpeed } from "../format";
 import { Section } from "../ui";
 
 /** The rest is made of software or radio waves. */
 const VIRTUAL =
   /[.@]|^(phy|wlan|ap|br-|tailscale|tun|tap|ppp|wg|ifb|teql|sit|gre)/;
+
+/** Slow links are often a bad cable, so they stand out. */
+function grade({ carrier, speed }: NetworkDevice) {
+  if (!carrier) return "none";
+  if (speed > 1000) return "fast";
+  return speed && speed < 1000 ? "slow" : "normal";
+}
 
 /** What is plugged in, like the back of the router. */
 export function Ports({ report }: { report: Report }) {
@@ -22,22 +31,21 @@ export function Ports({ report }: { report: Report }) {
   if (ports.length === 0) return null;
   return (
     <Section title="Ports">
-      <Group gap="xs">
+      <Group gap="sm">
         {ports.map((port) => (
-          <div
-            key={port.name}
-            className="port"
-            data-up={port.carrier || undefined}
-          >
-            {port.carrier ? (
-              <IconNetwork size={24} stroke={1.5} />
-            ) : (
-              <IconNetworkOff size={24} stroke={1.5} />
-            )}
-            <Text size="sm" fw={600}>
+          <div key={port.name} className="port" data-speed={grade(port)}>
+            <svg viewBox="0 0 40 34" aria-hidden="true">
+              <rect className="port-case" width="40" height="34" rx="5" />
+              <path
+                className="port-hole"
+                d="M7 7h26v14h-5v4h-4v3h-8v-3h-4v-4H7Z"
+              />
+              <path className="port-pins" d="M12 7v5m4-5v5m4-5v5m4-5v5m4-5v5" />
+            </svg>
+            <Text size="xs" fw={600}>
               {port.name}
             </Text>
-            <Text size="xs">
+            <Text size="xs" c="dimmed">
               {port.carrier
                 ? port.speed
                   ? linkSpeed(port.speed)

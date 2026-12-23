@@ -1,23 +1,11 @@
-import {
-  Badge,
-  Button,
-  Card,
-  EmptyState,
-  Group,
-  SimpleGrid,
-  Stack,
-  Text,
-  TextInput,
-  ThemeIcon,
-  Title,
-} from "@mantine/core";
+import { Button, Card, EmptyState, TextInput } from "@mantine/core";
 import { IconMapPin, IconPlus } from "@tabler/icons-react";
 import { useState } from "react";
 import type { Device, Site } from "../gen/openwrt_mgmt/portal/v1/portal_pb";
 import type { Act } from "./App";
 import * as api from "./api";
 import { needsReview } from "./Review";
-import { FormDialog, Header } from "./ui";
+import { FormDialog, Header, List, Status } from "./ui";
 
 export function Sites({
   sites,
@@ -59,16 +47,54 @@ export function Sites({
           </EmptyState>
         </Card>
       )}
-      <SimpleGrid cols={{ base: 1, md: 2, xl: 3 }}>
-        {sites.map((site) => (
-          <SiteCard
-            key={site.id}
-            site={site}
-            devices={devices.filter((d) => d.siteId === site.id)}
-            onAddRouter={onAddRouter}
+      {sites.length > 0 && (
+        <Card padding={0}>
+          <List
+            items={sites.map((site) => ({
+              ...site,
+              devices: devices.filter((d) => d.siteId === site.id),
+            }))}
+            id={(s) => s.id}
+            title="Name"
+            name={(s) => s.name}
+            href={(s) => `#sites/${s.id}`}
+            icon={() => <IconMapPin size={20} stroke={1.6} />}
+            columns={[
+              {
+                title: "Status",
+                cell: ({ devices }) => <Health devices={devices} />,
+              },
+              {
+                title: "Routers",
+                cell: (s) => s.devices.filter((d) => d.approved).length,
+              },
+              {
+                title: "Wi-Fi clients",
+                cell: (s) =>
+                  s.devices.reduce(
+                    (n, d) => n + (d.summary?.wifiClients ?? 0),
+                    0,
+                  ),
+              },
+              {
+                title: "Agent updates",
+                cell: (s) => (s.autoUpdate ? "Automatic" : "By hand"),
+              },
+            ]}
+            actions={(site) => (
+              <Button
+                className="edits"
+                variant="subtle"
+                size="compact-sm"
+                aria-label={`Add router to ${site.name}`}
+                onClick={() => onAddRouter(site)}
+              >
+                Add router
+              </Button>
+            )}
           />
-        ))}
-      </SimpleGrid>
+        </Card>
+      )}
       {adding && (
         <AddSite sites={sites} act={act} onClose={() => setAdding(false)} />
       )}
@@ -76,68 +102,16 @@ export function Sites({
   );
 }
 
-function SiteCard({
-  site,
-  devices,
-  onAddRouter,
-}: {
-  site: Site;
-  devices: Device[];
-  onAddRouter: (site: Site) => void;
-}) {
+function Health({ devices }: { devices: Device[] }) {
   const approved = devices.filter((d) => d.approved);
-  const total = approved.length;
-  const online = approved.filter((d) => d.online).length;
-  const pending = devices.length - total;
+  const pending = devices.length - approved.length;
+  const offline = approved.filter((d) => !d.online).length;
   const review = approved.filter(needsReview).length;
-  return (
-    <Card>
-      <Stack gap="md" h="100%">
-        <Group wrap="nowrap" gap="sm">
-          <ThemeIcon variant="light" size="xl">
-            <IconMapPin size={24} />
-          </ThemeIcon>
-          <div style={{ minWidth: 0 }}>
-            <Title order={2} size="h5" lineClamp={1}>
-              {site.name}
-            </Title>
-            <Text size="sm" c="dimmed">
-              {total === 0
-                ? "No routers yet"
-                : `${total} ${total === 1 ? "router" : "routers"}`}
-            </Text>
-          </div>
-        </Group>
-        <Group gap="xs">
-          {online > 0 && (
-            <Badge variant="dot" color="green">
-              {online} online
-            </Badge>
-          )}
-          {total > online && (
-            <Badge variant="dot" color="red">
-              {total - online} offline
-            </Badge>
-          )}
-          {review > 0 && <Badge color="orange">{review} to review</Badge>}
-          {pending > 0 && <Badge color="orange">{pending} to approve</Badge>}
-        </Group>
-        <Group gap="sm" grow mt="auto">
-          <Button component="a" href={`#sites/${site.id}`} variant="light">
-            Open
-          </Button>
-          <Button
-            className="edits"
-            variant="default"
-            aria-label={`Add router to ${site.name}`}
-            onClick={() => onAddRouter(site)}
-          >
-            Add router
-          </Button>
-        </Group>
-      </Stack>
-    </Card>
-  );
+  if (pending) return <Status color="orange">{pending} to approve</Status>;
+  if (offline) return <Status color="red">{offline} offline</Status>;
+  if (review) return <Status color="orange">{review} to review</Status>;
+  if (approved.length === 0) return <Status color="gray">No routers</Status>;
+  return <Status color="green">All online</Status>;
 }
 
 function AddSite({

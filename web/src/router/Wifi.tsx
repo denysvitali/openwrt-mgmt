@@ -1,16 +1,13 @@
 import { create } from "@bufbuild/protobuf";
 import {
-  Badge,
   Button,
   Card,
   Group,
-  Code as Inline,
   NativeSelect,
   SimpleGrid,
   Stack,
   Switch,
   Text,
-  ThemeIcon,
 } from "@mantine/core";
 import { IconWifi } from "@tabler/icons-react";
 import { type SubmitEvent, useState } from "react";
@@ -22,7 +19,7 @@ import {
   RadioSchema,
 } from "../../gen/openwrt_mgmt/settings/v1/settings_pb";
 import { band } from "../format";
-import { ErrorNotice, Row, Section, useAction } from "../ui";
+import { ErrorNotice, List, Section, Status, useAction } from "../ui";
 import { one } from "./config";
 import { EntryList, save, type TabProps } from "./Edit";
 
@@ -71,31 +68,19 @@ export function Wifi(props: TabProps) {
             : "The router is offline."
         }
       >
-        {accessPoints.length > 0 && (
-          <ul className="rows">
-            {accessPoints.map((ap) => (
-              <Row
-                key={ap.interface}
-                icon={
-                  <ThemeIcon variant="light" color="green" size="lg">
-                    <IconWifi size={18} />
-                  </ThemeIcon>
-                }
-                title={ap.ssid}
-                facts={
-                  <>
-                    <span>{band(ap.frequencyMhz)}</span>
-                    <span>Channel {ap.channel}</span>
-                    <span>
-                      {ap.stations.length}{" "}
-                      {ap.stations.length === 1 ? "client" : "clients"}
-                    </span>
-                  </>
-                }
-              />
-            ))}
-          </ul>
-        )}
+        <List
+          items={accessPoints}
+          id={(ap) => ap.interface}
+          title="Name"
+          name={(ap) => ap.ssid}
+          icon={() => <IconWifi size={18} />}
+          columns={[
+            { title: "Band", cell: (ap) => band(ap.frequencyMhz) },
+            { title: "Channel", cell: (ap) => ap.channel },
+            { title: "Clients", cell: (ap) => ap.stations.length },
+            { title: "Interface", cell: (ap) => ap.interface },
+          ]}
+        />
       </Section>
       <Radios
         {...props}
@@ -116,15 +101,19 @@ export function Wifi(props: TabProps) {
           fields: [],
           label: (e) => one(e, "ssid") || "Wi-Fi without a name",
         }}
-        facts={(e) => (
-          <>
-            <Inline>{one(e, "device")}</Inline>
-            <span>{one(e, "network")}</span>
-            {["", "none"].includes(one(e, "encryption")) && (
-              <Badge color="orange">Open</Badge>
-            )}
-          </>
-        )}
+        columns={[
+          { title: "Radio", cell: (e) => one(e, "device") },
+          { title: "Network", cell: (e) => one(e, "network") },
+          {
+            title: "Security",
+            cell: (e) =>
+              ["", "none"].includes(one(e, "encryption")) ? (
+                <Status color="orange">Open</Status>
+              ) : (
+                "Password"
+              ),
+          },
+        ]}
       />
     </>
   );

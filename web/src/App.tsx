@@ -1,19 +1,18 @@
 import {
-  ActionIcon,
   Alert,
   AppShell,
-  Badge,
+  Avatar,
   Button,
   Card,
   EmptyState,
   Group,
   Indicator,
   Menu,
-  NavLink,
   SegmentedControl,
   Skeleton,
   Stack,
   Text,
+  Tooltip,
   UnstyledButton,
   useMantineColorScheme,
   VisuallyHidden,
@@ -25,12 +24,11 @@ import {
   IconLogout,
   IconMapPin,
   IconRouter,
-  IconSelector,
   IconSettings,
-  IconUserCircle,
 } from "@tabler/icons-react";
 import {
   type ReactElement,
+  type ReactNode,
   useCallback,
   useEffect,
   useRef,
@@ -52,7 +50,7 @@ import { Router } from "./router/Router";
 import { Settings } from "./Settings";
 import { Site as SitePage } from "./Site";
 import { Sites } from "./Sites";
-import { ErrorNotice, useAction } from "./ui";
+import { CanEdit, ErrorNotice, useAction } from "./ui";
 
 const NAME = "openwrt-mgmt";
 const POLL_MS = 5000;
@@ -288,149 +286,147 @@ function Portal({
     );
   }
 
-  const account = { session, org, onOrg, onLogOut };
   return (
-    <AppShell
-      padding={{ base: "md", sm: "xl" }}
-      header={{ height: { base: 56, sm: 0 } }}
-      navbar={{ width: 240, breakpoint: "sm", collapsed: { mobile: true } }}
-      footer={{
-        height: {
-          base: "calc(3.75rem + env(safe-area-inset-bottom))",
-          sm: "0rem",
-        },
-      }}
-    >
-      <AppShell.Header className="shell-top" hiddenFrom="sm">
-        <Group h="100%" px="md" justify="space-between">
-          <Brand />
-          <Account {...account}>
-            <ActionIcon variant="subtle" size="xl" aria-label="Account">
-              <IconUserCircle size={26} />
-            </ActionIcon>
-          </Account>
-        </Group>
-      </AppShell.Header>
-
-      <AppShell.Navbar className="shell-side" p="md" visibleFrom="sm">
-        <Brand />
-        <Stack component="nav" aria-label="Main" gap={4} mt="xl" flex={1}>
-          {pages.map(({ page, title, icon: Icon }) => (
-            <NavLink
-              key={page}
-              className="shell-link"
-              href={`#${page}`}
-              label={title}
-              leftSection={<Icon size={20} />}
-              rightSection={
-                page === "routers" && pending > 0 ? (
-                  <Waiting count={pending} />
-                ) : undefined
-              }
-              active={view.page === page}
-              aria-current={view.page === page ? "page" : undefined}
-            />
-          ))}
-        </Stack>
-        <Account {...account}>
-          <UnstyledButton aria-label={`Account, ${org.name}`}>
-            <Group wrap="nowrap" gap="sm">
-              <IconUserCircle size={28} stroke={1.5} />
-              <div style={{ minWidth: 0, flex: 1 }}>
-                <Text size="sm" fw={550} truncate>
+    <CanEdit value={!readOnly}>
+      <AppShell
+        padding={{ base: "md", sm: "lg" }}
+        header={{ height: 52 }}
+        navbar={{ width: 60, breakpoint: "sm", collapsed: { mobile: true } }}
+        footer={{
+          height: {
+            base: "calc(3.5rem + env(safe-area-inset-bottom))",
+            sm: "0rem",
+          },
+        }}
+      >
+        <AppShell.Header className="shell-bar">
+          <Group h="100%" px="md" justify="space-between" wrap="nowrap">
+            <a href="#routers" className="shell-brand">
+              <img src="/icon.svg" alt="" width="26" height="26" />
+              {NAME}
+            </a>
+            <Account
+              session={session}
+              org={org}
+              onOrg={onOrg}
+              onLogOut={onLogOut}
+            >
+              <UnstyledButton
+                className="shell-account"
+                aria-label={`Account, ${org.name}`}
+              >
+                <Text size="sm" fw={500} truncate visibleFrom="xs">
                   {org.name}
                 </Text>
-                <Text size="xs" c="dimmed" truncate>
-                  {session.user}
-                </Text>
-              </div>
-              <IconSelector size={16} />
-            </Group>
-          </UnstyledButton>
-        </Account>
-      </AppShell.Navbar>
+                <Avatar size={28} color="brand" name={session.user} />
+              </UnstyledButton>
+            </Account>
+          </Group>
+        </AppShell.Header>
 
-      <AppShell.Footer className="shell-tabs" hiddenFrom="sm">
-        {pages.map(({ page, title, icon: Icon }) => (
-          <a
-            key={page}
-            href={`#${page}`}
-            aria-current={view.page === page ? "page" : undefined}
-          >
-            <Indicator
-              label={pending}
-              size={16}
-              color="orange"
-              disabled={page !== "routers" || pending === 0}
-            >
-              <Icon size={24} stroke={1.75} />
-            </Indicator>
-            {title}
-          </a>
-        ))}
-      </AppShell.Footer>
-
-      <AppShell.Main>
-        <Stack gap="lg" maw={1200} mx="auto">
-          {loadedAt && loadError && (
-            <Alert
-              color="orange"
-              icon={<IconCloudOff size={20} />}
-              title="Cannot refresh, showing old data"
-            >
-              From{" "}
-              {loadedAt.toLocaleString([], {
-                dateStyle: "medium",
-                timeStyle: "short",
-              })}
-              . {loadError}
-            </Alert>
-          )}
-          {session.invitations.map((invitation) => (
-            <Invited
-              key={invitation.id}
-              invitation={invitation}
-              onAnswered={onSessionChanged}
-            />
-          ))}
-          {!overview &&
-            (loadError ? (
-              <LoadFailed reason={loadError} retry={refresh} />
-            ) : (
-              <Loading />
+        <AppShell.Navbar className="shell-bar" p={10} visibleFrom="sm">
+          <Stack component="nav" aria-label="Main" gap={6}>
+            {pages.map(({ page, title, icon: Icon }) => (
+              <Tooltip key={page} label={title} position="right" withArrow>
+                <a
+                  className="shell-link"
+                  href={`#${page}`}
+                  aria-label={title}
+                  aria-current={view.page === page ? "page" : undefined}
+                >
+                  <Badged count={page === "routers" ? pending : 0}>
+                    <Icon size={22} stroke={1.6} />
+                  </Badged>
+                </a>
+              </Tooltip>
             ))}
-          {overview && content(overview)}
-        </Stack>
-      </AppShell.Main>
+          </Stack>
+        </AppShell.Navbar>
 
-      {overview && adding && (
-        <AddRouter
-          adding={adding}
-          setAdding={setAdding}
-          sites={overview.sites}
-          devices={overview.devices}
-          latest={overview.latestAgent}
-          act={act}
-        />
-      )}
-    </AppShell>
+        <AppShell.Footer className="shell-bar shell-tabs" hiddenFrom="sm">
+          {pages.map(({ page, title, icon: Icon }) => (
+            <a
+              key={page}
+              href={`#${page}`}
+              aria-current={view.page === page ? "page" : undefined}
+            >
+              <Badged count={page === "routers" ? pending : 0}>
+                <Icon size={22} stroke={1.6} />
+              </Badged>
+              {title}
+            </a>
+          ))}
+        </AppShell.Footer>
+
+        <AppShell.Main>
+          <Stack gap="md" maw={1440} mx="auto">
+            {loadedAt && loadError && (
+              <Alert
+                color="orange"
+                icon={<IconCloudOff size={20} />}
+                title="Cannot refresh, showing old data"
+              >
+                From{" "}
+                {loadedAt.toLocaleString([], {
+                  dateStyle: "medium",
+                  timeStyle: "short",
+                })}
+                . {loadError}
+              </Alert>
+            )}
+            {session.invitations.map((invitation) => (
+              <Invited
+                key={invitation.id}
+                invitation={invitation}
+                onAnswered={onSessionChanged}
+              />
+            ))}
+            {!overview &&
+              (loadError ? (
+                <LoadFailed reason={loadError} retry={refresh} />
+              ) : (
+                <Loading />
+              ))}
+            {overview && content(overview)}
+          </Stack>
+        </AppShell.Main>
+
+        {overview && adding && (
+          <AddRouter
+            adding={adding}
+            setAdding={setAdding}
+            sites={overview.sites}
+            devices={overview.devices}
+            latest={overview.latestAgent}
+            act={act}
+          />
+        )}
+      </AppShell>
+    </CanEdit>
   );
 }
 
-const Brand = () => (
-  <Group gap="xs">
-    <img src="/icon.svg" alt="" width="28" height="28" />
-    <Text fw={700} size="lg" lts="-0.01em">
-      {NAME}
-    </Text>
-  </Group>
-);
-
-const Waiting = ({ count }: { count: number }) => (
-  <Badge color="orange" variant="filled" size="sm" circle>
-    {count}
-    <VisuallyHidden> waiting for approval</VisuallyHidden>
-  </Badge>
+/** Counts the routers that wait for approval. */
+const Badged = ({
+  count,
+  children,
+}: {
+  count: number;
+  children: ReactNode;
+}) => (
+  <Indicator
+    label={
+      <>
+        {count}
+        <VisuallyHidden> waiting for approval</VisuallyHidden>
+      </>
+    }
+    size={16}
+    color="orange"
+    disabled={count === 0}
+  >
+    {children}
+  </Indicator>
 );
 
 function Invited({
@@ -561,7 +557,7 @@ export function Loading() {
       {visible && (
         <Stack>
           <VisuallyHidden>Loading</VisuallyHidden>
-          <Skeleton h={32} w={180} />
+          <Skeleton h={28} w={180} />
           <Skeleton h={140} radius="lg" />
           <Skeleton h={220} radius="lg" />
         </Stack>

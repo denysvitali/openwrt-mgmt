@@ -7,27 +7,24 @@ import {
   EmptyState,
   Group,
   NativeSelect,
-  Progress,
-  SimpleGrid,
   Stack,
   Text,
   TextInput,
-  ThemeIcon,
-  Title,
+  Tooltip,
 } from "@mantine/core";
 import {
   IconAlertTriangle,
-  IconCheck,
   IconMapPin,
   IconPlus,
   IconRouter,
   IconSearch,
 } from "@tabler/icons-react";
-import { useId, useRef, useState } from "react";
+import { type ReactNode, useRef, useState } from "react";
 import {
   AgentUpdate,
   type Device,
   type Site,
+  type Summary,
 } from "../gen/openwrt_mgmt/portal/v1/portal_pb";
 import { AgentBadge } from "./Agent";
 import type { Act } from "./App";
@@ -39,8 +36,13 @@ import {
   FormDialog,
   Header,
   Key,
+  List,
   nameOf,
   Section,
+  Share,
+  Stat,
+  Stats,
+  Status,
   useAction,
 } from "./ui";
 
@@ -88,7 +90,6 @@ export function Devices({
   );
   const shown = found.filter(filter.test);
   const target = pending.find((d) => d.id === rejecting);
-  const online = approved.filter((d) => d.online).length;
   const add = (
     <Button
       className="edits"
@@ -101,17 +102,9 @@ export function Devices({
 
   return (
     <>
-      <Header
-        title="Routers"
-        about={
-          approved.length > 0 &&
-          (online === approved.length
-            ? "Everything is online"
-            : `${online} of ${approved.length} online`)
-        }
-      >
-        {devices.length > 0 && add}
-      </Header>
+      <Header title="Routers">{devices.length > 0 && add}</Header>
+
+      {approved.length > 0 && <Totals devices={approved} />}
 
       {pending.length > 0 && (
         <Section
@@ -123,16 +116,28 @@ export function Devices({
           }
           about="Approve only routers that you added yourself."
         >
-          <ul className="rows">
-            {pending.map((device) => (
-              <Pending
-                key={device.id}
-                device={device}
+          <List
+            items={pending}
+            id={(d) => d.id}
+            title="Name"
+            name={nameOf}
+            icon={() => <IconRouter size={20} stroke={1.6} />}
+            columns={[
+              { title: "Model", cell: (d) => d.model || "Unknown" },
+              { title: "Site", cell: (d) => d.site },
+              {
+                title: "Key",
+                cell: (d) => <Key id={`key-${d.id}`} value={d.fingerprint} />,
+              },
+            ]}
+            actions={(d) => (
+              <Decide
+                device={d}
                 act={act}
-                onReject={() => setRejecting(device.id)}
+                onReject={() => setRejecting(d.id)}
               />
-            ))}
-          </ul>
+            )}
+          />
         </Section>
       )}
 
@@ -198,7 +203,12 @@ export function Devices({
                   // The rest would only be noise.
                   if (!count && f !== ALL && f !== filter) return null;
                   return (
-                    <Chip key={f.label} value={f.label} size="sm">
+                    <Chip
+                      key={f.label}
+                      value={f.label}
+                      size="sm"
+                      variant="light"
+                    >
                       {f.label} {count}
                     </Chip>
                   );
@@ -207,11 +217,9 @@ export function Devices({
             </Chip.Group>
           </Stack>
           {shown.length > 0 ? (
-            <SimpleGrid cols={{ base: 1, md: 2, xl: 3 }}>
-              {shown.map((device) => (
-                <RouterCard key={device.id} device={device} />
-              ))}
-            </SimpleGrid>
+            <Card padding={0}>
+              <RouterList devices={shown} />
+            </Card>
           ) : (
             <Card>
               <EmptyState icon={<IconSearch />} title="No matching routers">
@@ -246,7 +254,22 @@ export function Devices({
   );
 }
 
-function Pending({
+/** All routers together. */
+function Totals({ devices }: { devices: Device[] }) {
+  const online = devices.filter((d) => d.online).length;
+  const sum = (value: (summary: Summary) => number | undefined) =>
+    devices.reduce((n, d) => n + ((d.summary && value(d.summary)) ?? 0), 0);
+  return (
+    <Stats>
+      <Stat label="Online" value={online} about={`of ${devices.length}`} />
+      <Stat label="Wi-Fi clients" value={sum((s) => s.wifiClients)} />
+      <Stat label="Download" value={bitRate(sum((s) => s.receivedPerSec))} />
+      <Stat label="Upload" value={bitRate(sum((s) => s.sentPerSec))} />
+    </Stats>
+  );
+}
+
+function Decide({
   device,
   act,
   onReject,
@@ -257,31 +280,23 @@ function Pending({
 }) {
   const { busy, error, run } = useAction();
   const name = nameOf(device);
-  const keyId = useId();
   return (
-    <li style={{ flexWrap: "wrap" }}>
-      <div className="row-main" style={{ flexBasis: 240 }}>
-        <Text fw={550}>{name}</Text>
-        <div className="row-facts">
-          <span>{device.model || "Unknown model"}</span>
-          <span>{device.site}</span>
-          <Key id={keyId} value={device.fingerprint} />
-        </div>
-      </div>
+    <>
       <Group className="edits" gap="xs">
         <Button
           variant="default"
+          size="compact-sm"
           aria-label={`Reject ${name}`}
-          aria-describedby={keyId}
+          aria-describedby={`key-${device.id}`}
           disabled={busy}
           onClick={onReject}
         >
           Reject
         </Button>
         <Button
-          leftSection={<IconCheck size={18} />}
+          size="compact-sm"
           aria-label={`Approve ${name}`}
-          aria-describedby={keyId}
+          aria-describedby={`key-${device.id}`}
           loading={busy}
           onClick={() => run(() => act(() => api.approve(device.id)))}
         >
@@ -289,123 +304,89 @@ function Pending({
         </Button>
       </Group>
       {error && <ErrorNotice>{error}</ErrorNotice>}
-    </li>
+    </>
   );
 }
 
-export const OnlineBadge = ({ device }: { device: Device }) => (
-  <Badge variant="dot" color={device.online ? "green" : "red"}>
-    {device.online ? "Online" : "Offline"}
-  </Badge>
+export const OnlineStatus = ({ device }: { device: Device }) => (
+  <Status color={device.online ? "green" : "red"}>
+    {device.online ? "Online" : `Seen ${ago(device.secondsSinceSeen)}`}
+  </Status>
 );
 
-function RouterCard({ device }: { device: Device }) {
-  const { summary } = device;
-  return (
-    <Card
-      component="a"
-      href={`#routers/${device.id}`}
-      className="link-card"
-      aria-label={nameOf(device)}
-    >
-      <Stack gap="md" h="100%">
-        <Group wrap="nowrap" align="flex-start" gap="sm">
-          <ThemeIcon
-            variant="light"
-            size="xl"
-            color={device.online ? "brand" : "gray"}
-          >
-            <IconRouter size={24} />
-          </ThemeIcon>
-          <div style={{ flex: 1, minWidth: 0 }}>
-            <Title order={2} size="h5" lineClamp={1}>
-              {nameOf(device)}
-            </Title>
-            <Text size="sm" c="dimmed" lineClamp={1}>
-              {device.model || "Unknown model"}
-            </Text>
-          </div>
-          <OnlineBadge device={device} />
-        </Group>
-        {summary ? (
-          <>
-            <SimpleGrid cols={2}>
-              <Meter label="Processor" value={summary.cpu} />
-              <Meter
-                label="Memory"
-                value={summary.memoryUsed / summary.memoryTotal}
-              />
-            </SimpleGrid>
-            <Group justify="space-between" gap="xs">
-              <Text size="sm" c="dimmed">
-                {summary.wifiClients} Wi-Fi{" "}
-                {summary.wifiClients === 1 ? "client" : "clients"}
-              </Text>
-              {summary.receivedPerSec !== undefined && (
-                <Text size="sm" c="dimmed">
-                  ↓ {bitRate(summary.receivedPerSec)}
-                  {"  "}↑ {bitRate(summary.sentPerSec ?? 0)}
-                </Text>
-              )}
-            </Group>
-          </>
-        ) : (
-          <Text size="sm" c="dimmed">
-            {device.online
-              ? "Nothing was measured yet"
-              : `Seen ${ago(device.secondsSinceSeen)}`}
-          </Text>
-        )}
-        <Group gap="xs" mt="auto">
-          <Badge color="gray" leftSection={<IconMapPin size={12} />}>
-            {device.site}
-          </Badge>
-          <Badge color="gray">OpenWrt {device.openwrtRelease || "?"}</Badge>
-          {device.vulnerable && <Vulnerable />}
-          {device.agentUpdate !== AgentUpdate.MANUAL && (
-            <ConfigBadge device={device} />
-          )}
-          <AgentBadge device={device} />
-        </Group>
-      </Stack>
-    </Card>
-  );
-}
+const RouterList = ({ devices }: { devices: Device[] }) => (
+  <List
+    items={devices}
+    id={(d) => d.id}
+    title="Name"
+    name={nameOf}
+    href={(d) => `#routers/${d.id}`}
+    icon={() => <IconRouter size={20} stroke={1.6} />}
+    badge={(d) => (
+      <>
+        {d.agentUpdate !== AgentUpdate.MANUAL && <ConfigBadge device={d} />}
+        <AgentBadge device={d} />
+      </>
+    )}
+    columns={[
+      { title: "Status", cell: (d) => <OnlineStatus device={d} /> },
+      { title: "Model", cell: (d) => d.model },
+      { title: "Site", cell: (d) => d.site },
+      {
+        title: "Processor",
+        cell: ({ summary }) =>
+          summary?.cpu !== undefined && (
+            <Used label="Processor" value={summary.cpu} />
+          ),
+      },
+      {
+        title: "Memory",
+        cell: ({ summary }) =>
+          summary && (
+            <Used
+              label="Memory"
+              value={summary.memoryUsed / summary.memoryTotal}
+            />
+          ),
+      },
+      { title: "Clients", cell: ({ summary }) => summary?.wifiClients },
+      {
+        title: "Internet",
+        cell: ({ summary }) =>
+          summary?.receivedPerSec !== undefined &&
+          `↓ ${bitRate(summary.receivedPerSec)} ↑ ${bitRate(summary.sentPerSec ?? 0)}`,
+      },
+      {
+        title: "OpenWrt",
+        cell: (d) =>
+          d.vulnerable ? (
+            <Vulnerable>{d.openwrtRelease}</Vulnerable>
+          ) : (
+            d.openwrtRelease
+          ),
+      },
+    ]}
+  />
+);
 
-export const Vulnerable = () => (
-  <Badge
-    color="orange"
-    leftSection={<IconAlertTriangle size={12} />}
-    title="Security hole in the web interface, fixed in 25.12.7"
+const Used = ({ label, value }: { label: string; value: number }) => (
+  <span className="used">
+    {percent(value)}
+    <Share label={label} value={value} />
+  </span>
+);
+
+export const Vulnerable = ({ children }: { children: ReactNode }) => (
+  <Tooltip
+    label="Has a security hole in the web interface. Update OpenWrt to 25.12.7."
+    multiline
+    maw={260}
   >
-    Update OpenWrt to 25.12.7
-  </Badge>
+    <Badge color="orange" leftSection={<IconAlertTriangle size={12} />}>
+      {children}
+    </Badge>
+  </Tooltip>
 );
-
-/** Turns to a warning color when there is little left. */
-export const strain = (value: number) =>
-  value > 0.9 ? "red" : value > 0.75 ? "orange" : "brand";
-
-function Meter({ label, value }: { label: string; value?: number }) {
-  return (
-    <div>
-      <Group justify="space-between" mb={4}>
-        <Text size="xs" c="dimmed">
-          {label}
-        </Text>
-        <Text size="xs" fw={550}>
-          {value === undefined ? "–" : percent(value)}
-        </Text>
-      </Group>
-      <Progress
-        aria-label={label}
-        size="sm"
-        value={(value ?? 0) * 100}
-        color={strain(value ?? 0)}
-      />
-    </div>
-  );
-}
 
 export function RemoveRouter({
   device,

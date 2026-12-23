@@ -111,7 +111,7 @@ export function AddRouter({
 
   if (!created)
     return (
-      <Dialog title="Add router" onClose={close}>
+      <Dialog title="Add router" kind="side" onClose={close}>
         <form onSubmit={createToken}>
           <Stack>
             <NativeSelect
@@ -155,7 +155,11 @@ export function AddRouter({
   const approved = found.length > 0 && found.every((d) => d.approved);
 
   return (
-    <Dialog title={`Add router to ${created.site.name}`} wide onClose={close}>
+    <Dialog
+      title={`Add router to ${created.site.name}`}
+      kind="wide"
+      onClose={close}
+    >
       <Timeline
         active={approved ? 2 : found.length > 0 ? 1 : -1}
         bulletSize={28}

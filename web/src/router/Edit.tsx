@@ -7,10 +7,9 @@ import {
   TagsInput,
   Text,
   TextInput,
-  ThemeIcon,
 } from "@mantine/core";
 import { IconArrowBackUp, IconPencil, IconPlus } from "@tabler/icons-react";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useContext, useState } from "react";
 import type {
   Device,
   DeviceDetail,
@@ -19,10 +18,12 @@ import type { DeviceSettings } from "../../gen/openwrt_mgmt/settings/v1/settings
 import type { Act } from "../App";
 import * as api from "../api";
 import {
+  CanEdit,
+  type Column,
   ErrorNotice,
   FormDialog,
   IconButton,
-  Row,
+  List,
   Section,
   useAction,
 } from "../ui";
@@ -62,6 +63,8 @@ export type Field = {
   help?: string;
   placeholder?: string;
   required?: boolean;
+  /** Few people need it. Shown on demand, or if it is set. */
+  rare?: boolean;
   /** Whether it matters with these values. It is always shown if it is set. */
   when?: (values: Values) => boolean;
 } & (
@@ -98,6 +101,7 @@ function Input({
   if (field.kind === "switch")
     return (
       <Switch
+        labelPosition="left"
         label={label}
         description={help}
         checked={isOn(text, field.on ?? false) !== (field.not ?? false)}
@@ -202,9 +206,10 @@ export function EntryForm({
   const isNew = entry.key === "new";
   const values = { ...entry.values, ...edited };
   const fields = typeof all === "function" ? all(entry) : all;
-  const shown = fields.filter(
-    (f) => !f.when || f.when(values) || entry.values[f.name]?.length,
-  );
+  const [everything, setEverything] = useState(false);
+  const isSet = (f: Field) => (entry.values[f.name]?.length ?? 0) > 0;
+  const possible = fields.filter((f) => !f.when || f.when(values) || isSet(f));
+  const shown = possible.filter((f) => everything || !f.rare || isSet(f));
   const others = entry.hidden.filter((h) => !fields.some((f) => f.name === h));
   const current = { ...entry, name, values };
   return (
@@ -251,6 +256,16 @@ export function EntryForm({
           set={(change) => setEdited({ ...edited, ...change })}
         />
       ))}
+      {shown.length < possible.length && (
+        <Button
+          variant="subtle"
+          size="compact-sm"
+          style={{ alignSelf: "flex-start" }}
+          onClick={() => setEverything(true)}
+        >
+          Show more options
+        </Button>
+      )}
       {others.length > 0 && (
         <Text size="sm" c="dimmed">
           The router also has {others.join(", ")}, which can only be changed on
@@ -292,7 +307,7 @@ export function EntryList({
   only = () => true,
   fixed,
   warning,
-  facts,
+  columns,
 }: TabProps & {
   kind: Kind;
   title: string;
@@ -309,13 +324,15 @@ export function EntryList({
   fixed?: (entry: Entry) => boolean;
   /** Shown while editing one. */
   warning?: (entry: Entry) => ReactNode;
-  facts: (entry: Entry) => ReactNode;
+  columns: Column<Entry>[];
 }) {
   const [editing, setEditing] = useState<Entry>();
   const { busy, error, run } = useAction();
   const [name, type] = kind.of;
   const list = entries(detail, name, type).filter(only);
   const canEdit = detail.fullControl;
+  const mayEdit = useContext(CanEdit);
+  const isGone = (e: Entry) => e.state === "removed" || e.state === "lost";
   const store = (change: (settings: DeviceSettings) => DeviceSettings) =>
     run(() => act(() => save(device.id, change)));
 
@@ -339,73 +356,52 @@ export function EntryList({
       }
     >
       {error && <ErrorNotice>{error}</ErrorNotice>}
-      {list.length > 0 && (
-        <ul className="rows">
-          {list.map((entry) => {
-            const label = kind.label(entry);
-            const isGone = entry.state === "removed" || entry.state === "lost";
-            const isSettled = !entry.state || entry.fromSite;
-            return (
-              <Row
-                key={entry.key}
-                removed={isGone}
-                icon={
-                  icon && (
-                    <ThemeIcon variant="light" size="lg" visibleFrom="xs">
-                      {icon(entry)}
-                    </ThemeIcon>
-                  )
-                }
-                title={label}
-                facts={
-                  <>
-                    <EntryBadge entry={entry} />
-                    {facts(entry)}
-                  </>
-                }
-              >
-                {canEdit && !isSettled && (
-                  <IconButton
-                    label={`Undo the change to ${label}`}
-                    disabled={busy}
-                    onClick={() => store((s) => undo(s, entry))}
-                  >
-                    <IconArrowBackUp size={18} />
-                  </IconButton>
-                )}
-                {toggle && !isGone && (
-                  <Switch
-                    aria-label={`${label} is on`}
-                    checked={
-                      isOn(one(entry, toggle.name), !toggle.not) !== toggle.not
-                    }
-                    disabled={busy || !canEdit || entry.fromSite}
-                    onChange={(e) => {
-                      const on = e.target.checked !== toggle.not;
-                      const values = [on ? "1" : "0"];
-                      const changes = {
-                        [toggle.name]: { values, list: false },
-                      };
-                      store((s) => change(s, entry, changes, label));
-                    }}
-                  />
-                )}
-                {canEdit &&
-                  !isGone &&
-                  !entry.fromSite &&
-                  kind.fields.length > 0 && (
-                    <IconButton
-                      label={`Edit ${label}`}
-                      onClick={() => setEditing(entry)}
-                    >
-                      <IconPencil size={18} />
-                    </IconButton>
-                  )}
-              </Row>
-            );
-          })}
-        </ul>
-      )}
+      <List
+        items={list}
+        id={(e) => e.key}
+        title="Name"
+        name={kind.label}
+        icon={icon}
+        badge={(e) => <EntryBadge entry={e} />}
+        columns={columns}
+        removed={isGone}
+        onOpen={(e) =>
+          canEdit && !isGone(e) && !e.fromSite && kind.fields.length > 0
+            ? () => setEditing(e)
+            : undefined
+        }
+        actions={(entry) => {
+          const label = kind.label(entry);
+          return (
+            <>
+              {canEdit && entry.state && !entry.fromSite && (
+                <IconButton
+                  label={`Undo the change to ${label}`}
+                  disabled={busy}
+                  onClick={() => store((s) => undo(s, entry))}
+                >
+                  <IconArrowBackUp size={18} />
+                </IconButton>
+              )}
+              {toggle && !isGone(entry) && (
+                <Switch
+                  aria-label={`${label} is on`}
+                  checked={
+                    isOn(one(entry, toggle.name), !toggle.not) !== toggle.not
+                  }
+                  disabled={busy || !mayEdit || !canEdit || entry.fromSite}
+                  onChange={(e) => {
+                    const on = e.target.checked !== toggle.not;
+                    const values = [on ? "1" : "0"];
+                    const changes = { [toggle.name]: { values, list: false } };
+                    store((s) => change(s, entry, changes, label));
+                  }}
+                />
+              )}
+            </>
+          );
+        }}
+      />
       {editing && (
         <EntryForm
           device={device}

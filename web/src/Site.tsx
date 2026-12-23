@@ -1,22 +1,16 @@
 import { create } from "@bufbuild/protobuf";
 import {
   Alert,
-  Badge,
   Button,
   Checkbox,
   Group,
-  Code as Inline,
   NativeSelect,
   PasswordInput,
-  Stack,
   Switch,
   TextInput,
-  ThemeIcon,
 } from "@mantine/core";
 import {
-  IconGitCompare,
   IconMapPin2,
-  IconPencil,
   IconPlus,
   IconSettings,
   IconSitemap,
@@ -45,12 +39,14 @@ import { type Act, Loading } from "./App";
 import * as api from "./api";
 import { needsReview, Review } from "./Review";
 import {
+  ChangeBar,
+  type Column,
   ErrorNotice,
   FormDialog,
   Header,
-  IconButton,
-  Row,
+  List,
   Section,
+  Status,
   useAction,
   useLoad,
 } from "./ui";
@@ -66,6 +62,12 @@ const SECURITY = [
   [Security.WPA2, "WPA2 only, for old devices"],
   [Security.OPEN, "Open, without a password"],
 ] as const;
+
+const SECURITY_SHORT: Partial<Record<Security, string>> = {
+  [Security.WPA2_WPA3]: "WPA2/WPA3",
+  [Security.WPA3]: "WPA3",
+  [Security.WPA2]: "WPA2",
+};
 
 const settingsOf = (detail: SiteDetail) =>
   detail.settings ?? create(SiteSettingsSchema);
@@ -137,28 +139,6 @@ export function Site({
       </Header>
 
       {detail.unavailable && <ErrorNotice>{detail.unavailable}</ErrorNotice>}
-      {waiting > 0 && (
-        <Alert
-          color="orange"
-          icon={<IconGitCompare size={20} />}
-          title={
-            waiting === 1
-              ? "1 router differs from these settings"
-              : `${waiting} routers differ from these settings`
-          }
-        >
-          <Stack gap="sm" align="flex-start">
-            Nothing changes until you apply them.
-            <Button
-              className="edits"
-              size="xs"
-              onClick={() => setReviewing(true)}
-            >
-              Review changes
-            </Button>
-          </Stack>
-        </Alert>
-      )}
       {settings.wifi.length > 0 && !settings.country && (
         <Alert color="blue" icon={<IconWorld size={20} />}>
           Set the country of the site. Many routers keep 5 GHz off without it.
@@ -167,7 +147,7 @@ export function Site({
 
       {!detail.unavailable && (
         <>
-          <List
+          <Items
             title="Wi-Fi"
             about="On every router of this site"
             icon={(w) =>
@@ -187,21 +167,35 @@ export function Site({
             items={settings.wifi}
             onEdit={(item) => edit({ kind: "wifi", item })}
             label={(w) => w.ssid}
-          >
-            {(w) => (
-              <>
-                {w.disabled && <Badge color="gray">Off</Badge>}
-                {w.security === Security.OPEN && (
-                  <Badge color="orange">Open</Badge>
-                )}
-                {BANDS.filter(([b]) => w.bands.includes(b)).map(([b, name]) => (
-                  <span key={b}>{name}</span>
-                ))}
-                <span>{networkName(w.network)}</span>
-              </>
-            )}
-          </List>
-          <List
+            columns={[
+              {
+                title: "Status",
+                cell: (w) => (
+                  <Status color={w.disabled ? "gray" : "green"}>
+                    {w.disabled ? "Off" : "On"}
+                  </Status>
+                ),
+              },
+              {
+                title: "Bands",
+                cell: (w) =>
+                  BANDS.filter(([b]) => w.bands.includes(b))
+                    .map(([, name]) => name)
+                    .join(", "),
+              },
+              { title: "Network", cell: (w) => networkName(w.network) },
+              {
+                title: "Security",
+                cell: (w) =>
+                  w.security === Security.OPEN ? (
+                    <Status color="orange">Open</Status>
+                  ) : (
+                    SECURITY_SHORT[w.security]
+                  ),
+              },
+            ]}
+          />
+          <Items
             title="Networks"
             about="Next to the LAN, each on its own VLAN"
             icon={() => <IconSitemap size={18} />}
@@ -219,18 +213,16 @@ export function Site({
             items={settings.networks}
             onEdit={(item) => edit({ kind: "network", item })}
             label={(n) => n.name}
-          >
-            {(n) => (
-              <>
-                <span>
-                  {n.reachesLan ? "Reaches the LAN" : "Internet only"}
-                </span>
-                <span>VLAN {n.vlan}</span>
-                <Inline>{n.address}</Inline>
-              </>
-            )}
-          </List>
-          <List
+            columns={[
+              { title: "VLAN", cell: (n) => n.vlan },
+              { title: "Gateway", cell: (n) => n.address },
+              {
+                title: "Reaches",
+                cell: (n) => (n.reachesLan ? "Internet and LAN" : "Internet"),
+              },
+            ]}
+          />
+          <Items
             title="Fixed addresses"
             icon={() => <IconMapPin2 size={18} />}
             empty="Give a device the same IP address every time."
@@ -241,14 +233,11 @@ export function Site({
             items={settings.reservations}
             onEdit={(item) => edit({ kind: "reservation", item })}
             label={(r) => r.name}
-          >
-            {(r) => (
-              <>
-                <Inline>{r.ip}</Inline>
-                <Inline>{r.mac}</Inline>
-              </>
-            )}
-          </List>
+            columns={[
+              { title: "IP address", cell: (r) => r.ip },
+              { title: "MAC address", cell: (r) => r.mac },
+            ]}
+          />
         </>
       )}
 
@@ -266,6 +255,16 @@ export function Site({
         {updating.error && <ErrorNotice>{updating.error}</ErrorNotice>}
       </Section>
 
+      {waiting > 0 && (
+        <ChangeBar
+          text={
+            waiting === 1
+              ? "1 router differs from these settings"
+              : `${waiting} routers differ from these settings`
+          }
+          onReview={() => setReviewing(true)}
+        />
+      )}
       {reviewing && (
         <Review site={id} act={act} onClose={() => setReviewing(false)} />
       )}
@@ -283,7 +282,7 @@ export function Site({
   );
 }
 
-function List<T extends Item>({
+function Items<T extends Item>({
   title,
   about,
   icon,
@@ -293,7 +292,7 @@ function List<T extends Item>({
   items,
   onEdit,
   label,
-  children,
+  columns,
 }: {
   title: string;
   about?: string;
@@ -304,7 +303,7 @@ function List<T extends Item>({
   items: T[];
   onEdit: (item: T) => void;
   label: (item: T) => string;
-  children: (item: T) => ReactNode;
+  columns: Column<T>[];
 }) {
   return (
     <Section
@@ -322,29 +321,15 @@ function List<T extends Item>({
         </Button>
       }
     >
-      {items.length > 0 && (
-        <ul className="rows">
-          {items.map((item) => (
-            <Row
-              key={item.id}
-              icon={
-                <ThemeIcon variant="light" size="lg">
-                  {icon(item)}
-                </ThemeIcon>
-              }
-              title={label(item)}
-              facts={children(item)}
-            >
-              <IconButton
-                label={`Edit ${label(item)}`}
-                onClick={() => onEdit(item)}
-              >
-                <IconPencil size={18} />
-              </IconButton>
-            </Row>
-          ))}
-        </ul>
-      )}
+      <List
+        items={items}
+        id={(item) => item.id}
+        title="Name"
+        name={label}
+        icon={icon}
+        columns={columns}
+        onOpen={(item) => () => onEdit(item)}
+      />
     </Section>
   );
 }
@@ -459,6 +444,7 @@ function WifiForm({ item, ...props }: FormProps & { item: Wifi }) {
       remove={removal(props, settings.wifi, item, (wifi) => ({ wifi }))}
     >
       <Switch
+        labelPosition="left"
         label="Turned on"
         checked={!wifi.disabled}
         onChange={(e) => set({ disabled: !e.target.checked })}
@@ -516,11 +502,13 @@ function WifiForm({ item, ...props }: FormProps & { item: Wifi }) {
         ]}
       />
       <Switch
+        labelPosition="left"
         label="Devices cannot reach each other"
         checked={wifi.isolate}
         onChange={(e) => set({ isolate: e.target.checked })}
       />
       <Switch
+        labelPosition="left"
         label="Hide the name"
         checked={wifi.hidden}
         onChange={(e) => set({ hidden: e.target.checked })}
@@ -570,6 +558,7 @@ function NetworkForm({ item, ...props }: FormProps & { item: Network }) {
         onChange={(e) => set({ vlan: Number(e.target.value) })}
       />
       <Switch
+        labelPosition="left"
         label="Can reach the LAN and the router itself"
         checked={network.reachesLan}
         onChange={(e) => set({ reachesLan: e.target.checked })}

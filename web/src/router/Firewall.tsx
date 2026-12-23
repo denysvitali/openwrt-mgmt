@@ -1,10 +1,11 @@
-import { Badge, Group, Code as Inline, Text } from "@mantine/core";
+import { Badge, Group, Text } from "@mantine/core";
 import {
   IconArrowRight,
   IconDoorEnter,
   IconListCheck,
   IconShield,
 } from "@tabler/icons-react";
+import { Status } from "../ui";
 import { type Entry, isOn, names, one } from "./config";
 import { EntryCard, EntryList, type Field, type TabProps } from "./Edit";
 
@@ -15,6 +16,7 @@ const POLICIES = [
 ];
 const FAMILY: Field = {
   name: "family",
+  rare: true,
   label: "Applies to",
   kind: "select",
   choices: [
@@ -56,9 +58,9 @@ function Policy({ entry, name }: { entry: Entry; name: string }) {
   const value = one(entry, name).toUpperCase();
   const label = POLICIES.find((p) => p.value === value)?.label ?? "–";
   return (
-    <Badge color={value === "ACCEPT" ? "green" : value ? "red" : "gray"}>
+    <Status color={value === "ACCEPT" ? "green" : value ? "red" : "gray"}>
       {label}
-    </Badge>
+    </Status>
   );
 }
 
@@ -81,8 +83,8 @@ export function Firewall(props: TabProps) {
       <EntryList
         {...props}
         title="Port forwards"
-        about="Lets the internet reach a device at home"
-        empty="Lets the internet reach a device at home, such as a game server."
+        about="Lets the internet reach a device inside"
+        empty="Lets the internet reach a device inside, such as a game server."
         icon={() => <IconDoorEnter size={18} />}
         toggle={TOGGLE}
         start={{
@@ -122,30 +124,34 @@ export function Firewall(props: TabProps) {
             { name: "dest", label: "To", kind: "select", choices: zones },
             {
               name: "src_ip",
+              rare: true,
               label: "Only from these addresses",
               placeholder: "Anywhere",
             },
             {
               name: "reflection",
+              rare: true,
               label: "Also works from inside, with the public address",
               kind: "switch",
               on: true,
             },
           ],
         }}
-        facts={(e) => (
-          <>
-            <span>{protocol(e)}</span>
-            <Group component="span" gap={6}>
-              {one(e, "src")} port {one(e, "src_dport") || "any"}
-              <IconArrowRight size={14} />
-              <Inline>
-                {one(e, "dest_ip")}
-                {one(e, "dest_port") && `:${one(e, "dest_port")}`}
-              </Inline>
-            </Group>
-          </>
-        )}
+        columns={[
+          { title: "Protocol", cell: protocol },
+          {
+            title: "From",
+            cell: (e) =>
+              `${one(e, "src")}, port ${one(e, "src_dport") || "any"}`,
+          },
+          {
+            title: "To",
+            cell: (e) =>
+              [one(e, "dest_ip"), one(e, "dest_port")]
+                .filter(Boolean)
+                .join(":"),
+          },
+        ]}
       />
       <EntryList
         {...props}
@@ -176,6 +182,7 @@ export function Firewall(props: TabProps) {
             },
             {
               name: "src_ip",
+              rare: true,
               label: "From these addresses",
               placeholder: "Any",
             },
@@ -224,20 +231,22 @@ export function Firewall(props: TabProps) {
             FAMILY,
           ],
         }}
-        facts={(e) => (
-          <>
-            <Policy entry={e} name="target" />
-            <span>
-              {protocol(e)}
-              {one(e, "dest_port") && ` ${one(e, "dest_port")}`}
-            </span>
-            <Group component="span" gap={6}>
-              {zone(one(e, "src"), "Router")} {one(e, "src_ip")}
-              <IconArrowRight size={14} />
-              {zone(one(e, "dest"), "Router")} {one(e, "dest_ip")}
-            </Group>
-          </>
-        )}
+        columns={[
+          { title: "Action", cell: (e) => <Policy entry={e} name="target" /> },
+          {
+            title: "Protocol",
+            cell: (e) => `${protocol(e)} ${one(e, "dest_port")}`,
+          },
+          {
+            title: "From",
+            cell: (e) => `${zone(one(e, "src"), "Router")} ${one(e, "src_ip")}`,
+          },
+          {
+            title: "To",
+            cell: (e) =>
+              `${zone(one(e, "dest"), "Router")} ${one(e, "dest_ip")}`,
+          },
+        ]}
       />
       <EntryList
         {...props}
@@ -275,24 +284,28 @@ export function Firewall(props: TabProps) {
             },
             {
               name: "mtu_fix",
+              rare: true,
               label: "Fix the size of packets (MSS clamping)",
               kind: "switch",
             },
             FAMILY,
           ],
         }}
-        facts={(e) => (
-          <>
-            <span>{one(e, "network") || "No networks"}</span>
-            <Group component="span" gap={6}>
-              To the router <Policy entry={e} name="input" />
-            </Group>
-            <Group component="span" gap={6}>
-              Between its networks <Policy entry={e} name="forward" />
-            </Group>
-            {isOn(one(e, "masq"), false) && <Badge color="gray">NAT</Badge>}
-          </>
-        )}
+        columns={[
+          { title: "Networks", cell: (e) => one(e, "network") || "None" },
+          {
+            title: "To the router",
+            cell: (e) => <Policy entry={e} name="input" />,
+          },
+          {
+            title: "Between its networks",
+            cell: (e) => <Policy entry={e} name="forward" />,
+          },
+          {
+            title: "NAT",
+            cell: (e) => (isOn(one(e, "masq"), false) ? "On" : "Off"),
+          },
+        ]}
       />
       <EntryList
         {...props}
@@ -325,10 +338,15 @@ export function Firewall(props: TabProps) {
             FAMILY,
           ],
         }}
-        facts={(e) => {
-          const family = one(e, "family");
-          return family && <span>{family.replace("ipv", "IPv")} only</span>;
-        }}
+        columns={[
+          {
+            title: "Applies to",
+            cell: (e) =>
+              one(e, "family")
+                ? `${one(e, "family").replace("ipv", "IPv")} only`
+                : "IPv4 and IPv6",
+          },
+        ]}
       />
       <EntryCard
         {...props}

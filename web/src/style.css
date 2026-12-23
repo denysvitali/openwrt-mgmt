@@ -1,33 +1,47 @@
 /* Only what Mantine has no component or property for. */
 
+@font-face {
+  font-family: "Inter Variable";
+  src: url("@fontsource-variable/inter/files/inter-latin-wght-normal.woff2")
+    format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+}
+
 /* Not light-dark(): the bundler would tie it to the system's setting. */
 :root {
-  --page: #f5f7fa;
-  --bar: #fff;
+  --page: #f4f5f6;
   --card: #fff;
   --line: var(--mantine-color-gray-2);
   --soft: var(--mantine-color-gray-0);
+  --hover: var(--mantine-color-gray-0);
   --added: #0b7a43;
-  --added-soft: #0b7a430d;
   --removed: #c02a2a;
+  /* Of buttons. */
+  --control: 32px;
+}
+
+html:root[data-mantine-color-scheme="light"] {
+  --mantine-color-brand-light: #e8f1ff;
+  --mantine-color-brand-light-hover: #d9e8ff;
+  --mantine-color-brand-light-color: #0062e0;
 }
 
 html:root[data-mantine-color-scheme="dark"] {
   --page: var(--mantine-color-dark-8);
-  --bar: var(--mantine-color-dark-7);
-  --card: var(--mantine-color-dark-6);
-  --line: var(--mantine-color-dark-5);
-  --soft: var(--mantine-color-dark-7);
-  --added: #6ee7a8;
-  --added-soft: #6ee7a80f;
-  --removed: #ff9d9d;
+  --card: var(--mantine-color-dark-7);
+  --line: #292c31;
+  --soft: var(--mantine-color-dark-8);
+  --hover: var(--mantine-color-dark-6);
+  --added: #5fd693;
+  --removed: #ff8f8f;
   /* Mantine's own are heavy in the dark. They come later, hence html:root. */
   --mantine-color-brand-light: color-mix(
     in srgb,
     var(--mantine-color-brand-6) 18%,
     transparent
   );
-  --mantine-color-brand-light-color: var(--mantine-color-brand-3);
+  --mantine-color-brand-light-color: var(--mantine-color-brand-4);
   --mantine-color-blue-light: color-mix(
     in srgb,
     var(--mantine-color-blue-6) 18%,
@@ -60,9 +74,26 @@ html:root[data-mantine-color-scheme="dark"] {
   --mantine-color-gray-light-color: var(--mantine-color-gray-3);
 }
 
+/* Fingers need more, and Safari zooms in on fields with smaller text. */
+@media (max-width: 48em) {
+  :root {
+    --control: 40px;
+  }
+
+  .mantine-Input-input,
+  .mantine-PillsInputField-field {
+    font-size: 16px;
+  }
+}
+
 body {
   background: var(--page);
+  font-size: var(--mantine-font-size-sm);
   overflow-wrap: anywhere;
+}
+
+.number {
+  font-variant-numeric: tabular-nums;
 }
 
 .mantine-Card-root {
@@ -75,32 +106,44 @@ body {
   display: none;
 }
 
-/* Safari zooms in on smaller fields. */
-@media (max-width: 48em) {
-  .mantine-Input-input,
-  .mantine-PillsInputField-field {
-    font-size: 16px;
-  }
-}
-
-.mantine-Modal-content,
-.mantine-Modal-header {
-  --dialog: var(--card);
-  background: var(--dialog);
-}
-
 /* The shell */
 
-.shell-side,
-.shell-top,
-.shell-tabs {
-  background: var(--bar);
+.shell-bar {
+  background: var(--card);
   border-color: var(--line);
 }
 
+.shell-brand,
+.shell-account {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  color: inherit;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  text-decoration: none;
+}
+
 .shell-link {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
   border-radius: var(--mantine-radius-md);
-  font-weight: 550;
+  color: var(--mantine-color-dimmed);
+  transition: background 100ms;
+}
+
+.shell-link:hover {
+  background: var(--hover);
+  color: var(--mantine-color-text);
+}
+
+.shell-link[aria-current] {
+  background: var(--mantine-color-brand-light);
+  color: var(--mantine-color-brand-light-color);
 }
 
 .shell-tabs {
@@ -114,104 +157,430 @@ body {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 2px;
+  gap: 3px;
   font-size: 11px;
-  font-weight: 550;
+  font-weight: 500;
   color: var(--mantine-color-dimmed);
   text-decoration: none;
 }
 
 .shell-tabs a[aria-current] {
-  color: var(--mantine-primary-color-light-color);
+  color: var(--mantine-color-brand-light-color);
 }
 
-/* Cards that lead somewhere */
+/* Status dots */
 
-.link-card {
-  color: inherit;
-  text-decoration: none;
-  transition:
-    border-color 120ms,
-    box-shadow 120ms;
+.status {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: var(--mantine-font-size-sm);
 }
 
-.link-card:hover {
-  border-color: var(--mantine-primary-color-filled);
-  box-shadow: var(--mantine-shadow-sm);
+.status::before {
+  content: "";
+  flex-shrink: 0;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--color);
 }
 
-/* Rows of a card, from edge to edge */
+/* Numbers next to each other */
 
-.rows {
-  margin: 0 calc(-1 * var(--card-padding));
+.stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  /* The lines between them are what shines through. */
+  gap: 1px;
+  background: var(--line);
+}
+
+.stats > div {
+  padding: 12px var(--mantine-spacing-md);
+  background: var(--card);
+}
+
+/* Lists: a table, and where that is too wide a list with the facts below the name */
+
+.list {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--mantine-font-size-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.list-box {
+  container-type: inline-size;
+  overflow-x: auto;
+  overflow-wrap: break-word;
+}
+
+/* From edge to edge of its section */
+.section .list-box {
+  margin: 0 calc(-1 * var(--mantine-spacing-md));
+}
+
+.section .list-box:last-child {
+  margin-bottom: calc(-1 * var(--mantine-spacing-md));
+}
+
+.list th {
+  padding: 8px 12px;
+  color: var(--mantine-color-dimmed);
+  font-size: var(--mantine-font-size-xs);
+  font-weight: 500;
+  text-align: left;
+  white-space: nowrap;
+}
+
+@container (min-width: 760.1px) {
+  .list td {
+    height: 44px;
+    padding: 6px 12px;
+    border-top: 1px solid var(--line);
+  }
+
+  .list :is(th, td):first-child {
+    padding-left: var(--mantine-spacing-md);
+  }
+
+  .list :is(th, td):last-child {
+    padding-right: var(--mantine-spacing-md);
+  }
+}
+
+.list tr[data-open] {
+  cursor: pointer;
+}
+
+.list tbody tr:hover {
+  background: var(--hover);
+}
+
+.list-name > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  font-weight: 500;
+}
+
+.list-name :is(a, button) {
   padding: 0;
-  list-style: none;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  text-decoration: none;
+  cursor: pointer;
 }
 
-.rows:last-child {
-  margin-bottom: calc(-1 * var(--card-padding));
+tr:hover .list-name :is(a, button) {
+  color: var(--mantine-color-brand-light-color);
 }
 
-.rows > li {
+.list-icon {
+  display: flex;
+  color: var(--mantine-color-dimmed);
+}
+
+.list-actions > div {
   display: flex;
   align-items: center;
-  gap: var(--mantine-spacing-sm);
-  padding: var(--mantine-spacing-sm) var(--card-padding);
-  border-top: 1px solid var(--line);
+  justify-content: flex-end;
+  gap: 8px;
 }
 
-.row-main {
+.list tr[data-removed] td:not(.list-actions) {
+  opacity: 0.55;
+}
+
+.list tr[data-removed] .list-text {
+  text-decoration: line-through;
+}
+
+.used {
+  display: inline-block;
+  min-width: 64px;
+}
+
+@container (max-width: 760px) {
+  .list,
+  .list tbody {
+    display: block;
+  }
+
+  .list thead {
+    display: none;
+  }
+
+  .list tr {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px 14px;
+    padding: 12px var(--mantine-spacing-md);
+    border-top: 1px solid var(--line);
+  }
+
+  .list tbody tr:first-child {
+    border-top: 0;
+  }
+
+  .list td {
+    padding: 0;
+    color: var(--mantine-color-dimmed);
+    display: flex;
+    align-items: baseline;
+    gap: 5px;
+  }
+
+  .list td:empty {
+    display: none;
+  }
+
+  .list .list-name {
+    flex: 1 1 50%;
+    color: inherit;
+    font-size: var(--mantine-font-size-md);
+  }
+
+  /* Behind the name, before a line break and the facts. */
+  .list .list-actions {
+    order: 1;
+  }
+
+  .list tr::after {
+    content: "";
+    flex-basis: 100%;
+    order: 2;
+  }
+
+  .list td:not(.list-name, .list-actions) {
+    order: 3;
+  }
+
+  .list td[data-label]::before {
+    content: attr(data-label);
+    flex-shrink: 0;
+    font-size: var(--mantine-font-size-xs);
+    opacity: 0.8;
+  }
+
+  /* The dot says it. */
+  .list td:is([data-label="Status"], [data-label="Link"])::before {
+    display: none;
+  }
+
+  .used {
+    min-width: 0;
+  }
+
+  .used > * {
+    display: none;
+  }
+}
+
+/* A router: who it is and its parts at the side */
+
+.router {
+  display: block;
+}
+
+.router > aside {
+  margin-bottom: var(--mantine-spacing-md);
+}
+
+.router-id {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  margin-bottom: var(--mantine-spacing-md);
+}
+
+.router-name {
   flex: 1;
   min-width: 0;
 }
 
-.row-facts {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 2px var(--mantine-spacing-sm);
+.router-icon {
+  display: grid;
+  flex-shrink: 0;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border: 1px solid var(--line);
+  border-radius: var(--mantine-radius-lg);
+  background: var(--card);
   color: var(--mantine-color-dimmed);
-  font-size: var(--mantine-font-size-sm);
 }
 
-.row-removed .row-main > :first-child {
-  text-decoration: line-through;
-  opacity: 0.6;
+.router-icon[data-online="true"] {
+  color: var(--mantine-color-brand-light-color);
 }
 
-/* Tabs scroll sideways on small screens */
+@media (min-width: 62em) {
+  .router {
+    display: grid;
+    grid-template-columns: 216px minmax(0, 1fr);
+    gap: var(--mantine-spacing-lg);
+  }
+
+  .router > aside {
+    position: sticky;
+    top: calc(52px + var(--mantine-spacing-lg));
+    align-self: start;
+  }
+}
 
 .scroll-tabs {
   flex-wrap: nowrap;
+  margin: 0 calc(-1 * var(--mantine-spacing-md));
+  padding: 0 var(--mantine-spacing-xs);
   overflow-x: auto;
   overflow-y: hidden;
+  box-shadow: inset 0 -1px var(--line);
   scrollbar-width: none;
 }
 
-[role="tab"] {
+/* Mantine's line does not scroll along. */
+.scroll-tabs::before {
+  display: none;
+}
+
+.scroll-tabs [role="tab"] {
   flex-shrink: 0;
   padding-inline: var(--mantine-spacing-sm);
 }
 
+.side-tabs {
+  border: 0;
+  gap: 2px;
+}
+
+.side-tabs::before {
+  display: none;
+}
+
+.side-tabs [role="tab"] {
+  height: 36px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--mantine-radius-md);
+  font-weight: 500;
+}
+
+.side-tabs .mantine-Tabs-tabLabel {
+  text-align: left;
+}
+
+.side-tabs [role="tab"]:hover {
+  background: var(--hover);
+}
+
+.side-tabs [data-active] {
+  background: var(--mantine-color-brand-light);
+  color: var(--mantine-color-brand-light-color);
+}
+
+.side-tabs [data-active]:hover {
+  background: var(--mantine-color-brand-light);
+}
+
+/* What is waiting to be applied */
+
+.change-bar {
+  position: sticky;
+  z-index: 10;
+  bottom: var(--mantine-spacing-md);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--mantine-spacing-md);
+  padding: 10px 10px 10px var(--mantine-spacing-md);
+  border: 1px solid var(--line);
+  border-radius: var(--mantine-radius-lg);
+  background: var(--card);
+  box-shadow: 0 8px 28px rgb(0 0 0 / 18%);
+}
+
+.change-bar button {
+  flex-shrink: 0;
+}
+
 @media (max-width: 48em) {
-  .scroll-tabs {
-    margin: 0 calc(-1 * var(--mantine-spacing-md));
-    padding: 0 var(--mantine-spacing-xs);
+  .change-bar {
+    bottom: calc(3.5rem + env(safe-area-inset-bottom) + 10px);
   }
 }
 
-/* Forms in dialogs keep their buttons in view */
+/* Dialogs keep their buttons in view */
+
+.mantine-Drawer-content,
+.mantine-Drawer-header,
+.mantine-Modal-content,
+.mantine-Modal-header {
+  background: var(--card);
+}
+
+.mantine-Drawer-header {
+  border-bottom: 1px solid var(--line);
+}
+
+.mantine-Drawer-content {
+  display: flex;
+  flex-direction: column;
+  border-left: 1px solid var(--line);
+  animation: slide-in 180ms ease-out;
+}
+
+@keyframes slide-in {
+  from {
+    transform: translateX(40px);
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mantine-Drawer-content {
+    animation: none;
+  }
+}
+
+.mantine-Drawer-body {
+  flex: 1;
+  padding-top: var(--mantine-spacing-lg);
+}
+
+.mantine-Drawer-body {
+  display: flex;
+  flex-direction: column;
+}
+
+.mantine-Drawer-body > div,
+.mantine-Drawer-body form,
+.mantine-Drawer-body form > div {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+}
 
 .form-actions {
   position: sticky;
   z-index: 1;
   bottom: 0;
-  margin: 0 calc(-1 * var(--mantine-spacing-lg))
+  margin: auto calc(-1 * var(--mantine-spacing-lg))
     calc(-1 * var(--mantine-spacing-lg));
-  padding: var(--mantine-spacing-md) var(--mantine-spacing-lg)
-    calc(var(--mantine-spacing-md) + env(safe-area-inset-bottom));
-  background: var(--dialog);
+  padding: var(--mantine-spacing-sm) var(--mantine-spacing-lg)
+    calc(var(--mantine-spacing-sm) + env(safe-area-inset-bottom));
   border-top: 1px solid var(--line);
+  background: var(--card);
+}
+
+/* The label at one side, the switch at the other */
+.mantine-Drawer-body .mantine-Switch-body {
+  justify-content: space-between;
 }
 
 /* Text for machines */
@@ -254,27 +623,39 @@ body {
   min-width: 0;
 }
 
+.chart-plot {
+  position: relative;
+  border-bottom: 1px solid var(--line);
+}
+
+/* Lines at the top and in the middle, with their values */
+.chart-mark {
+  position: absolute;
+  right: 0;
+  left: 0;
+  border-top: 1px dashed var(--line);
+  color: var(--mantine-color-dimmed);
+  font-size: 10px;
+  text-align: right;
+  pointer-events: none;
+}
+
 .chart svg {
+  position: relative;
   display: block;
   width: 100%;
-  height: 110px;
-  border-bottom: 1px solid var(--line);
+  height: 130px;
+  overflow: visible;
   touch-action: pan-y;
 }
 
-.chart path {
+.chart-line {
   fill: none;
   stroke: var(--color);
-  stroke-width: 2;
+  stroke-width: 1.75;
   stroke-linecap: round;
   stroke-linejoin: round;
   vector-effect: non-scaling-stroke;
-}
-
-.chart path.area {
-  fill: var(--color);
-  stroke: none;
-  opacity: 0.12;
 }
 
 .chart line {
@@ -288,27 +669,46 @@ body {
   width: 8px;
   height: 8px;
   margin-right: 6px;
-  border-radius: 50%;
+  border-radius: 2px;
   background: var(--color);
 }
 
-/* Sockets on the back of the router */
+/* Sockets on the back of the router, in the color of their speed */
 
 .port {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 2px;
-  width: 84px;
-  padding: var(--mantine-spacing-xs) 4px;
-  border: 1px solid var(--line);
-  border-radius: var(--mantine-radius-md);
-  color: var(--mantine-color-dimmed);
+  --color: var(--mantine-color-green-6);
+  width: 66px;
   text-align: center;
 }
 
-.port[data-up] {
-  color: var(--added);
-  border-color: currentColor;
-  background: var(--added-soft);
+.port[data-speed="fast"] {
+  --color: var(--mantine-color-brand-6);
+}
+
+.port[data-speed="slow"] {
+  --color: var(--mantine-color-orange-6);
+}
+
+.port[data-speed="none"] {
+  --color: var(--mantine-color-gray-5);
+  opacity: 0.6;
+}
+
+.port svg {
+  display: block;
+  width: 44px;
+  margin: 0 auto 4px;
+}
+
+.port-case {
+  fill: var(--color);
+}
+
+.port-hole {
+  fill: rgb(0 0 0 / 45%);
+}
+
+.port-pins {
+  stroke: rgb(255 255 255 / 55%);
+  stroke-width: 1.5;
 }

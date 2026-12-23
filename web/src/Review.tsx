@@ -82,7 +82,7 @@ export function Review({
   }
 
   return (
-    <Dialog title="Review changes" wide onClose={close}>
+    <Dialog title="Review changes" kind="wide" onClose={close}>
       {error && <ErrorNotice>{error}</ErrorNotice>}
       {!changes && !error && <Text c="dimmed">Loading…</Text>}
       {changes?.length === 0 && (

@@ -1,4 +1,4 @@
-import { Badge, Group, Code as Inline, Text } from "@mantine/core";
+import { Badge, Group, Text } from "@mantine/core";
 import {
   IconAddressBook,
   IconMapPin2,
@@ -9,6 +9,7 @@ import { EntryCard, EntryList, type Field, type TabProps } from "./Edit";
 
 const v6 = (name: string, label: string): Field => ({
   name,
+  rare: true,
   label,
   kind: "select",
   choices: [
@@ -26,7 +27,7 @@ function range(entry: Entry) {
   const limit = Number(one(entry, "limit"));
   if (!start || !limit) return "";
   // Only counts from the start of the network, which is what we know of it.
-  return `Addresses ${start} to ${start + limit - 1}`;
+  return `${start} to ${start + limit - 1}`;
 }
 
 export function Dhcp(props: TabProps) {
@@ -82,12 +83,14 @@ export function Dhcp(props: TabProps) {
             },
             {
               name: "dhcp_option",
+              rare: true,
               label: "DHCP options",
               help: "Such as 6,192.168.1.5 for another DNS server",
               kind: "list",
             },
             {
               name: "force",
+              rare: true,
               label: "Even if there is another DHCP server",
               kind: "switch",
             },
@@ -95,19 +98,18 @@ export function Dhcp(props: TabProps) {
             v6("dhcpv6", "Hand out IPv6 addresses (DHCPv6)"),
           ],
         }}
-        facts={(e) =>
-          isOn(one(e, "ignore"), false) ? (
-            <Badge color="gray">Off</Badge>
-          ) : (
-            <>
-              <span>{range(e)}</span>
-              {one(e, "leasetime") && <span>for {one(e, "leasetime")}</span>}
-              {["server", "hybrid"].includes(one(e, "ra")) && (
-                <Badge color="gray">IPv6</Badge>
-              )}
-            </>
-          )
-        }
+        columns={[
+          {
+            title: "Addresses",
+            cell: (e) => (isOn(one(e, "ignore"), false) ? "Off" : range(e)),
+          },
+          { title: "Valid for", cell: (e) => one(e, "leasetime") },
+          {
+            title: "IPv6",
+            cell: (e) =>
+              ["server", "hybrid"].includes(one(e, "ra")) ? "On" : "Off",
+          },
+        ]}
       />
       <EntryList
         {...props}
@@ -137,12 +139,10 @@ export function Dhcp(props: TabProps) {
             { name: "leasetime", label: "Valid for", when: () => false },
           ],
         }}
-        facts={(e) => (
-          <>
-            <Inline>{one(e, "ip")}</Inline>
-            <Inline>{one(e, "mac")}</Inline>
-          </>
-        )}
+        columns={[
+          { title: "IP address", cell: (e) => one(e, "ip") },
+          { title: "MAC address", cell: (e) => one(e, "mac") },
+        ]}
       />
       <EntryList
         {...props}
@@ -170,7 +170,7 @@ export function Dhcp(props: TabProps) {
             },
           ],
         }}
-        facts={(e) => <Inline>{one(e, "ip")}</Inline>}
+        columns={[{ title: "IP address", cell: (e) => one(e, "ip") }]}
       />
       <EntryCard
         {...props}
@@ -196,6 +196,7 @@ export function Dhcp(props: TabProps) {
             { name: "domain", label: "Domain of your network" },
             {
               name: "local",
+              rare: true,
               label: "Never ask others about",
               placeholder: "/lan/",
             },
@@ -208,23 +209,27 @@ export function Dhcp(props: TabProps) {
             },
             {
               name: "rebind_domain",
+              rare: true,
               label: "Except for these domains",
               kind: "list",
               when: (v) => isOn(v.rebind_protection?.[0] ?? "", true),
             },
             {
               name: "filter_aaaa",
+              rare: true,
               label: "Leave out IPv6 addresses",
               kind: "switch",
             },
             {
               name: "localservice",
+              rare: true,
               label: "Only answer devices in own networks",
               kind: "switch",
               on: true,
             },
             {
               name: "cachesize",
+              rare: true,
               label: "Names to remember",
               kind: "number",
               placeholder: "1000",

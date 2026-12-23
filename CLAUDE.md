@@ -14,6 +14,6 @@ Design and phases: `docs/plan.md`. Keep it current when a decision changes. Comm
 - The version in `Cargo.toml` is what the server tells all routers to install. Change it only together with a release.
 - `proto/opentelemetry` is copied, do not edit it.
 - Changes to `agent.proto` and `settings.proto` (stored in the database) stay wire compatible. `portal.proto` is used by programs with API keys, so avoid breaking changes.
-- The portal is React with Mantine in `web/`, included in the server binary. Use its components and props before adding to `style.css`, check phones and dark mode, and keep other dependencies few. A new option of a router is usually one more `Field` in `web/src/router/`.
+- The portal is React with Mantine in `web/`, included in the server binary. Use its components and props before adding to `style.css`, check phones and dark mode, and keep other dependencies few. It should look like UniFi: lists are a `List`, states a `Status`, editing happens in a `Dialog` at the side, and blue is only for what can be clicked or measured. No `light-dark()` in the CSS, the bundler breaks it. A new option of a router is usually one more `Field` in `web/src/router/`.
 - Tests, e2e included, run natively only. Other architectures are cross-compiled only for a `vX.Y.Z` tag, which must match the version in `Cargo.toml`.
 - Prefer CI over local runs for anything heavy. Every workflow job uses `runs-on: namespace-profile-basic`.

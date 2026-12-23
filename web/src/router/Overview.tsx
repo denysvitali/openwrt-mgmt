@@ -1,19 +1,9 @@
-import {
-  Badge,
-  Card,
-  Flex,
-  Group,
-  Code as Inline,
-  RingProgress,
-  SimpleGrid,
-  Stack,
-  Text,
-} from "@mantine/core";
+import { Group, SimpleGrid, Stack, Text } from "@mantine/core";
+import type { Report } from "../../gen/openwrt_mgmt/agent/v1/agent_pb";
 import type { Device } from "../../gen/openwrt_mgmt/portal/v1/portal_pb";
 import { Charts } from "../Charts";
-import { strain } from "../Devices";
 import { bitRate, bytes, duration, percent } from "../format";
-import { Key, Section } from "../ui";
+import { Key, Section, Stat, Stats, Status } from "../ui";
 import type { TabProps } from "./Edit";
 import { Ports } from "./Ports";
 import { Facts } from "./System";
@@ -27,8 +17,12 @@ export function Overview({
   return (
     <>
       {device.summary && <Gauges {...{ device, detail }} />}
-      <Internet {...{ device, detail }} />
-      {report && <Ports report={report} />}
+      {device.online && report && detail.fullControl && (
+        <SimpleGrid cols={{ base: 1, lg: 2 }}>
+          <Internet device={device} report={report} />
+          <Ports report={report} />
+        </SimpleGrid>
+      )}
       <Charts
         device={device.id}
         uplink={report?.uplinkDevice ?? ""}
@@ -46,97 +40,54 @@ function Gauges({ device, detail }: Pick<TabProps, "device" | "detail">) {
   const { cpu, temperature, memoryUsed, memoryTotal } = summary;
   const storage = system && Number(system.storageTotal);
   const used = storage && storage - Number(system.storageAvailable);
+  const heat = temperature ?? 0;
   return (
-    <SimpleGrid cols={{ base: 2, md: 4 }} spacing={{ base: "sm", md: "md" }}>
-      <Gauge
+    <Stats>
+      <Stat
         label="Processor"
-        value={cpu}
+        value={cpu === undefined ? "–" : percent(cpu)}
         about={`Load ${summary.load.toFixed(2)}`}
+        share={cpu ?? 0}
       />
-      <Gauge
+      <Stat
         label="Memory"
-        value={memoryUsed / memoryTotal}
+        value={percent(memoryUsed / memoryTotal)}
         about={`of ${bytes(memoryTotal)}`}
+        share={memoryUsed / memoryTotal}
       />
-      <Gauge
-        label="Storage"
-        value={storage ? (used ?? 0) / storage : undefined}
-        about={storage ? `of ${bytes(storage)}` : "Not reported"}
-      />
-      <Gauge
-        label="Temperature"
-        value={temperature === undefined ? undefined : temperature / 110}
-        text={
-          temperature === undefined ? undefined : `${Math.round(temperature)}°`
-        }
-        about={temperature === undefined ? "No sensor" : "Hottest sensor"}
-      />
-    </SimpleGrid>
-  );
-}
-
-function Gauge({
-  label,
-  value,
-  text,
-  about,
-}: {
-  label: string;
-  /** From 0 to 1. */
-  value?: number;
-  text?: string;
-  about: string;
-}) {
-  return (
-    <Card padding="md">
-      <Flex
-        gap="sm"
-        direction={{ base: "column", xs: "row" }}
-        align="center"
-        ta={{ base: "center", xs: "left" }}
-      >
-        <RingProgress
-          size={68}
-          thickness={6}
-          roundCaps
-          aria-label={label}
-          sections={
-            value === undefined
-              ? []
-              : [{ value: value * 100, color: strain(value) }]
-          }
-          label={
-            <Text ta="center" size="xs" fw={700}>
-              {value === undefined ? "–" : (text ?? percent(value))}
-            </Text>
-          }
+      {storage && (
+        <Stat
+          label="Storage"
+          value={percent((used ?? 0) / storage)}
+          about={`of ${bytes(storage)}`}
+          share={(used ?? 0) / storage}
         />
-        <div style={{ minWidth: 0 }}>
-          <Text size="sm" fw={600}>
-            {label}
-          </Text>
-          <Text size="xs" c="dimmed">
-            {about}
-          </Text>
-        </div>
-      </Flex>
-    </Card>
+      )}
+      {temperature !== undefined && (
+        <Stat
+          label="Temperature"
+          value={`${Math.round(heat)} °C`}
+          // Chips slow down at about this point.
+          share={heat / 105}
+        />
+      )}
+      <Stat label="Wi-Fi clients" value={summary.wifiClients} />
+      <Stat label="Running for" value={duration(summary.uptimeSecs)} />
+    </Stats>
   );
 }
 
-function Internet({ device, detail }: Pick<TabProps, "device" | "detail">) {
-  const { report } = detail;
-  const uplinks = report?.interfaces.filter((i) => i.gateways.length) ?? [];
-  if (!device.online || !report || !detail.fullControl) return null;
+function Internet({ device, report }: { device: Device; report: Report }) {
+  const uplinks = report.interfaces.filter((i) => i.gateways.length);
   const { summary } = device;
   return (
     <Section
       title={
         <Group gap="xs">
           Internet
-          <Badge variant="dot" color={uplinks.length ? "green" : "red"}>
+          <Status color={uplinks.length ? "green" : "red"}>
             {uplinks.length ? "Connected" : "No way to the internet"}
-          </Badge>
+          </Status>
         </Group>
       }
       action={
@@ -197,12 +148,7 @@ function Hardware({
               ? `${system.connections} of ${system.maxConnections}`
               : undefined,
           ],
-          [
-            "LAN",
-            detail.report?.lanAddress && (
-              <Inline>{detail.report.lanAddress}</Inline>
-            ),
-          ],
+          ["LAN", detail.report?.lanAddress],
           ["Key", <Key key="key" value={device.fingerprint} />],
         ]}
       />

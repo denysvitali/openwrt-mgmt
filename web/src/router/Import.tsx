@@ -40,7 +40,7 @@ export function Import({
   }
 
   return (
-    <Dialog title={`Import to ${device.site}`} wide onClose={close}>
+    <Dialog title={`Import to ${device.site}`} kind="wide" onClose={close}>
       {!data && !error && <Text c="dimmed">Loading…</Text>}
       {data && items.length === 0 && (
         <Text>

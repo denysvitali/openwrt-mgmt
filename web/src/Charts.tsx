@@ -6,7 +6,7 @@ import {
   Text,
   Title,
 } from "@mantine/core";
-import { type CSSProperties, type PointerEvent, useState } from "react";
+import { type CSSProperties, type PointerEvent, useId, useState } from "react";
 import type { Metrics, Series } from "../gen/openwrt_mgmt/portal/v1/portal_pb";
 import * as api from "./api";
 import { bitRate, percent } from "./format";
@@ -21,12 +21,7 @@ const RANGES = [
 
 type Line = { label: string; points: Map<number, number> };
 
-const COLORS = [
-  "var(--mantine-color-brand-5)",
-  "var(--mantine-color-teal-6)",
-  "var(--mantine-color-orange-6)",
-  "var(--mantine-color-grape-5)",
-];
+const COLORS = ["#1f80ff", "#a259ff", "#f5a524", "#17c3b2"];
 const WIDTH = 600;
 const HEIGHT = 120;
 
@@ -179,6 +174,14 @@ function total(series: Series[], label: string): Line[] {
   return points.size ? [{ label, points: new Map(sorted) }] : [];
 }
 
+/** The next number whose half is short to write too. */
+function scale(value: number) {
+  if (value <= 1) return 1;
+  const unit = 10 ** Math.floor(Math.log10(value));
+  const steps = [1, 1.2, 1.6, 2, 2.4, 3, 4, 5, 6, 8];
+  return unit * (steps.find((s) => s * unit >= value) ?? 10);
+}
+
 function Chart({
   title,
   lines: all,
@@ -197,16 +200,17 @@ function Chart({
   format: (value: number) => string;
   children?: React.ReactNode;
 }) {
+  const id = useId();
   const [hovered, setHovered] = useState<number>();
   // A counter has no rate until the second measurement.
   const lines = all.filter((l) => l.points.size > 0);
   const values = lines.flatMap((l) => [...l.points.values()]);
-  const top = Math.max(max, ...values) || 1;
+  const top = scale(Math.max(max, ...values));
   const now = Date.now() / 1000;
   const end = Math.floor(now / step) * step;
   const start = end - hours * 3600;
   const x = (at: number) => ((at - start) / (end - start)) * WIDTH;
-  const y = (value: number) => HEIGHT - (value / top) * (HEIGHT - 4);
+  const y = (value: number) => HEIGHT - (value / top) * HEIGHT;
 
   function path({ points }: Line, area = false) {
     let previous = Number.NEGATIVE_INFINITY;
@@ -274,33 +278,64 @@ function Chart({
               )}
             </Text>
           </Group>
-          <svg
-            viewBox={`0 0 ${WIDTH} ${HEIGHT}`}
-            preserveAspectRatio="none"
-            role="img"
-            aria-label={`${title}, last ${hours} hours, at most ${format(Math.max(...values))}`}
-            onPointerMove={hover}
-            onPointerDown={hover}
-            onPointerLeave={() => setHovered(undefined)}
-          >
-            {lines.map((l, i) => (
-              <g key={l.label} style={color(i)}>
-                <path className="area" d={path(l, true)} />
-                <path d={path(l)} />
-              </g>
+          <div className="chart-plot">
+            {[1, 0.5].map((part) => (
+              <span
+                key={part}
+                className="chart-mark"
+                style={{ top: `${(1 - part) * 100}%` }}
+              >
+                {format(top * part)}
+              </span>
             ))}
-            {hovered !== undefined && hovered >= start && (
-              <line x1={x(at)} x2={x(at)} y1={0} y2={HEIGHT} />
-            )}
-          </svg>
-          <Text size="xs" c="dimmed">
-            The top is {format(top)}
-          </Text>
+            <svg
+              viewBox={`0 0 ${WIDTH} ${HEIGHT}`}
+              preserveAspectRatio="none"
+              role="img"
+              aria-label={`${title}, last ${hours} hours, at most ${format(Math.max(...values))}`}
+              onPointerMove={hover}
+              onPointerDown={hover}
+              onPointerLeave={() => setHovered(undefined)}
+            >
+              {lines.map((l, i) => (
+                <g key={l.label} style={color(i)}>
+                  <linearGradient id={`${id}-${i}`} x2="0" y2="1">
+                    <stop
+                      offset="0"
+                      stopColor="var(--color)"
+                      stopOpacity=".3"
+                    />
+                    <stop offset="1" stopColor="var(--color)" stopOpacity="0" />
+                  </linearGradient>
+                  <path fill={`url(#${id}-${i})`} d={path(l, true)} />
+                  <path className="chart-line" d={path(l)} />
+                </g>
+              ))}
+              {hovered !== undefined && hovered >= start && (
+                <line x1={x(at)} x2={x(at)} y1={0} y2={HEIGHT} />
+              )}
+            </svg>
+          </div>
+          <Group justify="space-between" mt={4} className="number">
+            {[start, (start + end) / 2, end].map((time) => (
+              <Text key={time} size="xs" c="dimmed">
+                {hours > 24
+                  ? new Date(time * 1000).toLocaleDateString([], {
+                      day: "numeric",
+                      month: "short",
+                    })
+                  : clock(time)}
+              </Text>
+            ))}
+          </Group>
         </>
       )}
     </figure>
   );
 }
+
+const clock = (time: number) =>
+  new Date(time * 1000).toLocaleTimeString([], { timeStyle: "short" });
 
 const color = (index: number) =>
   ({ "--color": COLORS[index % COLORS.length] }) as CSSProperties;

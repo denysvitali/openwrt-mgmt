@@ -7,7 +7,9 @@ import {
   Stack,
   Tabs,
   Text,
+  Title,
 } from "@mantine/core";
+import { useMediaQuery } from "@mantine/hooks";
 import {
   IconArrowsDownUp,
   IconDatabaseImport,
@@ -17,6 +19,7 @@ import {
   IconGitCompare,
   IconHistory,
   IconNetwork,
+  IconRouter,
   IconServerCog,
   IconShield,
   IconTopologyStar3,
@@ -33,10 +36,9 @@ import {
 import { AgentNotice } from "../Agent";
 import { type Act, Loading } from "../App";
 import * as api from "../api";
-import { OnlineBadge, RemoveRouter, Vulnerable } from "../Devices";
-import { ago } from "../format";
+import { OnlineStatus, RemoveRouter, Vulnerable } from "../Devices";
 import { ConfigBadge, needsReview, Review } from "../Review";
-import { ErrorNotice, Header, nameOf, useAction, useLoad } from "../ui";
+import { ChangeBar, ErrorNotice, nameOf, useAction, useLoad } from "../ui";
 import { Clients } from "./Clients";
 import { Dhcp } from "./Dhcp";
 import { Firewall } from "./Firewall";
@@ -84,6 +86,9 @@ export function Router({
     () => api.device(device.id),
     [device.id, loadedAt],
   );
+  const wide = useMediaQuery("(min-width: 62em)", undefined, {
+    getInitialValueInEffect: false,
+  });
   const [removing, setRemoving] = useState(false);
   const active = TABS.find((t) => t.id === tab) ?? TABS[0];
   const open = (id: string) => {
@@ -98,101 +103,115 @@ export function Router({
     const { offsetLeft = 0, offsetWidth = 0 } = element ?? {};
     const width = list.current?.clientWidth ?? 0;
     list.current?.scrollTo({ left: offsetLeft - (width - offsetWidth) / 2 });
-  }, [active.id]);
+  }, [active.id, wide]);
 
   return (
     <>
-      <Header
-        back={{ href: "#routers", label: "Routers" }}
-        title={nameOf(device)}
-        about={
-          <Group gap="xs" mt={4}>
-            <OnlineBadge device={device} />
-            {!device.online && <span>Seen {ago(device.secondsSinceSeen)}</span>}
-            <Text
-              component="a"
-              size="sm"
-              c="dimmed"
-              href={`#sites/${device.siteId}`}
-            >
-              {device.site}
-            </Text>
-            <span>{device.model || "Unknown model"}</span>
-            {device.vulnerable && <Vulnerable />}
-          </Group>
-        }
-      >
-        <Menu position="bottom-end" width={220} shadow="md">
-          <Menu.Target>
-            <ActionIcon
-              className="edits"
-              variant="default"
-              size="lg"
-              aria-label="More"
-            >
-              <IconDotsVertical size={18} />
-            </ActionIcon>
-          </Menu.Target>
-          <Menu.Dropdown>
-            <Menu.Item
-              leftSection={<IconDatabaseImport size={16} />}
-              disabled={!data?.fullControl}
-              onClick={() => open("import")}
-            >
-              Import to the site
-            </Menu.Item>
-            <Menu.Item
-              color="red"
-              leftSection={<IconTrash size={16} />}
-              onClick={() => setRemoving(true)}
-            >
-              Remove router
-            </Menu.Item>
-          </Menu.Dropdown>
-        </Menu>
-      </Header>
-      {error && <ErrorNotice>{error}</ErrorNotice>}
-      <Pending device={device} act={act} />
-      <AgentNotice device={device} latest={latest} act={act} />
-      {data && !data.fullControl && (
-        <Alert color="blue">
-          {device.agentUpdate === AgentUpdate.UNSPECIFIED
-            ? "Showing and changing everything needs a newer agent than the latest release."
-            : "The agent of this router is too old to show and change everything. Update it first."}
-        </Alert>
-      )}
-      {data?.fullControl && data.revisions.length === 0 && (
-        <ImportOffer
-          device={device}
-          detail={data}
-          onOpen={() => open("import")}
-        />
-      )}
       <Tabs
+        className="router"
         value={active.id}
         onChange={(id) => id && open(id)}
         keepMounted={false}
+        orientation={wide ? "vertical" : "horizontal"}
       >
-        <Tabs.List ref={list} className="scroll-tabs">
-          {TABS.map(({ id, title, icon: Icon }) => (
-            <Tabs.Tab key={id} value={id} leftSection={<Icon size={18} />}>
-              {title}
-            </Tabs.Tab>
-          ))}
-        </Tabs.List>
-        <Tabs.Panel value={active.id} pt="lg">
-          {data ? (
-            <Stack gap="lg">
+        <aside>
+          <div className="router-id">
+            <span className="router-icon" data-online={device.online}>
+              <IconRouter size={26} stroke={1.5} />
+            </span>
+            <div className="router-name">
+              <Title order={1} size="lg" lineClamp={2}>
+                {nameOf(device)}
+              </Title>
+              <Text size="xs" c="dimmed" lineClamp={1}>
+                {device.model || "Unknown model"}
+              </Text>
+              <Group gap="xs">
+                <OnlineStatus device={device} />
+                {device.vulnerable && (
+                  <Vulnerable>{device.openwrtRelease}</Vulnerable>
+                )}
+              </Group>
+            </div>
+            <Menu position="bottom-end" width={220} shadow="md">
+              <Menu.Target>
+                <ActionIcon
+                  className="edits"
+                  variant="default"
+                  size="lg"
+                  aria-label="More"
+                >
+                  <IconDotsVertical size={18} />
+                </ActionIcon>
+              </Menu.Target>
+              <Menu.Dropdown>
+                <Menu.Item
+                  leftSection={<IconDatabaseImport size={16} />}
+                  disabled={!data?.fullControl}
+                  onClick={() => open("import")}
+                >
+                  Import to the site
+                </Menu.Item>
+                <Menu.Item
+                  color="red"
+                  leftSection={<IconTrash size={16} />}
+                  onClick={() => setRemoving(true)}
+                >
+                  Remove router
+                </Menu.Item>
+              </Menu.Dropdown>
+            </Menu>
+          </div>
+          <Tabs.List
+            ref={list}
+            className={wide ? "side-tabs" : "scroll-tabs"}
+            aria-label={`Parts of ${nameOf(device)}`}
+          >
+            {TABS.map(({ id, title, icon: Icon }) => (
+              <Tabs.Tab
+                key={id}
+                value={id}
+                leftSection={<Icon size={18} stroke={1.6} />}
+              >
+                {title}
+              </Tabs.Tab>
+            ))}
+          </Tabs.List>
+        </aside>
+        <Tabs.Panel value={active.id}>
+          <Stack gap="md">
+            {error && <ErrorNotice>{error}</ErrorNotice>}
+
+            <Progress device={device} act={act} />
+            <AgentNotice device={device} latest={latest} act={act} />
+            {data && !data.fullControl && (
+              <Alert color="blue">
+                {device.agentUpdate === AgentUpdate.UNSPECIFIED
+                  ? "Showing and changing everything needs a newer agent than the latest release."
+                  : "The agent of this router is too old to show and change everything. Update it first."}
+              </Alert>
+            )}
+            {active.id === "overview" &&
+              data?.fullControl &&
+              data.revisions.length === 0 && (
+                <ImportOffer
+                  device={device}
+                  detail={data}
+                  onOpen={() => open("import")}
+                />
+              )}
+            {data ? (
               <active.Tab
                 device={device}
                 detail={data}
                 act={act}
                 loadedAt={loadedAt}
               />
-            </Stack>
-          ) : (
-            !error && <Loading />
-          )}
+            ) : (
+              !error && <Loading />
+            )}
+            <Changes device={device} act={act} />
+          </Stack>
         </Tabs.Panel>
       </Tabs>
       {tab === "import" && (
@@ -209,16 +228,12 @@ export function Router({
   );
 }
 
-const EXPLANATIONS: Record<ConfigState, string> = {
-  [ConfigState.UNSPECIFIED]: "",
-  [ConfigState.CHANGED]:
-    "This router differs from its settings. Nothing changes until you apply them.",
+const EXPLANATIONS: Partial<Record<ConfigState, string>> = {
   [ConfigState.QUEUED]:
     "It starts once this router is online and the first router of the group works.",
   [ConfigState.SENT]:
     "The router tests the new config and goes back if it loses contact.",
   [ConfigState.FAILED]: "The router kept its old config.",
-  [ConfigState.BLOCKED]: "",
 };
 const COLORS: Partial<Record<ConfigState, string>> = {
   [ConfigState.FAILED]: "red",
@@ -227,50 +242,22 @@ const COLORS: Partial<Record<ConfigState, string>> = {
   [ConfigState.SENT]: "blue",
 };
 
-/** What was not applied yet. */
-function Pending({ device, act }: { device: Device; act: Act }) {
+/** What was not applied yet, or did not work. */
+function Changes({ device, act }: { device: Device; act: Act }) {
   const [reviewing, setReviewing] = useState(false);
-  const { busy, error, run } = useAction();
-  const { config } = device;
-  const toReview = needsReview(device);
-  // Without its agent, nothing else works.
-  const isShown =
-    device.agentUpdate !== AgentUpdate.MANUAL &&
-    (toReview || config !== ConfigState.UNSPECIFIED);
+  if (device.agentUpdate === AgentUpdate.MANUAL) return null;
   return (
     <>
-      {isShown && (
-        <Alert
-          color={COLORS[config] ?? "orange"}
-          icon={<IconGitCompare size={20} />}
-          title={<ConfigBadge device={device} />}
-        >
-          <Group justify="space-between" gap="sm">
-            <Text size="sm" flex="1 1 240px">
-              {device.configMessage ||
-                (device.localChanges > 0
-                  ? "Managed settings were edited on the router."
-                  : EXPLANATIONS[config])}
-            </Text>
-            {[ConfigState.QUEUED, ConfigState.SENT].includes(config) && (
-              <Button
-                className="edits"
-                variant="default"
-                loading={busy}
-                onClick={() => run(() => act(() => api.cancel(device.id)))}
-              >
-                Cancel
-              </Button>
-            )}
-            {toReview && config !== ConfigState.BLOCKED && (
-              <Button className="edits" onClick={() => setReviewing(true)}>
-                Review changes
-              </Button>
-            )}
-          </Group>
-        </Alert>
+      {needsReview(device) && device.config !== ConfigState.BLOCKED && (
+        <ChangeBar
+          text={
+            device.localChanges > 0
+              ? "Managed settings were edited on the router"
+              : "There are changes to apply"
+          }
+          onReview={() => setReviewing(true)}
+        />
       )}
-      {error && <ErrorNotice>{error}</ErrorNotice>}
       {reviewing && (
         <Review
           site={device.siteId}
@@ -280,6 +267,38 @@ function Pending({ device, act }: { device: Device; act: Act }) {
         />
       )}
     </>
+  );
+}
+
+function Progress({ device, act }: { device: Device; act: Act }) {
+  const { busy, error, run } = useAction();
+  const { config } = device;
+  const color = COLORS[config];
+  // Without its agent, nothing else works.
+  if (!color || device.agentUpdate === AgentUpdate.MANUAL) return null;
+  return (
+    <Alert
+      color={color}
+      icon={<IconGitCompare size={20} />}
+      title={<ConfigBadge device={device} />}
+    >
+      <Group justify="space-between" gap="sm">
+        <Text size="sm" flex="1 1 240px">
+          {device.configMessage || EXPLANATIONS[config]}
+        </Text>
+        {[ConfigState.QUEUED, ConfigState.SENT].includes(config) && (
+          <Button
+            className="edits"
+            variant="default"
+            loading={busy}
+            onClick={() => run(() => act(() => api.cancel(device.id)))}
+          >
+            Cancel
+          </Button>
+        )}
+      </Group>
+      {error && <ErrorNotice>{error}</ErrorNotice>}
+    </Alert>
   );
 }
 

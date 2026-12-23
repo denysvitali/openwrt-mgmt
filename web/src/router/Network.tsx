@@ -1,10 +1,4 @@
-import {
-  Alert,
-  Badge,
-  Code as Inline,
-  SegmentedControl,
-  Text,
-} from "@mantine/core";
+import { Alert, Badge, Group, SegmentedControl, Text } from "@mantine/core";
 import {
   IconArrowsSplit2,
   IconInfoCircle,
@@ -14,7 +8,7 @@ import {
   IconWorld,
 } from "@tabler/icons-react";
 import { bytes, duration, linkSpeed } from "../format";
-import { ErrorNotice, Row, Section, useAction } from "../ui";
+import { ErrorNotice, List, Section, Status, useAction } from "../ui";
 import { type Entry, names, one, type Values } from "./config";
 import { EntryList, type Field, save, type TabProps } from "./Edit";
 import { Ports } from "./Ports";
@@ -73,11 +67,12 @@ function interfaceFields({ detail }: TabProps): Field[] {
     { name: "gateway", label: "Gateway", when: has("static") },
     {
       name: "ip6addr",
+      rare: true,
       label: "IPv6 address",
       kind: "list",
       when: has("static"),
     },
-    { name: "ip6gw", label: "IPv6 gateway", when: has("static") },
+    { name: "ip6gw", rare: true, label: "IPv6 gateway", when: has("static") },
     {
       name: "ip6assign",
       label: "Size of the IPv6 network it hands on",
@@ -115,13 +110,21 @@ function interfaceFields({ detail }: TabProps): Field[] {
     },
     {
       name: "metric",
+      rare: true,
       label: "Priority",
       help: "Of several ways to the internet, the lowest number wins.",
       kind: "number",
     },
-    { name: "mtu", label: "MTU", kind: "number", placeholder: "1500" },
+    {
+      name: "mtu",
+      rare: true,
+      label: "MTU",
+      kind: "number",
+      placeholder: "1500",
+    },
     {
       name: "macaddr",
+      rare: true,
       label: "MAC address",
       placeholder: "The device's own",
     },
@@ -155,7 +158,7 @@ export function Network(props: TabProps) {
       choices: networks,
       required: true,
     },
-    { name: "metric", label: "Priority", kind: "number" },
+    { name: "metric", rare: true, label: "Priority", kind: "number" },
   ];
   const routes = {
     title: "IPv4 routes",
@@ -163,12 +166,10 @@ export function Network(props: TabProps) {
     start: { interface: ["lan"] },
     icon: () => <IconRoute size={18} />,
     toggle: { name: "disabled", not: true },
-    facts: (e: Entry) => (
-      <>
-        <span>via {one(e, "gateway") || one(e, "interface")}</span>
-        <span>{one(e, "interface")}</span>
-      </>
-    ),
+    columns: [
+      { title: "Next router", cell: (e: Entry) => one(e, "gateway") },
+      { title: "Network", cell: (e: Entry) => one(e, "interface") },
+    ],
   };
 
   return (
@@ -194,9 +195,10 @@ export function Network(props: TabProps) {
         warning={(e) =>
           e.name === "lan" && (
             <Alert color="orange" icon={<IconInfoCircle size={20} />}>
-              Everything at home depends on this network. After changing its
-              address, devices have to connect again to get a new one. The
-              router goes back by itself if it cannot reach this server.
+              Everything behind the router depends on this network. After
+              changing its address, devices have to connect again to get a new
+              one. The router goes back by itself if it cannot reach this
+              server.
             </Alert>
           )
         }
@@ -206,33 +208,46 @@ export function Network(props: TabProps) {
           fields: interfaceFields(props),
           label: (e) => e.name,
         }}
-        facts={(e) => {
-          const now = live(e);
-          const proto = one(e, "proto");
-          return (
-            <>
-              {now && (
-                <Badge variant="dot" color={now.up ? "green" : "gray"}>
-                  {now.up
-                    ? `Up for ${duration(Number(now.uptimeSecs))}`
-                    : "Down"}
-                </Badge>
-              )}
-              <span>{PROTOCOLS[proto] ?? proto}</span>
-              <span>{one(e, "device") || now?.device}</span>
-              {(now?.addresses.length ? now.addresses : e.values.ipaddr)?.map(
-                (address) => (
-                  <Inline key={address}>{address}</Inline>
-                ),
-              )}
-              {now?.errors.map((error) => (
-                <Badge key={error} color="red">
-                  {error}
-                </Badge>
-              ))}
-            </>
-          );
-        }}
+        columns={[
+          {
+            title: "Status",
+            cell: (e) => {
+              const now = live(e);
+              if (!now) return null;
+              return (
+                <Group gap="xs">
+                  <Status color={now.up ? "green" : "gray"}>
+                    {now.up
+                      ? `Up for ${duration(Number(now.uptimeSecs))}`
+                      : "Down"}
+                  </Status>
+                  {now.errors.map((error) => (
+                    <Badge key={error} color="red">
+                      {error}
+                    </Badge>
+                  ))}
+                </Group>
+              );
+            },
+          },
+          {
+            title: "Kind",
+            cell: (e) => PROTOCOLS[one(e, "proto")] ?? one(e, "proto"),
+          },
+          {
+            title: "Device",
+            cell: (e) => one(e, "device") || live(e)?.device,
+          },
+          {
+            title: "Addresses",
+            cell: (e) => {
+              const now = live(e)?.addresses ?? [];
+              return (now.length ? now : e.values.ipaddr)?.map((address) => (
+                <div key={address}>{address}</div>
+              ));
+            },
+          },
+        ]}
       />
       {report && <Ports report={report} />}
       <EntryList
@@ -283,8 +298,14 @@ export function Network(props: TabProps) {
               kind: "number",
               when: (v) => v.type?.[0] === "8021q",
             },
-            { name: "macaddr", label: "MAC address" },
-            { name: "mtu", label: "MTU", kind: "number", placeholder: "1500" },
+            { name: "macaddr", rare: true, label: "MAC address" },
+            {
+              name: "mtu",
+              rare: true,
+              label: "MTU",
+              kind: "number",
+              placeholder: "1500",
+            },
             {
               name: "stp",
               label: "Prevent loops (STP)",
@@ -299,13 +320,11 @@ export function Network(props: TabProps) {
             },
           ],
         }}
-        facts={(e) => (
-          <>
-            <span>{one(e, "type") || "Port"}</span>
-            <span>{one(e, "ports")}</span>
-            <span>{one(e, "macaddr")}</span>
-          </>
-        )}
+        columns={[
+          { title: "Kind", cell: (e) => one(e, "type") || "port" },
+          { title: "Ports", cell: (e) => one(e, "ports") },
+          { title: "MAC address", cell: (e) => one(e, "macaddr") },
+        ]}
       />
       <EntryList
         {...props}
@@ -339,12 +358,10 @@ export function Network(props: TabProps) {
             },
           ],
         }}
-        facts={(e) => (
-          <>
-            <span>{one(e, "device")}</span>
-            <span>{one(e, "ports")}</span>
-          </>
-        )}
+        columns={[
+          { title: "Bridge", cell: (e) => one(e, "device") },
+          { title: "Ports", cell: (e) => one(e, "ports") },
+        ]}
       />
       <EntryList
         {...props}
@@ -369,40 +386,30 @@ export function Network(props: TabProps) {
       />
       {(report?.devices.length ?? 0) > 0 && (
         <Section title="Traffic" about="Of each device since it was started">
-          <ul className="rows">
-            {report?.devices.map((d) => (
-              <Row
-                key={d.name}
-                icon={
-                  <Badge
-                    circle
-                    size="xs"
-                    variant="filled"
-                    color={d.up && d.carrier ? "green" : "gray"}
-                    aria-label={d.up && d.carrier ? "Connected" : "Down"}
-                  />
-                }
-                title={d.name}
-                facts={
-                  <>
-                    {d.speed > 0 && (
-                      <span>
-                        {linkSpeed(d.speed)}
-                        {d.halfDuplex && ", half duplex"}
-                      </span>
-                    )}
-                    {d.members.length > 0 && (
-                      <span>{d.members.join(", ")}</span>
-                    )}
-                    <span>{d.mac}</span>
-                    <span>
-                      ↓ {bytes(Number(d.rxBytes))} ↑ {bytes(Number(d.txBytes))}
-                    </span>
-                  </>
-                }
-              />
-            ))}
-          </ul>
+          <List
+            items={report?.devices ?? []}
+            id={(d) => d.name}
+            title="Device"
+            name={(d) => d.name}
+            columns={[
+              {
+                title: "Link",
+                cell: (d) => (
+                  <Status color={d.up && d.carrier ? "green" : "gray"}>
+                    {!d.up || !d.carrier
+                      ? "Down"
+                      : d.speed
+                        ? `${linkSpeed(d.speed)}${d.halfDuplex ? ", half duplex" : ""}`
+                        : "Up"}
+                  </Status>
+                ),
+              },
+              { title: "Received", cell: (d) => bytes(Number(d.rxBytes)) },
+              { title: "Sent", cell: (d) => bytes(Number(d.txBytes)) },
+              { title: "MAC address", cell: (d) => d.mac },
+              { title: "Members", cell: (d) => d.members.join(", ") },
+            ]}
+          />
         </Section>
       )}
       {device.online || (

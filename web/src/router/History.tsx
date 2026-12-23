@@ -1,4 +1,4 @@
-import { Badge, Button, Text } from "@mantine/core";
+import { Button, Text } from "@mantine/core";
 import { useState } from "react";
 import {
   type Device,
@@ -11,8 +11,9 @@ import {
   Actions,
   Dialog,
   ErrorNotice,
-  Row,
+  List,
   Section,
+  Status,
   useAction,
   useLoad,
 } from "../ui";
@@ -41,43 +42,44 @@ export function History({ device, detail: { revisions }, act }: TabProps) {
           : "What was applied to this router"
       }
     >
-      {revisions.length > 0 && (
-        <ul className="rows">
-          {(all ? revisions : revisions.slice(0, 10)).map((revision) => {
-            const [color, label] = STATES[revision.state];
-            const when = new Date(Number(revision.createdAt) * 1000);
-            return (
-              <Row
-                key={revision.number}
-                title={when.toLocaleString([], {
-                  dateStyle: "medium",
-                  timeStyle: "short",
-                })}
-                facts={
-                  <>
-                    <Badge color={color}>
-                      {revision === current ? "On the router" : label}
-                    </Badge>
-                    {revision.author && <span>{revision.author}</span>}
-                    {revision.reason && <span>{revision.reason}</span>}
-                  </>
-                }
-              >
-                {revision !== current && (
-                  <Button
-                    variant="subtle"
-                    size="compact-sm"
-                    aria-label={`Compare revision ${revision.number}`}
-                    onClick={() => setShown(revision.number)}
-                  >
-                    Compare
-                  </Button>
-                )}
-              </Row>
-            );
-          })}
-        </ul>
-      )}
+      <List
+        items={all ? revisions : revisions.slice(0, 10)}
+        id={(r) => r.number}
+        title="Applied"
+        name={(r) =>
+          new Date(Number(r.createdAt) * 1000).toLocaleString([], {
+            dateStyle: "medium",
+            timeStyle: "short",
+          })
+        }
+        columns={[
+          {
+            title: "Status",
+            cell: (r) => {
+              const [color, label] = STATES[r.state];
+              return (
+                <Status color={color}>
+                  {r === current ? "On the router" : label}
+                </Status>
+              );
+            },
+          },
+          { title: "By", cell: (r) => r.author },
+          { title: "Note", cell: (r) => r.reason },
+        ]}
+        actions={(r) =>
+          r !== current && (
+            <Button
+              variant="subtle"
+              size="compact-sm"
+              aria-label={`Compare revision ${r.number}`}
+              onClick={() => setShown(r.number)}
+            >
+              Compare
+            </Button>
+          )
+        }
+      />
       {!all && revisions.length > 10 && (
         <Button variant="subtle" onClick={() => setAll(true)}>
           Show all {revisions.length}
@@ -110,7 +112,7 @@ function Restore({
   const { busy, error: failed, run } = useAction();
   const close = () => busy || onClose();
   return (
-    <Dialog title={`Revision ${number}`} wide onClose={close}>
+    <Dialog title={`Revision ${number}`} kind="wide" onClose={close}>
       <Text>
         What would change on the router if you go back to this revision:
       </Text>

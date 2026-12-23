@@ -1,13 +1,11 @@
 import { create } from "@bufbuild/protobuf";
 import {
   Alert,
-  Badge,
+  List as Bullets,
   Button,
   Card,
   EmptyState,
   Group,
-  Code as Inline,
-  List,
   Loader,
   PasswordInput,
   Stack,
@@ -29,9 +27,17 @@ import {
   TailscaleStatusSchema,
   type Tailscale as Wanted,
 } from "../../gen/openwrt_mgmt/agent/v1/agent_pb";
-import { ErrorNotice, FormDialog, Row, Section, useAction } from "../ui";
+import {
+  ErrorNotice,
+  FormDialog,
+  List,
+  Section,
+  Status,
+  useAction,
+} from "../ui";
 import { entries, one } from "./config";
 import { save, type TabProps } from "./Edit";
+import { Facts } from "./System";
 
 const STATES: Record<string, [string, string]> = {
   Running: ["green", "Connected"],
@@ -135,48 +141,30 @@ export function Tailscale({ device, detail, act }: TabProps) {
           }
           action={edit}
         >
-          <ul className="rows">
-            {status.name && (
-              <Row
-                title={status.name}
-                facts={
-                  <>
-                    <span>{status.tailnet}</span>
-                    {status.addresses.map((address) => (
-                      <Inline key={address}>{address}</Inline>
-                    ))}
-                  </>
-                }
-              />
-            )}
-            {wanted && (
-              <Row
-                title="Offers to the tailnet"
-                facts={
-                  <>
-                    {wanted.advertiseRoutes.map((route) => (
-                      <Inline key={route}>{route}</Inline>
-                    ))}
-                    {wanted.advertiseExitNode && <span>Exit node</span>}
-                    {!wanted.advertiseRoutes.length &&
-                      !wanted.advertiseExitNode && (
-                        <span>Only the router itself</span>
-                      )}
-                  </>
-                }
-              />
-            )}
-            {status.version && (
-              <Row title="Version" facts={<span>{status.version}</span>} />
-            )}
-          </ul>
+          <Facts
+            facts={[
+              ["Name", status.name],
+              ["Tailnet", status.tailnet],
+              ["Addresses", status.addresses.join(", ")],
+              [
+                "Offers to the tailnet",
+                wanted &&
+                  ([
+                    ...wanted.advertiseRoutes,
+                    ...(wanted.advertiseExitNode ? ["exit node"] : []),
+                  ].join(", ") ||
+                    "Only the router itself"),
+              ],
+              ["Version", status.version],
+            ]}
+          />
           {status.problems.length > 0 && (
             <Alert color="orange" icon={<IconAlertTriangle size={20} />}>
-              <List size="sm">
+              <Bullets size="sm">
                 {status.problems.map((problem) => (
-                  <List.Item key={problem}>{problem}</List.Item>
+                  <Bullets.Item key={problem}>{problem}</Bullets.Item>
                 ))}
-              </List>
+              </Bullets>
             </Alert>
           )}
           {wanted &&
@@ -191,23 +179,24 @@ export function Tailscale({ device, detail, act }: TabProps) {
 
       {status.peers.length > 0 && (
         <Section title="Other devices in the tailnet">
-          <ul className="rows">
-            {status.peers.map((peer) => (
-              <Row
-                key={peer.address + peer.name}
-                title={peer.name}
-                facts={
-                  <>
-                    <Badge variant="dot" color={peer.online ? "green" : "gray"}>
-                      {peer.online ? "Online" : "Offline"}
-                    </Badge>
-                    <Inline>{peer.address}</Inline>
-                    <span>{peer.os}</span>
-                  </>
-                }
-              />
-            ))}
-          </ul>
+          <List
+            items={status.peers}
+            id={(p) => p.address + p.name}
+            title="Name"
+            name={(p) => p.name}
+            columns={[
+              {
+                title: "Status",
+                cell: (p) => (
+                  <Status color={p.online ? "green" : "gray"}>
+                    {p.online ? "Online" : "Offline"}
+                  </Status>
+                ),
+              },
+              { title: "Address", cell: (p) => p.address },
+              { title: "System", cell: (p) => p.os },
+            ]}
+          />
         </Section>
       )}
 
@@ -228,11 +217,7 @@ function State({ status }: { status: TailscaleStatus }) {
     "gray",
     status.state || "Not running",
   ];
-  return (
-    <Badge variant="dot" color={color}>
-      {label}
-    </Badge>
-  );
+  return <Status color={color}>{label}</Status>;
 }
 
 function Login({ status }: { status: TailscaleStatus }) {
@@ -343,12 +328,14 @@ function TailscaleForm(props: TabProps & { onClose: () => void }) {
         onChange={(advertiseRoutes) => set({ advertiseRoutes })}
       />
       <Switch
+        labelPosition="left"
         label="Offer to be an exit node"
         description="Others in the tailnet can use the internet connection of this router."
         checked={draft.advertiseExitNode}
         onChange={(e) => set({ advertiseExitNode: e.target.checked })}
       />
       <Switch
+        labelPosition="left"
         label="Reach networks that others offer"
         description="Devices in your LAN can use them too."
         checked={draft.acceptRoutes}

@@ -4,12 +4,15 @@ import {
   Button,
   Card,
   CopyButton,
+  Drawer,
   Group,
   Code as Inline,
   Modal,
+  Progress,
   Stack,
   Text,
   Title,
+  VisuallyHidden,
 } from "@mantine/core";
 import { useMediaQuery } from "@mantine/hooks";
 import {
@@ -19,8 +22,11 @@ import {
   IconTrash,
 } from "@tabler/icons-react";
 import {
+  type CSSProperties,
+  createContext,
   type ReactNode,
   type SubmitEvent,
+  useContext,
   useEffect,
   useRef,
   useState,
@@ -42,20 +48,20 @@ export function ErrorNotice({ children }: { children: ReactNode }) {
   );
 }
 
-/** A modal that is open while it is rendered. */
+/** Open while it is rendered: a panel at the side, or a modal in the middle. */
 export function Dialog({
   title,
-  wide,
+  kind,
   onClose,
   children,
 }: {
   title: string;
-  wide?: boolean;
+  kind: "side" | "question" | "wide";
   onClose: () => void;
   children: ReactNode;
 }) {
   const mobile = useIsMobile();
-  // Mantine only gives the focus back if a modal closes before it goes away.
+  // Mantine only gives the focus back if a dialog closes before it goes away.
   const [opener] = useState(() => document.activeElement);
   useEffect(
     () => () => {
@@ -64,25 +70,21 @@ export function Dialog({
     },
     [opener],
   );
-  return (
-    <Modal
-      opened
-      centered
-      onClose={onClose}
-      size={wide ? "xl" : "md"}
-      fullScreen={mobile}
-      radius={mobile ? 0 : undefined}
-      returnFocus={false}
-      closeButtonProps={{ "aria-label": "Close" }}
-      title={
-        <Text span fw={650} size="lg">
-          {title}
-        </Text>
-      }
-    >
-      <Stack gap="md">{children}</Stack>
-    </Modal>
-  );
+  const common = {
+    opened: true,
+    onClose,
+    returnFocus: false,
+    closeButtonProps: { "aria-label": "Close" },
+    title: (
+      <Text span fw={600} size="lg">
+        {title}
+      </Text>
+    ),
+    children: <Stack gap="md">{children}</Stack>,
+  };
+  if (kind === "side" || (mobile && kind === "wide"))
+    return <Drawer {...common} position="right" size={mobile ? "100%" : 420} />;
+  return <Modal {...common} centered size={kind === "wide" ? "xl" : "md"} />;
 }
 
 /** The buttons at the end of a dialog. */
@@ -120,7 +122,7 @@ export function FormDialog({
     if (await run(() => act(what))) onSaved();
   };
   return (
-    <Dialog title={title} onClose={close}>
+    <Dialog title={title} kind={danger ? "question" : "side"} onClose={close}>
       <form
         onSubmit={(event: SubmitEvent) => {
           event.preventDefault();
@@ -280,7 +282,7 @@ export function Header({
             ‹ {back.label}
           </Text>
         )}
-        <Title order={1} size="h2">
+        <Title order={1} size="xl">
           {title}
         </Title>
         {about && (
@@ -307,11 +309,11 @@ export function Section({
   children?: ReactNode;
 }) {
   return (
-    <Card component="section">
-      <Stack gap="md">
+    <Card component="section" className="section">
+      <Stack gap="sm">
         <Group justify="space-between" align="flex-start" gap="sm">
           <div style={{ flex: "1 1 170px" }}>
-            <Title order={2} size="h4">
+            <Title order={2} size="md">
               {title}
             </Title>
             {about && (
@@ -328,34 +330,196 @@ export function Section({
   );
 }
 
-/** Something in the list of a section. */
-export function Row({
-  icon,
+export type Column<T> = { title: string; cell: (item: T) => ReactNode };
+
+/** A table that turns into a list on small screens. */
+export function List<T>({
+  items,
+  id,
   title,
-  facts,
+  name,
+  icon,
+  badge,
+  columns = [],
+  actions,
+  href,
+  onOpen,
   removed,
-  children,
 }: {
-  icon?: ReactNode;
-  title: ReactNode;
-  facts?: ReactNode;
-  removed?: boolean;
-  /** Buttons. */
-  children?: ReactNode;
+  items: T[];
+  id: (item: T) => string | bigint | number;
+  /** Of the first column. */
+  title: string;
+  name: (item: T) => string;
+  icon?: (item: T) => ReactNode;
+  /** Next to the name. */
+  badge?: (item: T) => ReactNode;
+  columns?: Column<T>[];
+  actions?: (item: T) => ReactNode;
+  /** Where a row leads. */
+  href?: (item: T) => string;
+  /** Edits the item, unless this is undefined for it. */
+  onOpen?: (item: T) => (() => void) | undefined;
+  removed?: (item: T) => boolean;
 }) {
+  const canEdit = useContext(CanEdit);
+  if (items.length === 0) return null;
   return (
-    <li className={removed ? "row-removed" : undefined}>
-      {icon}
-      <div className="row-main">
-        <Text component="div" fw={550}>
-          {title}
-        </Text>
-        {facts && <div className="row-facts">{facts}</div>}
-      </div>
-      {children}
-    </li>
+    <div className="list-box">
+      <table className="list">
+        <thead>
+          <tr>
+            <th>{title}</th>
+            {columns.map((c) => (
+              <th key={c.title}>{c.title}</th>
+            ))}
+            {actions && (
+              <th>
+                <VisuallyHidden>Actions</VisuallyHidden>
+              </th>
+            )}
+          </tr>
+        </thead>
+        <tbody>
+          {items.map((item) => {
+            const text = name(item);
+            const open = canEdit ? onOpen?.(item) : undefined;
+            return (
+              // The name does the same for keyboards and screen readers.
+              <tr
+                key={id(item)}
+                data-removed={removed?.(item) || undefined}
+                data-open={href || open ? true : undefined}
+                onClick={(event) => {
+                  // Links and buttons in it do their own thing.
+                  if (
+                    (event.target as Element).closest("a, button, label, input")
+                  )
+                    return;
+                  if (href) location.hash = href(item);
+                  else open?.();
+                }}
+              >
+                <td className="list-name">
+                  <div>
+                    {icon && <span className="list-icon">{icon(item)}</span>}
+                    {href ? (
+                      <a href={href(item)}>{text}</a>
+                    ) : open ? (
+                      <button
+                        type="button"
+                        aria-label={`Edit ${text}`}
+                        onClick={open}
+                      >
+                        {text}
+                      </button>
+                    ) : (
+                      <span className="list-text">{text}</span>
+                    )}
+                    {badge?.(item)}
+                  </div>
+                </td>
+                {columns.map((c) => (
+                  <td key={c.title} data-label={c.title}>
+                    {c.cell(item)}
+                  </td>
+                ))}
+                {actions && (
+                  <td className="list-actions">
+                    <div>{actions(item)}</div>
+                  </td>
+                )}
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
   );
 }
+
+/** Whether the user may change things. The server checks it too. */
+export const CanEdit = createContext(false);
+
+/** A colored dot and what it means. */
+export const Status = ({
+  color,
+  children,
+}: {
+  color: string;
+  children: ReactNode;
+}) => (
+  <span
+    className="status"
+    style={{ "--color": `var(--mantine-color-${color}-6)` } as CSSProperties}
+  >
+    {children}
+  </span>
+);
+
+/** Numbers next to each other. */
+export const Stats = ({ children }: { children: ReactNode }) => (
+  <Card className="stats" padding={0}>
+    {children}
+  </Card>
+);
+
+export function Stat({
+  label,
+  value,
+  about,
+  share,
+}: {
+  label: string;
+  value: ReactNode;
+  about?: ReactNode;
+  /** From 0 to 1, for things that can run out. */
+  share?: number;
+}) {
+  return (
+    <div>
+      <Text size="xs" c="dimmed">
+        {label}
+      </Text>
+      <Group gap={6} align="baseline" wrap="nowrap">
+        <Text fz={20} fw={600} lh={1.4} className="number">
+          {value}
+        </Text>
+        {about && (
+          <Text size="xs" c="dimmed" truncate>
+            {about}
+          </Text>
+        )}
+      </Group>
+      {share !== undefined && <Share label={label} value={share} />}
+    </div>
+  );
+}
+
+/** Turns to a warning color when there is little left. */
+export const Share = ({ label, value }: { label: string; value: number }) => (
+  <Progress
+    aria-label={label}
+    size={4}
+    mt={4}
+    value={value * 100}
+    color={value > 0.9 ? "red" : value > 0.75 ? "orange" : "brand"}
+  />
+);
+
+/** Stays in view while there is something to apply. */
+export const ChangeBar = ({
+  text,
+  onReview,
+}: {
+  text: string;
+  onReview: () => void;
+}) => (
+  <div className="change-bar edits" role="status">
+    <Status color="orange">{text}</Status>
+    <Button onClick={onReview}>Review changes</Button>
+  </div>
+);
 
 /** An icon that says what it does to a screen reader and on hover. */
 export function IconButton({

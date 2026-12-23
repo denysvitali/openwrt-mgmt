@@ -163,7 +163,7 @@ current values for alerts.
 
 A React app in TypeScript, built with Vite and included in the server binary, so there is still one thing to deploy.
 Its API is protobuf over plain HTTP: one schema gives both sides their types. The page polls every few seconds.
-Mantine draws it, with charts of our own and no other library for routes or state. On phones, the navigation is at the bottom and dialogs fill the screen. People log in with Google, or with one password if that is not set up.
+Mantine draws it, with charts of our own and no other library for routes or state. It is dense and calm like UniFi: a narrow rail of icons, tables, a panel at the side to edit, a bar for what is waiting to be applied, gray with one blue. On phones, the navigation is at the bottom, rows show their facts below the name, and dialogs fill the screen. People log in with Google, or with one password if that is not set up.
 
 ### Access
 

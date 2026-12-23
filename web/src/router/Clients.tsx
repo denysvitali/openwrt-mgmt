@@ -1,5 +1,5 @@
 import { create } from "@bufbuild/protobuf";
-import { Badge, Code as Inline, TextInput, ThemeIcon } from "@mantine/core";
+import { TextInput } from "@mantine/core";
 import {
   IconDeviceDesktop,
   IconPin,
@@ -17,7 +17,14 @@ import {
 import * as api from "../api";
 import { band, bytes, duration } from "../format";
 import { ReservationForm } from "../Site";
-import { ErrorNotice, IconButton, Row, Section, useAction } from "../ui";
+import {
+  ErrorNotice,
+  IconButton,
+  List,
+  Section,
+  Status,
+  useAction,
+} from "../ui";
 import type { TabProps } from "./Edit";
 
 type Client = {
@@ -74,11 +81,7 @@ function Signal({ dbm }: { dbm: number }) {
       : dbm > -75
         ? (["orange", IconWifi2] as const)
         : (["red", IconWifi1] as const);
-  return (
-    <ThemeIcon variant="light" color={color} size="lg">
-      <Icon size={18} />
-    </ThemeIcon>
-  );
+  return <Icon size={18} color={`var(--mantine-color-${color}-6)`} />;
 }
 
 export function Clients(props: TabProps) {
@@ -129,58 +132,55 @@ export function Clients(props: TabProps) {
           onChange={(e) => setSearch(e.target.value)}
         />
       )}
-      {shown.length > 0 && (
-        <ul className="rows">
-          {shown.map((client) => {
-            const { mac, ip, hostname, wifi, device: port } = client;
-            return (
-              <Row
-                key={mac}
-                icon={
-                  wifi ? (
-                    <Signal dbm={wifi.signal} />
-                  ) : (
-                    <ThemeIcon variant="light" color="gray" size="lg">
-                      <IconDeviceDesktop size={18} />
-                    </ThemeIcon>
-                  )
-                }
-                title={hostname || ip || mac}
-                facts={
-                  <>
-                    {ip && <Inline>{ip}</Inline>}
-                    <Inline>{mac}</Inline>
-                    {wifi ? (
-                      <>
-                        <span>{wifi.name}</span>
-                        <span>{wifi.signal} dBm</span>
-                        <span>
-                          ↓ {bytes(wifi.down)} ↑ {bytes(wifi.up)}
-                        </span>
-                        <span>for {duration(wifi.secs)}</span>
-                      </>
-                    ) : port ? (
-                      <span>{port}</span>
-                    ) : (
-                      <Badge color="gray">Was here</Badge>
-                    )}
-                  </>
-                }
-              >
-                {ip && /^\d+\./.test(ip) && (
-                  <IconButton
-                    label={`Fix the address of ${hostname || mac}`}
-                    disabled={busy}
-                    onClick={() => reserve(client)}
-                  >
-                    <IconPin size={18} />
-                  </IconButton>
-                )}
-              </Row>
-            );
-          })}
-        </ul>
-      )}
+      <List
+        items={shown}
+        id={(c) => c.mac}
+        title="Name"
+        name={(c) => c.hostname || c.ip || c.mac}
+        icon={(c) =>
+          c.wifi ? (
+            <Signal dbm={c.wifi.signal} />
+          ) : (
+            <IconDeviceDesktop size={18} />
+          )
+        }
+        columns={[
+          {
+            title: "Connection",
+            cell: ({ wifi, device }) =>
+              wifi ? (
+                `${wifi.name}, ${wifi.signal} dBm`
+              ) : device ? (
+                `Cable, ${device}`
+              ) : (
+                <Status color="gray">Was here</Status>
+              ),
+          },
+          { title: "IP address", cell: (c) => c.ip },
+          { title: "MAC address", cell: (c) => c.mac },
+          {
+            title: "Traffic",
+            cell: ({ wifi }) =>
+              wifi && `↓ ${bytes(wifi.down)} ↑ ${bytes(wifi.up)}`,
+          },
+          {
+            title: "Connected for",
+            cell: ({ wifi }) => wifi && duration(wifi.secs),
+          },
+        ]}
+        actions={(client) =>
+          client.ip &&
+          /^\d+\./.test(client.ip) && (
+            <IconButton
+              label={`Fix the address of ${client.hostname || client.mac}`}
+              disabled={busy}
+              onClick={() => reserve(client)}
+            >
+              <IconPin size={18} />
+            </IconButton>
+          )
+        }
+      />
       {reserving && (
         <ReservationForm
           id={device.siteId}
