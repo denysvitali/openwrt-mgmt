@@ -179,7 +179,9 @@ export function Tailscale({ device, detail, act }: TabProps) {
               ],
               [
                 "Version",
-                status.small ? `${status.version}, small build` : status.version,
+                status.small
+                  ? `${status.version}, small build`
+                  : status.version,
               ],
               [
                 "Stored in",
