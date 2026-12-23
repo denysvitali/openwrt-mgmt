@@ -24,8 +24,10 @@ const INSTALL: Duration = Duration::from_secs(600);
 const DISK_SIZE: u64 = 192 * 1024 * 1024;
 /// QEMU's user network shows the host's localhost under this address.
 const HOST: &str = "10.0.2.2";
-/// What `mise run e2e` builds to upgrade to, as if it came after release 99.0.0.
-const ROLLING: &str = "99.0.0.1";
+/// What `mise run e2e` calls this build, as if it was a release.
+const RELEASE: &str = "98.0.0";
+/// The same agent once more, as if it came after that release.
+const ROLLING: &str = "98.0.0.1";
 
 #[test]
 #[ignore = "needs QEMU and an image, use `mise run e2e`"]
@@ -43,16 +45,32 @@ fn router_survives_bad_config_and_power_loss() {
     let server = FakeServer::start(HOST);
     let mut vm = boot();
     assert!(vm.run("mount").contains("overlayfs:/overlay on / "));
-    install(&mut vm, &root, &server);
+    // The last real release, as on the routers that this build has to reach.
+    let old = std::env::var("RELEASED").expect("`mise run e2e` sets it");
+    install(&mut vm, &root, &server, &old);
     // Until the first boot is finished, OpenWrt discards the overlay on the next one.
     vm.eventually("[ \"$(readlink /overlay/.fs_state)\" = 2 ]");
     vm.run("poweroff");
     vm.process.wait().unwrap();
 
     let mut vm = boot();
+    let is_installed = |v: &str| format!("apk info -v | grep -x openwrt-mgmt-agent-{v}-r1");
+    let settled = "[ ! -f /etc/openwrt-mgmt/fallback.apk ]";
     let online = server.wait_for(APPLY, |s| s.pending_revision.is_none());
-    assert_eq!(online.applied_revision, 0);
-    let report = server.wait_for_report(APPLY, |_| true);
+    assert_eq!((online.applied_revision, online.agent_version), (0, old));
+    server.desire(apply(1, false), true);
+    server.wait_for(APPLY, |s| s.applied_revision == 1);
+    server.upgrade(RELEASE);
+    vm.eventually(&format!("{} && {settled}", is_installed(RELEASE)));
+    vm.ok("[ ! -f /etc/openwrt-mgmt/upgrade-failed ]");
+    let upgraded = server.wait_for(APPLY, |s| s.agent_version == RELEASE);
+    assert_eq!(upgraded.applied_revision, 1);
+
+    let version = format!("{RELEASE}-r1");
+    let report = server.wait_for_report(APPLY, |r| {
+        let mut packages = r.packages.iter();
+        packages.any(|p| p.name == "openwrt-mgmt-agent" && p.version == version)
+    });
     assert_eq!(report.lan_device, "br-lan");
     assert_eq!(report.lan_address, "192.168.1.1/24");
     assert_eq!(report.uplink_device, "eth1");
@@ -60,12 +78,12 @@ fn router_survives_bad_config_and_power_loss() {
 
     // OpenWrt accepts what the real server makes of an admin's settings.
     let guests = Apply {
-        revision: 1,
+        revision: 2,
         packages: guest_network(&report),
         ..Default::default()
     };
     server.desire(guests, true);
-    server.wait_for(APPLY, |s| s.applied_revision == 1);
+    server.wait_for(APPLY, |s| s.applied_revision == 2);
     vm.eventually("ifstatus mg1 | grep '\"up\": true'");
     assert!(vm.run("ip addr show br-mg1").contains("10.0.20.1/24"));
     vm.ok("ls /sys/class/net/br-mg1/brif | grep br-lan.20");
@@ -82,8 +100,8 @@ fn router_survives_bad_config_and_power_loss() {
     let network = vm.run("cat /etc/config/network");
 
     // A harmless change stays, and what is no longer wanted goes.
-    server.desire(apply(5, false), true);
-    server.wait_for(APPLY, |s| s.applied_revision == 5);
+    server.desire(apply(6, false), true);
+    server.wait_for(APPLY, |s| s.applied_revision == 6);
     vm.ok("! uci show | grep -E '\\.mg[a-z]*1'");
     assert!(vm.run("uci get network.guest.ipaddr").contains("10.99.0.1"));
     assert!(vm.run("ifstatus guest").contains("\"up\": true"));
@@ -95,35 +113,28 @@ fn router_survives_bad_config_and_power_loss() {
     // An upgrade keeps the settings and restarts the agent.
     let settings = vm.run("cat /etc/config/openwrt-mgmt");
     let old = vm.run("pidof openwrt-mgmt-agent");
-    vm.add_package(&root, 2);
+    vm.add_package(package(&root, RELEASE, 2));
     vm.ok("apk info -v | grep -x 'openwrt-mgmt-agent-.*-r2'");
     assert_eq!(vm.run("cat /etc/config/openwrt-mgmt"), settings);
     vm.eventually("pidof openwrt-mgmt-agent");
     assert_ne!(vm.run("pidof openwrt-mgmt-agent"), old);
 
-    // The agent upgrades itself, and goes back if the new one is not what it should be.
-    let version = env!("CARGO_PKG_VERSION");
-    vm.ok(&format!(
-        "uci set openwrt-mgmt.agent.releases=http://{HOST}:{}; uci commit openwrt-mgmt",
-        serve_releases(&root)
-    ));
-    vm.ok("/etc/init.d/openwrt-mgmt restart");
-    let is_installed = |v: &str| format!("apk info -v | grep -x openwrt-mgmt-agent-{v}-r1");
-    let settled = "[ ! -f /etc/openwrt-mgmt/fallback.apk ]";
-    server.upgrade("99.0.1");
+    // The agent goes back if a new one is not what it should be.
+    vm.eventually("logread -e openwrt-mgmt | tail -n 5 | grep connected");
+    server.upgrade("99.0.0");
     vm.eventually(&is_installed(ROLLING));
-    vm.eventually(&is_installed(version));
+    vm.eventually(&is_installed(RELEASE));
     vm.eventually(settled);
-    vm.ok("grep -x 99.0.1 /etc/openwrt-mgmt/upgrade-failed");
+    vm.ok("grep -x 99.0.0 /etc/openwrt-mgmt/upgrade-failed");
     vm.eventually("logread -e openwrt-mgmt | tail -n 5 | grep connected");
 
     // The same if the power is cut before that is clear.
-    server.upgrade("99.0.1");
+    server.upgrade("99.0.0");
     vm.eventually(&is_installed(ROLLING));
     vm.run("sync");
     drop(vm);
     let mut vm = boot();
-    vm.ok(&is_installed(version));
+    vm.ok(&is_installed(RELEASE));
     vm.ok(settled);
 
     vm.eventually("logread -e openwrt-mgmt | grep connected");
@@ -133,15 +144,12 @@ fn router_survives_bad_config_and_power_loss() {
     // It looks once a second, so a quick one can be missed.
     let steps = server.upgrade_steps();
     assert!(steps.contains(&UpgradeStep::Installing), "{steps:?}");
-    assert_eq!(
-        vm.run("cat /etc/config/openwrt-mgmt | grep -v releases"),
-        settings
-    );
+    assert_eq!(vm.run("cat /etc/config/openwrt-mgmt"), settings);
 
     // Losing WAN is reverted, although the server would confirm.
-    server.desire(apply(6, true), true);
+    server.desire(apply(7, true), true);
     let failure = server.wait_for(APPLY, |s| s.last_failure.is_some());
-    assert_eq!(failure.applied_revision, 5);
+    assert_eq!(failure.applied_revision, 6);
     assert_eq!(
         failure.last_failure.unwrap().kind(),
         FailureKind::RolledBack
@@ -153,12 +161,12 @@ fn router_survives_bad_config_and_power_loss() {
     );
 
     // The same, with the power cut while the bad config is live.
-    server.desire(apply(7, true), true);
+    server.desire(apply(8, true), true);
     vm.wait_until_wan_is_cut();
     drop(vm);
     let mut vm = boot();
     let failure = server.wait_for(APPLY, |s| {
-        s.last_failure.as_ref().is_some_and(|f| f.revision == 7)
+        s.last_failure.as_ref().is_some_and(|f| f.revision == 8)
     });
     assert_eq!(
         failure.last_failure.unwrap().kind(),
@@ -179,7 +187,7 @@ fn router_survives_bad_config_and_power_loss() {
     assert!(added.trim_start().starts_with("config interface 'guest'"));
 
     // Removing the agent does not leave an unconfirmed config behind.
-    server.desire(apply(8, true), true);
+    server.desire(apply(9, true), true);
     vm.wait_until_wan_is_cut();
     vm.ok("apk del openwrt-mgmt-agent");
     assert!(vm.run("uci get network.wan.proto").contains("dhcp"));
@@ -210,9 +218,6 @@ fn describes_the_router(report: &Report) {
         .find(|s| s.name == "dnsmasq")
         .unwrap();
     assert!(dnsmasq.enabled && dnsmasq.running);
-    let version = concat!(env!("CARGO_PKG_VERSION"), "-r1");
-    let agent = (report.packages.iter()).find(|p| p.name == "openwrt-mgmt-agent");
-    assert_eq!(agent.unwrap().version, version);
     assert_eq!(report.config.len(), 4);
 }
 
@@ -245,7 +250,7 @@ fn changes_own_config(vm: &mut Vm, server: &FakeServer, report: &Report) {
     let lan = find("network", &|s| s.name == "lan");
     let system = find("system", &|s| s.r#type == "system");
     let own = Apply {
-        revision: 2,
+        revision: 3,
         packages: vec![
             package(
                 "firewall",
@@ -266,7 +271,7 @@ fn changes_own_config(vm: &mut Vm, server: &FakeServer, report: &Report) {
         ..Default::default()
     };
     server.desire(own, true);
-    server.wait_for(APPLY, |s| s.applied_revision == 2);
+    server.wait_for(APPLY, |s| s.applied_revision == 3);
     vm.eventually(
         "nft list chain inet fw4 input_wan | grep -A1 icmp | grep Allow-Ping | grep drop",
     );
@@ -282,7 +287,7 @@ fn changes_own_config(vm: &mut Vm, server: &FakeServer, report: &Report) {
 /// With the real thing, up to where someone would have to log in.
 fn sets_up_tailscale(vm: &mut Vm, server: &FakeServer) {
     let with = Apply {
-        revision: 3,
+        revision: 4,
         tailscale: Some(Tailscale {
             hostname: "attic".into(),
             advertise_routes: vec!["192.168.7.0/24".into()],
@@ -305,11 +310,11 @@ fn sets_up_tailscale(vm: &mut Vm, server: &FakeServer) {
     vm.ok("ls /etc/rc.d/S*tailscale");
 
     let without = Apply {
-        revision: 4,
+        revision: 5,
         ..Default::default()
     };
     server.desire(without, true);
-    server.wait_for(APPLY, |s| s.applied_revision == 4);
+    server.wait_for(APPLY, |s| s.applied_revision == 5);
     vm.eventually("! pidof tailscaled && ! ls /etc/rc.d/S*tailscale");
     vm.eventually("grep -x off /etc/openwrt-mgmt/tailscale");
 }
@@ -363,37 +368,54 @@ fn apply(revision: u64, cut_wan: bool) -> Apply {
     }
 }
 
-fn install(vm: &mut Vm, root: &Path, server: &FakeServer) {
+fn install(vm: &mut Vm, root: &Path, server: &FakeServer, version: &str) {
     // The first boot formats the overlay, and the network is up long after the prompt.
     vm.download("/etc/mgmt-ca.pem", server.ca_pem.clone().into_bytes());
     // Where the README sends people to pick a package.
     vm.ok("grep -x x86_64 /etc/apk/arch");
-    vm.add_package(root, 1);
+    vm.add_package(package(root, version, 1));
     vm.ok("uci set openwrt-mgmt.agent.enabled=1");
     vm.ok("uci set openwrt-mgmt.agent.ca=/etc/mgmt-ca.pem");
     vm.ok(&format!(
         "uci set openwrt-mgmt.agent.url=wss://{HOST}:{}/",
         server.port
     ));
+    vm.ok(&format!(
+        "uci set openwrt-mgmt.agent.releases=http://{HOST}:{}",
+        serve_releases(root, version)
+    ));
     vm.ok("uci commit openwrt-mgmt");
 }
 
-/// The current version, the next one, and one that contains the wrong agent.
-fn serve_releases(root: &Path) -> u16 {
-    let version = env!("CARGO_PKG_VERSION");
+/// What `mise run e2e` built, or downloaded.
+fn package(root: &Path, version: &str, release: u32) -> Vec<u8> {
+    let dir = match version {
+        RELEASE | ROLLING => "target/dist",
+        _ => ".cache/openwrt",
+    };
+    let name = format!("openwrt-mgmt-agent-{version}-r{release}-x86_64.apk");
+    fs::read(root.join(dir).join(name)).unwrap()
+}
+
+/// The version a router has, this build, the next one, and one that contains the
+/// wrong agent.
+fn serve_releases(root: &Path, old: &str) -> u16 {
     let mut files = HashMap::new();
-    for (dir, sums_file, name, content) in [
-        (&*format!("v{version}"), "SHA256SUMS", version, version),
-        ("rolling", "SHA256SUMS-99.0.0.1", ROLLING, ROLLING),
-        ("v99.0.1", "SHA256SUMS", "99.0.1", ROLLING),
+    for (dir, sums, name, content) in [
+        (format!("v{old}"), "SHA256SUMS", old, old),
+        (format!("v{RELEASE}"), "SHA256SUMS", RELEASE, RELEASE),
+        ("rolling".into(), "SHA256SUMS-98.0.0.1", ROLLING, ROLLING),
+        ("v99.0.0".into(), "SHA256SUMS", "99.0.0", ROLLING),
     ] {
-        let file = |version| format!("openwrt-mgmt-agent-{version}-r1-x86_64.apk");
-        let package = fs::read(root.join("target/dist").join(file(content))).unwrap();
+        let name = format!("openwrt-mgmt-agent-{name}-r1-x86_64.apk");
+        let package = package(root, content, 1);
         let hash = ring::digest::digest(&ring::digest::SHA256, &package);
         let hash: String = hash.as_ref().iter().map(|b| format!("{b:02x}")).collect();
-        let sums = format!("{hash}  {}\n", file(name));
-        files.insert(format!("/{dir}/{sums_file}"), sums.into_bytes());
-        files.insert(format!("/{dir}/{}", file(name)), package);
+        files.insert(
+            format!("/{dir}/{sums}"),
+            format!("{hash}  {name}\n").into_bytes(),
+        );
+        files.insert(format!("/{dir}/{name}"), package);
     }
     serve(files)
 }
@@ -536,10 +558,7 @@ impl Vm {
     }
 
     /// Installs the agent, or upgrades it.
-    fn add_package(&mut self, root: &Path, release: u32) {
-        let version = env!("CARGO_PKG_VERSION");
-        let name = format!("openwrt-mgmt-agent-{version}-r{release}-x86_64.apk");
-        let package = fs::read(root.join("target/dist").join(name)).unwrap();
+    fn add_package(&mut self, package: Vec<u8>) {
         self.download("/tmp/agent.apk", package);
         self.ok("apk add --allow-untrusted /tmp/agent.apk");
     }

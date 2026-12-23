@@ -20,7 +20,7 @@ mise run web                # build the portal, needed before a plain `cargo bui
 mise run test               # needs Postgres in DATABASE_URL, with a role that may create databases
 mise run agent build x86_64 # or mips, mipsel, aarch64, armv7
 mise run image              # build the server image and check that it starts, needs Docker
-mise run e2e                # OpenWrt in QEMU: lose WAN, lose power, recover
+mise run e2e                # OpenWrt in QEMU: upgrade the last release, lose WAN, lose power, recover
 ```
 
 For a database: `docker run -d -p 5432:5432 -e POSTGRES_PASSWORD=postgres postgres:18-alpine`, then

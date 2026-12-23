@@ -19,8 +19,15 @@ fetch squashfs-rootfs.img.gz 31e57a8288e8a5c97d0e6305cadde4f718a7ecd1571f3d2025f
 # The image carries trailing metadata that gzip warns about (exit code 2).
 gunzip -c "$cache/rootfs.img.gz" >"$cache/rootfs.img" || [ $? -eq 2 ]
 
-# By hand from the first to the second, by the agent itself to the third.
-mise run agent package x86_64 1
-mise run agent package x86_64 2
-AGENT_VERSION=99.0.0.1 mise run agent package x86_64
-cargo test --locked -p openwrt-mgmt-e2e --test vm -- --ignored --nocapture
+# Routers with the last release have to be able to upgrade themselves to this build.
+releases=https://github.com/denysvitali/openwrt-mgmt/releases
+RELEASED=$(curl -fsSL "$releases/latest/download/SHA256SUMS" |
+  sed -n 's/.*  openwrt-mgmt-agent-\(.*\)-r1-x86_64\.apk$/\1/p')
+package=openwrt-mgmt-agent-$RELEASED-r1-x86_64.apk
+curl -fsSL -o "$cache/$package" "$releases/download/v$RELEASED/$package"
+
+# From the first to the second by hand, to the third by the agent itself.
+AGENT_VERSION=98.0.0 mise run agent package x86_64 1
+AGENT_VERSION=98.0.0 mise run agent package x86_64 2
+AGENT_VERSION=98.0.0.1 mise run agent package x86_64
+RELEASED=$RELEASED cargo test --locked -p openwrt-mgmt-e2e --test vm -- --ignored --nocapture
