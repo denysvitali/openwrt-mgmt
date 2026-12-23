@@ -49,4 +49,4 @@ description = "Run the tests on this machine"
 depends = ["web"]
 # The tests with a database share 20 connections, which runs out with more.
 env = { RUST_TEST_THREADS = "4" }
-run = "cargo test --workspace --locked"
+run = ["cd web && node --test", "cargo test --workspace --locked"]

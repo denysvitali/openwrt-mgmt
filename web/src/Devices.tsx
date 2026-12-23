@@ -448,7 +448,11 @@ export function RemoveRouter({
       save={`${verb} router`}
       danger
       act={act}
-      action={() => api.remove(device.id)}
+      action={async () => {
+        await api.remove(device.id);
+        // Its page is gone.
+        if (device.approved) location.hash = "#routers";
+      }}
       onClose={onClose}
       onSaved={onClose}
     >

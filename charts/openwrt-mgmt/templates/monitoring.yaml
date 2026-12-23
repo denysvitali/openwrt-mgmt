@@ -5,6 +5,8 @@
 {{- end }}
 {{- $job := printf "%s/%s" $.Release.Namespace $.Release.Name }}
 {{- $page := printf "https://%s/#routers/{{ $labels.id }}" $.Values.hostname }}
+{{- /* People can belong to several. */}}
+{{- $org := "?org={{ $labels.org | urlquery }}" }}
 apiVersion: monitoring.coreos.com/v1
 kind: PodMonitor
 metadata:
@@ -41,21 +43,21 @@ spec:
             severity: warning
           annotations:
             summary: {{ `{{ $labels.router }} in {{ $labels.site }} is offline` | quote }}
-            description: {{ printf "The router has not been connected for 10 minutes. %s" $page | quote }}
+            description: {{ printf "The router has not been connected for 10 minutes. %s%s" $page $org | quote }}
         - alert: OpenWrtConfigFailed
           expr: max by (id, org, site, router) (openwrt_mgmt_router_config_failed{job="{{ $job }}"}) == 1
           labels:
             severity: warning
           annotations:
             summary: {{ `A change did not work on {{ $labels.router }} in {{ $labels.site }}` | quote }}
-            description: {{ printf "The router kept its old config, or went back to it. The reason is on its page. %s" $page | quote }}
+            description: {{ printf "The router kept its old config, or went back to it. The reason is on its page. %s%s" $page $org | quote }}
         - alert: OpenWrtClientsMissing
           expr: max by (id, org, site, router) (openwrt_mgmt_router_missing_clients{job="{{ $job }}"}) > 0
           labels:
             severity: warning
           annotations:
             summary: {{ `Nothing came back to the Wi-Fi of {{ $labels.router }} in {{ $labels.site }}` | quote }}
-            description: {{ printf "There were {{ $value }} devices on it before the last change. They may need another password, or the config from before. %s/history" $page | quote }}
+            description: {{ printf "There were {{ $value }} devices on it before the last change. They may need another password, or the config from before. %s/history%s" $page $org | quote }}
         # The server tries again every 10 minutes, and it does not count as failed meanwhile.
         - alert: OpenWrtAgentUpdateFailed
           expr: max by (id, org, site, router) (openwrt_mgmt_router_agent_update_failing_seconds{job="{{ $job }}"}) > 3600
@@ -63,7 +65,7 @@ spec:
             severity: warning
           annotations:
             summary: {{ `The agent of {{ $labels.router }} in {{ $labels.site }} cannot be updated` | quote }}
-            description: {{ printf "The router keeps its old agent, and other routers may wait for it. The reason is on its page. %s" $page | quote }}
+            description: {{ printf "The router keeps its old agent, and other routers may wait for it. The reason is on its page. %s%s" $page $org | quote }}
         # After an outage of the server, routers need a moment to connect.
         - alert: OpenWrtAgentUpdateSilent
           expr: max by (id, org, site, router) (openwrt_mgmt_router_agent_update_silent{job="{{ $job }}"}) == 1
@@ -72,7 +74,7 @@ spec:
             severity: warning
           annotations:
             summary: {{ `{{ $labels.router }} in {{ $labels.site }} did not come back after an agent update` | quote }}
-            description: {{ printf "It was not seen since it was told to update, so the other routers keep their agents until it is back. %s" $page | quote }}
+            description: {{ printf "It was not seen since it was told to update, so the other routers keep their agents until it is back. %s%s" $page $org | quote }}
         - alert: OpenWrtRouterHot
           expr: max by (id, org, site, router) (openwrt_mgmt_router_temperature_celsius{job="{{ $job }}"}) > 100
           for: 15m
@@ -80,7 +82,7 @@ spec:
             severity: warning
           annotations:
             summary: {{ `{{ $labels.router }} in {{ $labels.site }} is {{ $value }} °C hot` | quote }}
-            description: {{ printf "Chips slow down at about 105 °C to protect themselves. %s" $page | quote }}
+            description: {{ printf "Chips slow down at about 105 °C to protect themselves. %s%s" $page $org | quote }}
         # The average, because a minute has only 30 pings.
         - alert: OpenWrtPacketLoss
           expr: max by (id, org, site, router) (avg_over_time(openwrt_mgmt_router_packet_loss_ratio{job="{{ $job }}"}[15m])) > 0.1
@@ -89,7 +91,7 @@ spec:
             severity: warning
           annotations:
             summary: {{ `{{ $labels.router }} in {{ $labels.site }} loses {{ $value | humanizePercentage }} of its packets` | quote }}
-            description: {{ printf "All that the router pings on the internet is affected, so its own connection is bad. %s" $page | quote }}
+            description: {{ printf "All that the router pings on the internet is affected, so its own connection is bad. %s%s" $page $org | quote }}
         - alert: OpenWrtMgmtDown
           expr: absent(up{job="{{ $job }}"} == 1)
           for: 10m

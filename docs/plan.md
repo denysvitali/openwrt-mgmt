@@ -260,6 +260,9 @@ A React app in TypeScript, built with Vite and included in the server binary, so
 Its API is protobuf over plain HTTP: one schema gives both sides their types. The page polls every few seconds.
 Mantine draws it, with charts of our own and no other library for routes or state. It is dense and calm like UniFi: a narrow rail of icons, tables, a panel at the side to edit, a bar for what is waiting to be applied, gray with one blue. On phones, the navigation is at the bottom, rows show their facts below the name, and dialogs fill the screen. People log in with Google, or with one password if that is not set up.
 
+The view is in the hash of the URL, also through a login with Google, and only what `view.ts` can parse is ever opened. Links from alerts name the
+org, as people can belong to several. What is not in the org looks the same whether it exists elsewhere or not.
+
 ### Access
 
 - An `invitation` is for an address, an `account` for a person, known by Google's id. Only a login with the address, after it was invited,
@@ -315,7 +318,7 @@ also works on an emulated big-endian MIPS with 128 MB of RAM and 8 MB of JFFS2, 
 
 ## Testing
 
-- Portal: type checks and API tests in CI. No browser test in CI yet.
+- Portal: type checks, API tests and a few unit tests (`web/tests`) in CI. No browser test in CI yet.
 - Renderer: golden files, settings in and UCI out.
 - Transaction: fault injection at every step, in CI against an OpenWrt VM.
 - Wi-Fi: simulated radios on the VM show what the tools print. Drivers need real hardware.

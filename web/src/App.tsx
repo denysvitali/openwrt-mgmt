@@ -24,6 +24,7 @@ import {
   IconLock,
   IconLogout,
   IconMapPin,
+  IconMapPinOff,
   IconRouter,
   IconSettings,
 } from "@tabler/icons-react";
@@ -34,7 +35,6 @@ import {
   useEffect,
   useRef,
   useState,
-  useSyncExternalStore,
 } from "react";
 import {
   type Invitation,
@@ -53,6 +53,7 @@ import { Settings } from "./Settings";
 import { Site as SitePage } from "./Site";
 import { Sites } from "./Sites";
 import { CanEdit, ErrorNotice, useAction } from "./ui";
+import { setParams, useView } from "./view";
 
 const NAME = "openwrt-mgmt";
 const POLL_MS = 5000;
@@ -63,7 +64,6 @@ const PAGES = [
   { page: "sites", title: "Sites", icon: IconMapPin },
   { page: "settings", title: "Settings", icon: IconSettings },
 ] as const;
-type Page = (typeof PAGES)[number]["page"];
 
 /** Makes a change, then loads its result. Throws if the change failed. */
 export type Act = (change: () => Promise<unknown>) => Promise<void>;
@@ -74,6 +74,8 @@ export function App() {
   const [orgId, setOrgId] = useState(() => localStorage.getItem("org") ?? "");
   // Kept here so that a new token outlives the session it was made in.
   const [adding, setAdding] = useState<Adding>();
+  const linked = useView().params.get("org");
+  const org = session && chooseOrg(session.orgs, orgId, linked);
 
   const load = useCallback(async () => {
     try {
@@ -90,6 +92,19 @@ export function App() {
     load();
   }, [load]);
 
+  const changeOrg = useCallback((id: bigint) => {
+    localStorage.setItem("org", String(id));
+    setOrgId(String(id));
+    setAdding(undefined);
+  }, []);
+  // The link has done its job. From here on, the menu decides.
+  const id = org?.id;
+  useEffect(() => {
+    if (linked === null || id === undefined) return;
+    changeOrg(id);
+    setParams({ org: "" });
+  }, [linked, id, changeOrg]);
+
   if (!session)
     return (
       <Stack p="md" maw={1200} mx="auto">
@@ -98,8 +113,6 @@ export function App() {
     );
   if (!session.user) return <Login method={session.method} onDone={load} />;
 
-  const org =
-    session.orgs.find((o) => String(o.id) === orgId) ?? session.orgs[0];
   if (!org)
     return (
       <Stack p="md" maw={600} mx="auto" pt="10vh">
@@ -125,9 +138,7 @@ export function App() {
       org={org}
       onSessionChanged={load}
       onOrg={(id) => {
-        localStorage.setItem("org", String(id));
-        setOrgId(String(id));
-        setAdding(undefined);
+        changeOrg(id);
         location.hash = "#routers";
       }}
       onLogOut={async () => {
@@ -139,6 +150,14 @@ export function App() {
       setAdding={setAdding}
     />
   );
+}
+
+/** The one a link names, or else the one from last time. */
+function chooseOrg(orgs: Membership[], id: string, linked: string | null) {
+  const last = orgs.find((o) => String(o.id) === id);
+  // Names can repeat.
+  if (last && last.name === linked) return last;
+  return orgs.find((o) => o.name === linked) ?? last ?? orgs[0];
 }
 
 function Portal({
@@ -249,8 +268,8 @@ function Portal({
         />
       );
     if (view.id !== undefined) {
-      const device = devices.find((d) => d.id === view.id && d.approved);
-      if (view.page === "routers" && device)
+      const device = devices.find((d) => d.id === view.id);
+      if (view.page === "routers" && device?.approved)
         return (
           <Router
             key={device.id}
@@ -271,6 +290,10 @@ function Portal({
             act={act}
           />
         );
+      // Those that wait for approval are in the list.
+      if (view.page === "routers" && !device)
+        return <NotHere what="router" href="#routers" />;
+      if (view.page === "sites") return <NotHere what="site" href="#sites" />;
     }
     if (view.page === "clients")
       return (
@@ -417,6 +440,23 @@ function Portal({
     </CanEdit>
   );
 }
+
+/** Does not tell if it exists elsewhere, as the server does not say. */
+const NotHere = ({ what, href }: { what: string; href: string }) => (
+  <Card>
+    <EmptyState
+      icon={<IconMapPinOff />}
+      title={`This ${what} is not here`}
+      description="It was removed, or it belongs to another organization."
+    >
+      <EmptyState.Actions>
+        <Button component="a" href={href}>
+          Show all {what}s
+        </Button>
+      </EmptyState.Actions>
+    </EmptyState>
+  </Card>
+);
 
 /** Counts the routers that wait for approval. */
 const Badged = ({
@@ -576,24 +616,4 @@ export function Loading() {
       )}
     </div>
   );
-}
-
-/** The view is in the URL's hash, so reload and the back button work. */
-function useView() {
-  const hash = useSyncExternalStore(
-    (changed) => {
-      addEventListener("hashchange", changed);
-      return () => removeEventListener("hashchange", changed);
-    },
-    () => location.hash,
-  );
-  const [, page, id, tab] =
-    /^#(sites|routers|clients|settings)(?:\/(\d+)(?:\/([a-z]+))?)?$/.exec(
-      hash,
-    ) ?? [];
-  return {
-    page: (page ?? "routers") as Page,
-    id: id ? BigInt(id) : undefined,
-    tab: tab ?? "",
-  };
 }

@@ -11,6 +11,7 @@ import { type SubmitEvent, useEffect, useRef, useState } from "react";
 import { LoginMethod } from "../gen/openwrt_mgmt/portal/v1/portal_pb";
 import * as api from "./api";
 import { ErrorNotice } from "./ui";
+import { keepTarget } from "./view";
 
 const REASONS: Record<string, string> = {
   refused:
@@ -53,12 +54,17 @@ function GoogleLogin() {
     () => new URLSearchParams(location.search).get("login") ?? "",
   );
   useEffect(() => {
-    if (location.search) history.replaceState(null, "", "/");
+    if (location.search) history.replaceState(null, "", `/${location.hash}`);
   }, []);
   return (
     <>
       {reason && <ErrorNotice>{REASONS[reason] ?? REASONS.failed}</ErrorNotice>}
-      <Button component="a" size="md" href="/api/login/google">
+      <Button
+        component="a"
+        size="md"
+        href="/api/login/google"
+        onClick={keepTarget}
+      >
         Sign in with Google
       </Button>
     </>
