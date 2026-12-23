@@ -5,8 +5,7 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{Method, Request, Response, StatusCode, header};
 use http_body_util::BodyExt;
-use openwrt_mgmt_e2e::tls_config;
-use openwrt_mgmt_proto::Message;
+use openwrt_mgmt_e2e::{section, tls_config};
 use openwrt_mgmt_proto::portal::apply_request::Item;
 use openwrt_mgmt_proto::portal::{
     AddSiteRequest, AgentUpdate, ApplyRequest, ConfigState, Device, DeviceDetail, EnrollmentToken,
@@ -16,14 +15,20 @@ use openwrt_mgmt_proto::portal::{
 use openwrt_mgmt_proto::settings::{
     Action, Band, DeviceSettings, Edit, OwnNetwork, Security, SiteSettings, Wifi,
 };
-use openwrt_mgmt_proto::v1::{Option as UciOption, option::Value};
+use openwrt_mgmt_proto::v1::{
+    AgentMessage, Hello, Option as UciOption, Report, ServerMessage, Status, UpgradeFailure,
+    UpgradeProgress, UpgradeStep, agent_message, option::Value, server_message,
+};
+use openwrt_mgmt_proto::{Message, signed_content};
 use openwrt_mgmt_server::{App, Config, MIGRATOR, metrics, router};
+use ring::signature::{Ed25519KeyPair, KeyPair};
+use rustls::pki_types::{CertificateDer, pem::PemObject};
 use sqlx::PgPool;
 use std::fs;
 use std::net::{Shutdown, SocketAddr};
 use std::os::unix::fs::PermissionsExt;
 use std::process::{Child, Command};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
 use tokio::net::{TcpListener, TcpStream};
@@ -265,6 +270,114 @@ impl Agent {
     fn stop(self) -> TempDir {
         drop(self.process);
         self.dir
+    }
+}
+
+/// A router that only does what the test says. Hangs up when dropped.
+struct Scripted {
+    say: mpsc::Sender<agent_message::Body>,
+    heard: Arc<Mutex<Vec<server_message::Body>>>,
+}
+
+impl Scripted {
+    fn connect(server: &Server, ca: &TempDir, token: &str, status: Status) -> Self {
+        let mut roots = rustls::RootCertStore::empty();
+        let ca = CertificateDer::from_pem_file(ca.path().join("ca.pem")).unwrap();
+        roots.add(ca).unwrap();
+        #[expect(deprecated, reason = "the same provider as the agent")]
+        let provider = rustls::crypto::ring::default_provider();
+        let tls = rustls::ClientConfig::builder_with_provider(Arc::new(provider))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        let tls = rustls::ClientConnection::new(Arc::new(tls), "localhost".try_into().unwrap());
+        let (port, token) = (server.port, token.to_string());
+        let (say, said) = mpsc::channel();
+        let heard = Arc::new(Mutex::new(Vec::new()));
+        let log = heard.clone();
+        std::thread::spawn(move || {
+            let tcp = std::net::TcpStream::connect(("localhost", port)).unwrap();
+            let stream = rustls::StreamOwned::new(tls.unwrap(), tcp);
+            let url = format!("wss://localhost:{port}/agent");
+            let (mut ws, _) = tungstenite::client(url, stream).unwrap();
+            let quick = Some(Duration::from_millis(50));
+            ws.get_ref().sock.set_read_timeout(quick).unwrap();
+            let encode = |body| {
+                let message = AgentMessage { body: Some(body) };
+                tungstenite::Message::binary(message.encode_to_vec())
+            };
+            loop {
+                match said.try_recv() {
+                    Ok(body) => ws.send(encode(body)).unwrap(),
+                    Err(mpsc::TryRecvError::Disconnected) => return,
+                    Err(mpsc::TryRecvError::Empty) => {}
+                }
+                // Nothing for a moment, or the server is gone.
+                let Ok(tungstenite::Message::Binary(bytes)) = ws.read() else {
+                    continue;
+                };
+                let body = ServerMessage::decode(bytes).unwrap().body.unwrap();
+                if let server_message::Body::Challenge(challenge) = &body {
+                    let key = Ed25519KeyPair::from_seed_unchecked(&[7; 32]).unwrap();
+                    let signature = key.sign(&signed_content("localhost", &challenge.nonce));
+                    let hello = Hello {
+                        public_key: key.public_key().as_ref().into(),
+                        signature: signature.as_ref().into(),
+                        enrollment_token: token.clone(),
+                        status: Some(status.clone()),
+                        ..Default::default()
+                    };
+                    ws.send(encode(agent_message::Body::Hello(hello))).unwrap();
+                }
+                log.lock().unwrap().push(body);
+            }
+        });
+        Self { say, heard }
+    }
+
+    fn say(&self, body: agent_message::Body) {
+        self.say.send(body).unwrap();
+    }
+
+    fn step(&self, step: UpgradeStep) {
+        let progress = UpgradeProgress { step: step.into() };
+        self.say(agent_message::Body::UpgradeProgress(progress));
+    }
+
+    /// Has a radio, so that there is something to configure.
+    fn report(&self, upgrade_failure: Option<UpgradeFailure>) {
+        let options = [("type", "mac80211"), ("band", "5g"), ("channel", "36")];
+        let report = Report {
+            radios: vec![section("wifi-device", "radio0", &options)],
+            lan_device: "br-lan".into(),
+            upgrade_failure,
+            ..Default::default()
+        };
+        self.say(agent_message::Body::Report(Box::new(report)));
+    }
+
+    /// The revisions it got.
+    fn configs(&self) -> Vec<u64> {
+        let heard = self.heard.lock().unwrap();
+        let revision = |body: &server_message::Body| match body {
+            server_message::Body::Apply(apply) => Some(apply.revision),
+            _ => None,
+        };
+        heard.iter().filter_map(revision).collect()
+    }
+
+    async fn wait(&self, matches: impl Fn(&server_message::Body) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !self.heard.lock().unwrap().iter().any(&matches) {
+            assert!(Instant::now() < deadline, "{:?}", self.heard);
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    async fn wait_for_config(&self, revision: u64) {
+        let is_it = |a: &server_message::Body| matches!(a, server_message::Body::Apply(a) if a.revision == revision);
+        self.wait(is_it).await;
     }
 }
 
@@ -854,6 +967,88 @@ async fn a_failure_stops_the_rollout(db: PgPool) {
     assert!(good.config("wireless").contains("Home"));
     bad.stop();
     good.stop();
+}
+
+/// The installation restarts the agent, which would undo a config that is being
+/// tested at that moment.
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn a_config_waits_until_the_agent_is_updated(db: PgPool) {
+    use server_message::Body::{Upgrade, Welcome};
+    let (server, ca) = setup(db.clone()).await;
+    let set = async |change: &str| {
+        let query = sqlx::AssertSqlSafe(format!("UPDATE device SET {change}"));
+        sqlx::query(query).execute(&db).await.unwrap();
+    };
+    let apply = async |ssid: &str| {
+        server.save_wifi(ssid, "first password").await;
+        server.apply(false).await;
+    };
+    let moment = async || tokio::time::sleep(Duration::from_secs(1)).await;
+    let mut status = Status {
+        protocol_version: 4,
+        agent_version: "0.0.1".into(),
+        ..Default::default()
+    };
+    let token = server.add_site_and_token().await;
+    let router = Scripted::connect(&server, &ca, &token, status.clone());
+    let id = server.wait_for_device("pending", true, false).await;
+    let approve = format!("/api/devices/{id}/approve");
+    server.change(Method::POST, &approve, ()).await;
+    router.wait(|b| matches!(b, Welcome(w) if w.approved)).await;
+    router.report(None);
+    router.wait(|b| matches!(b, Upgrade(_))).await;
+
+    apply("One").await;
+    moment().await;
+    assert!(router.configs().is_empty(), "it was just told to update");
+    server.wait_for_config(id, ConfigState::Queued).await;
+    router.step(UpgradeStep::Downloading);
+    set("update_sent_at = now() - interval '10 minutes'").await;
+    router.report(None);
+    moment().await;
+    assert!(router.configs().is_empty(), "it is still downloading");
+
+    // The new agent says where the update is right after it connected.
+    drop(router);
+    status.agent_version = env!("CARGO_PKG_VERSION").into();
+    let router = Scripted::connect(&server, &ca, "", status.clone());
+    router.wait(|b| matches!(b, Welcome(_))).await;
+    moment().await;
+    assert!(router.configs().is_empty(), "it has not said anything yet");
+    router.step(UpgradeStep::Installing);
+    router.report(None);
+    moment().await;
+    assert!(router.configs().is_empty(), "the old one may come back");
+    router.step(UpgradeStep::Unspecified);
+    router.wait_for_config(1).await;
+    status.applied_revision = 1;
+    router.say(agent_message::Body::Status(status.clone()));
+    server.wait_for_config(id, ConfigState::Unspecified).await;
+
+    // One that failed is over.
+    set("update_sent = '9.9.9', update_sent_at = now()").await;
+    apply("Two").await;
+    moment().await;
+    assert_eq!(router.configs(), [1]);
+    router.report(Some(UpgradeFailure {
+        version: "9.9.9".into(),
+        reason: "no luck".into(),
+        ..Default::default()
+    }));
+    router.wait_for_config(2).await;
+    status.applied_revision = 2;
+    router.say(agent_message::Body::Status(status));
+    server.wait_for_config(id, ConfigState::Unspecified).await;
+
+    // One that hangs does not hold up the config forever.
+    set("update_sent_at = now(), update_error = ''").await;
+    router.step(UpgradeStep::Downloading);
+    apply("Three").await;
+    moment().await;
+    assert_eq!(router.configs(), [1, 2]);
+    set("update_sent_at = now() - interval '31 minutes'").await;
+    router.report(None);
+    router.wait_for_config(3).await;
 }
 
 /// Edits a file of a router that is not connected.

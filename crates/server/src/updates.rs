@@ -146,6 +146,26 @@ pub async fn next(app: &App, device: i64) -> Result<Option<Body>, Error> {
     })))
 }
 
+/// Whether a router may be in the middle of an update, where the restart of its
+/// agent would undo a config that is being tested. Ends by itself, no matter
+/// what the router says.
+pub async fn is_running(app: &App, device: i64) -> Result<bool, sqlx::Error> {
+    // It takes a moment until a router tells how far it is, and old ones never do.
+    let (recent, undecided): (bool, bool) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT {RECENT}, coalesce(update_sent_at > now() - interval '5 minutes', false)
+             AND update_error = '' AND agent_version <> update_sent
+         FROM device o WHERE id = $1"
+    )))
+    .bind(device)
+    .fetch_one(&app.0.db)
+    .await?;
+    let online = &app.0.online;
+    // A new agent may still be on trial. It says so before its first report.
+    let unheard = online.report(device).is_none();
+    let working = online.upgrade_step(device) != Some(UpgradeStep::Unspecified);
+    Ok(recent && (undecided || unheard || working))
+}
+
 /// How far a running update is, as far as the router tells.
 pub fn step(app: &App, device: i64) -> AgentUpdateStep {
     match app.0.online.upgrade_step(device) {

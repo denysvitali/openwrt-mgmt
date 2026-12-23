@@ -8,7 +8,7 @@ use crate::App;
 use crate::device::Event;
 use crate::own::Own;
 use crate::vault::Vault;
-use crate::{edits, render};
+use crate::{edits, render, updates};
 use openwrt_mgmt_proto::Message;
 use openwrt_mgmt_proto::settings::{DeviceSettings, SiteSettings};
 use openwrt_mgmt_proto::v1::{Apply, Confirm, Report, Status, server_message::Body};
@@ -416,8 +416,9 @@ pub async fn react(app: &App, device: i64, status: &Status) -> Result<Option<Bod
     next(app, device, applied.max(failed), status.protocol_version).await
 }
 
-/// The revision to send now, if any. Sent ones are sent again: if the router
-/// had received it, it would be applied, failed or pending.
+/// The revision to send now, if any. None while the agent is being updated. Sent
+/// ones are sent again: if the router had received it, it would be applied,
+/// failed or pending.
 async fn next(
     app: &App,
     device: i64,
@@ -435,7 +436,10 @@ async fn next(
     .bind(seen)
     .fetch_optional(&app.0.db)
     .await?;
-    let Some((number, overwrite, config)) = found else {
+    let waits = found.is_some() && updates::is_running(app, device).await?;
+    // If so, this is called again with the next news from the router.
+    app.0.online.set_config_waits(device, waits);
+    let Some((number, overwrite, config)) = found.filter(|_| !waits) else {
         return Ok(None);
     };
     let config = match open_revision(app, device, number, &config) {

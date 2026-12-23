@@ -242,7 +242,7 @@ enum ConfigState {
   CONFIG_STATE_UNSPECIFIED = 0;
   // Differs from the settings until an admin applies them.
   CONFIG_STATE_CHANGED = 1;
-  // Waits for the router, or for the first router of the rollout.
+  // Waits for the router, an update of its agent, or the first router of the rollout.
   CONFIG_STATE_QUEUED = 2;
   CONFIG_STATE_SENT = 3;
   // The router refused or reverted it, and keeps what it had.

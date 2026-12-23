@@ -250,7 +250,7 @@ export function Router({
 
 const EXPLANATIONS: Partial<Record<ConfigState, string>> = {
   [ConfigState.QUEUED]:
-    "It starts once this router is online and the first router of the group works.",
+    "It starts once this router is online and not updating its agent, and the first router of the group works.",
   [ConfigState.SENT]:
     "The router tests the new config and goes back if it loses contact.",
   [ConfigState.FAILED]: "The router kept its old config.",

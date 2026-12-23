@@ -61,6 +61,8 @@ struct Live {
     report: Option<Report>,
     summary: Option<Summary>,
     upgrade_step: UpgradeStep,
+    /// There is a revision to send once the agent is updated.
+    config_waits: bool,
 }
 
 pub enum Event {
@@ -87,6 +89,7 @@ impl Online {
             report: None,
             summary: None,
             upgrade_step: UpgradeStep::Unspecified,
+            config_waits: false,
         };
         self.connections.lock().unwrap().insert(device, live);
         (id, receiver)
@@ -206,6 +209,17 @@ impl Online {
     pub fn upgrade_step(&self, device: i64) -> Option<UpgradeStep> {
         let connections = self.connections.lock().unwrap();
         Some(connections.get(&device)?.upgrade_step)
+    }
+
+    pub fn set_config_waits(&self, device: i64, waits: bool) {
+        if let Some(live) = self.connections.lock().unwrap().get_mut(&device) {
+            live.config_waits = waits;
+        }
+    }
+
+    fn config_waits(&self, device: i64) -> bool {
+        let connections = self.connections.lock().unwrap();
+        connections.get(&device).is_some_and(|l| l.config_waits)
     }
 
     pub fn disconnect(&self, device: i64) {
@@ -598,6 +612,7 @@ async fn serve(
                             .await?;
                         store_report(app, device, report).await?;
                         update = true;
+                        check = !busy && app.0.online.config_waits(device);
                     }
                     Some(agent_message::Body::WifiSecrets(secrets)) => {
                         if let Some(asked) = asked.take() {
@@ -613,6 +628,7 @@ async fn serve(
                     }
                     Some(agent_message::Body::UpgradeProgress(progress)) if approved => {
                         app.0.online.set_upgrade_step(device, progress.step());
+                        check = !busy && app.0.online.config_waits(device);
                     }
                     Some(agent_message::Body::Metrics(metrics)) if approved => {
                         let recorded = recorder.record(app, device, &uplink, &metrics).await?;
