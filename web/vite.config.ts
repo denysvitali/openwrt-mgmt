@@ -1,8 +1,25 @@
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { gzipSync } from "node:zlib";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
 
 export default defineConfig({
-  plugins: [react()],
+  plugins: [
+    react(),
+    {
+      // The server only has the compressed files.
+      name: "compress",
+      closeBundle() {
+        for (const name of readdirSync("dist").filter(
+          (n) => !n.endsWith(".gz"),
+        ))
+          writeFileSync(
+            `dist/${name}.gz`,
+            gzipSync(readFileSync(`dist/${name}`), { level: 9 }),
+          );
+      },
+    },
+  ],
   build: {
     // The server includes these files by name.
     rolldownOptions: {

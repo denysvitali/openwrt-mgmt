@@ -14,10 +14,12 @@
 //! Everything is written before the config is touched; from then on, going
 //! forward or back is only renames and cannot fail because flash is full.
 
+use crate::fsops;
 use crate::uci::{Document, Section, Value};
-use crate::{fsops, policy};
-use openwrt_mgmt_proto::Message;
-use openwrt_mgmt_proto::v1::{Apply, Failure, FailureKind, Section as PbSection, option};
+use openwrt_mgmt_proto::v1::{
+    Apply, Failure, FailureKind, Section as PbSection, Tailscale, option,
+};
+use openwrt_mgmt_proto::{Message, policy};
 use std::collections::BTreeMap;
 use std::fs::{self, File, TryLockError};
 use std::io;
@@ -66,9 +68,15 @@ impl Store {
         self.failed.as_ref()
     }
 
+    /// Whether the whole section is the server's, not just some of its options.
     pub fn owns(&self, package: &str, section: &str) -> bool {
-        let mut packages = self.applied.packages.iter();
-        packages.any(|p| p.name == package && p.sections.iter().any(|s| s.name == section))
+        let packages = self.applied.packages.iter().filter(|p| p.name == package);
+        let mut sections = packages.flat_map(|p| &p.sections);
+        sections.any(|s| s.name == section && !s.patch && !s.remove)
+    }
+
+    pub fn tailscale(&self) -> Option<&Tailscale> {
+        self.applied.tailscale.as_ref()
     }
 
     pub fn read(&self, package: &str) -> Result<Document, String> {
@@ -82,8 +90,8 @@ impl Store {
         for package in &self.applied.packages {
             let doc = self.read(&package.name);
             for section in &package.sections {
-                let same = (doc.as_ref())
-                    .is_ok_and(|d| d.get(&section.name) == Ok(Some(&to_uci(section))));
+                let current = doc.as_ref().map(|d| d.get(&section.name));
+                let same = matches!(current, Ok(Ok(current)) if is_as_wanted(current, section));
                 if !same {
                     changed.push(format!("{}.{}", package.name, section.name));
                 }
@@ -215,16 +223,22 @@ impl Store {
 
         for (name, section) in owned {
             let current = doc.get(name).map_err(reject)?;
-            if !overwrite && current != Some(&to_uci(section)) {
+            if !overwrite && !is_as_wanted(current, section) {
                 let reason = format!("section '{name}' was changed on the router");
                 return Err((FailureKind::LocalChanges, reason));
             }
         }
         for (name, section) in wanted {
-            if let Some(current) = doc.get(name).map_err(reject)?
+            let existing = section.patch || section.remove;
+            if existing && doc.get(name).map_err(reject)?.is_none() {
+                let (kind, fingerprint) = (&section.r#type, &section.fingerprint);
+                doc.name_unnamed(kind, fingerprint, name).map_err(reject)?;
+            }
+            let current = doc.get(name).map_err(reject)?.cloned();
+            if let Some(current) = &current
                 && !owned.contains_key(name)
             {
-                if !section.adopt {
+                if !section.adopt && !existing {
                     return Err(reject(format!("section '{name}' exists and is not ours")));
                 }
                 let expected = &section.fingerprint;
@@ -233,10 +247,21 @@ impl Store {
                     return Err((FailureKind::LocalChanges, reason));
                 }
             }
-            doc.set(name, Some(&to_uci(section))).map_err(reject)?;
+            let new = if section.remove {
+                None
+            } else if section.patch {
+                let current = current.filter(|c| c.kind == section.r#type);
+                let gone = || format!("section '{name}' is gone or was changed on the router");
+                let current = current.ok_or_else(|| (FailureKind::LocalChanges, gone()))?;
+                Some(patched(current, section))
+            } else {
+                Some(to_uci(section))
+            };
+            doc.set(name, new.as_ref()).map_err(reject)?;
         }
         for (name, section) in owned {
-            if !wanted.contains_key(name) && !section.adopt {
+            let created = !section.adopt && !section.patch && !section.remove;
+            if !wanted.contains_key(name) && created {
                 doc.set(name, None).map_err(reject)?;
             }
         }
@@ -254,7 +279,7 @@ impl Store {
         }
         // Never install a file that does not read back as intended.
         for (name, section) in wanted {
-            if doc.get(name).map_err(reject)? != Some(&to_uci(section)) {
+            if !is_as_wanted(doc.get(name).map_err(reject)?, section) {
                 return Err(reject(format!(
                     "section '{name}' does not survive encoding"
                 )));
@@ -331,18 +356,43 @@ fn by_package(apply: &Apply) -> BTreeMap<&str, BTreeMap<&str, &PbSection>> {
         .collect()
 }
 
-fn to_uci(section: &PbSection) -> Section {
-    let value = |v: &option::Value| match v {
+fn to_value(value: &option::Value) -> Value {
+    match value {
         option::Value::Scalar(s) => Value::Scalar(s.clone()),
         option::Value::List(l) => Value::List(l.values.clone()),
-    };
+    }
+}
+
+fn to_uci(section: &PbSection) -> Section {
+    let options = section.options.iter();
     Section {
         kind: section.r#type.clone(),
-        options: section
-            .options
-            .iter()
-            .filter_map(|o| Some((o.name.clone(), value(o.value.as_ref()?))))
+        options: options
+            .filter_map(|o| Some((o.name.clone(), to_value(o.value.as_ref()?))))
             .collect(),
+    }
+}
+
+/// Sets or removes the options of `patch` and leaves the others.
+fn patched(mut section: Section, patch: &PbSection) -> Section {
+    for option in &patch.options {
+        match &option.value {
+            Some(value) => section.options.insert(option.name.clone(), to_value(value)),
+            None => section.options.remove(&option.name),
+        };
+    }
+    section
+}
+
+/// Whether a section on the router has what the server set.
+fn is_as_wanted(current: Option<&Section>, wanted: &PbSection) -> bool {
+    match current {
+        None => wanted.remove,
+        Some(_) if wanted.remove => false,
+        Some(current) if wanted.patch => {
+            current.kind == wanted.r#type && patched(current.clone(), wanted) == *current
+        }
+        Some(current) => *current == to_uci(wanted),
     }
 }
 
@@ -443,7 +493,9 @@ mod tests {
             options: vec![PbOption {
                 name: option.0.into(),
                 value: Some(option::Value::Scalar(option.1.into())),
+                ..Default::default()
             }],
+            ..Default::default()
         }
     }
 
@@ -528,6 +580,78 @@ mod tests {
         store.begin(&release).unwrap().unwrap();
         store.commit().unwrap();
         assert!(router.files()["network"].contains("'none'"));
+    }
+
+    #[test]
+    fn patches_touch_only_their_options() {
+        const FIREWALL: &str = "config defaults\n\toption input 'REJECT'\n\nconfig rule\n\toption name 'Ping'\n\toption extra 'x'\n\toption limit '5'\n\nconfig rule\n\toption name 'IGMP'\n";
+        let router = Router::new();
+        let path = router.0.path().join("config/firewall");
+        fs::write(&path, FIREWALL).unwrap();
+        let (mut store, _) = router.open();
+        let document = store.read("firewall").unwrap();
+        let mut rules = document.of_kind("rule").map(|(_, s)| s.fingerprint());
+        let (ping, igmp) = (rules.next().unwrap(), rules.next().unwrap());
+        let mut patch = PbSection {
+            patch: true,
+            fingerprint: ping,
+            ..section("rule", "mgxping", ("target", "DROP"))
+        };
+        patch.options.push(PbOption {
+            name: "limit".into(),
+            ..Default::default()
+        });
+        let removal = PbSection {
+            remove: true,
+            fingerprint: igmp,
+            r#type: "rule".into(),
+            name: "mgxigmp".into(),
+            ..Default::default()
+        };
+        let apply = |revision, sections: &[PbSection]| Apply {
+            revision,
+            packages: vec![Package {
+                name: "firewall".into(),
+                sections: sections.into(),
+            }],
+            ..Default::default()
+        };
+        let both = [patch.clone(), removal];
+        store.begin(&apply(1, &both)).unwrap().unwrap();
+        store.commit().unwrap();
+        let now = router.files()["firewall"].clone();
+        assert!(
+            now.starts_with("config defaults\n\toption input 'REJECT'\n\nconfig rule 'mgxping'")
+        );
+        assert!(now.contains("option extra 'x'") && now.contains("option target 'DROP'"));
+        assert!(!now.contains("limit") && !now.contains("IGMP"));
+        assert!(!store.owns("firewall", "mgxping"));
+
+        // The same again changes nothing, although the fingerprints are old.
+        store.begin(&apply(2, &both)).unwrap().unwrap();
+        store.commit().unwrap();
+        assert_eq!(router.files()["firewall"], now);
+
+        // Other options are not ours, but this one is.
+        fs::write(&path, now.replace("extra 'x'", "extra 'y'")).unwrap();
+        assert!(store.local_changes().is_empty());
+        fs::write(&path, now.replace("DROP", "ACCEPT")).unwrap();
+        assert_eq!(store.local_changes(), ["firewall.mgxping"]);
+        fs::write(&path, &now).unwrap();
+
+        // Letting go leaves things as they are.
+        store.begin(&apply(3, &[])).unwrap().unwrap();
+        store.commit().unwrap();
+        assert_eq!(router.files()["firewall"], now);
+
+        // What is gone, or not what the admin saw, is left alone.
+        patch.name = "mgxother".into();
+        let failure = store.begin(&apply(4, &[patch.clone()])).unwrap();
+        assert_eq!(failure.unwrap_err().kind(), FailureKind::LocalChanges);
+        patch.name = "mgxping".into();
+        let failure = store.begin(&apply(5, &[patch])).unwrap();
+        assert_eq!(failure.unwrap_err().kind(), FailureKind::LocalChanges);
+        assert_eq!(router.files()["firewall"], now);
     }
 
     #[test]

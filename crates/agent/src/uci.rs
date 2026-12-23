@@ -95,6 +95,32 @@ impl Document {
         Ok(self.find(name)?.map(|e| &e.section))
     }
 
+    /// All sections. The name is empty for those without one.
+    pub fn sections(&self) -> impl Iterator<Item = (&str, &Section)> {
+        let entries = self.entries.iter();
+        entries.map(|e| (e.name.as_deref().unwrap_or_default(), &e.section))
+    }
+
+    /// Gives a name to the first section of this type without one that has this
+    /// fingerprint. False if there is none.
+    pub fn name_unnamed(
+        &mut self,
+        kind: &str,
+        fingerprint: &[u8],
+        name: &str,
+    ) -> Result<bool, String> {
+        let found = self.entries.iter().find(|e| {
+            e.name.is_none() && e.section.kind == kind && e.section.fingerprint() == fingerprint
+        });
+        let Some(entry) = found else {
+            return Ok(false);
+        };
+        let mut text = self.text.clone();
+        text.replace_range(entry.span.clone(), &render(name, &entry.section));
+        *self = Self::parse(text)?;
+        Ok(true)
+    }
+
     /// All sections of a type. The name is empty for those without one.
     pub fn of_kind<'a>(&'a self, kind: &'a str) -> impl Iterator<Item = (&'a str, &'a Section)> {
         self.entries

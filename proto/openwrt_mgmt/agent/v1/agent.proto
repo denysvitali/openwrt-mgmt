@@ -13,6 +13,8 @@ message AgentMessage {
     // An OpenTelemetry MetricsData message, encoded. Sent with every report.
     bytes metrics = 4;
     UpgradeProgress upgrade_progress = 5;
+    // Answers ReadWifi.
+    WifiSecrets wifi_secrets = 6;
   }
 }
 
@@ -23,6 +25,7 @@ message ServerMessage {
     Challenge challenge = 3;
     Welcome welcome = 4;
     Upgrade upgrade = 5;
+    ReadWifi read_wifi = 6;
   }
 }
 
@@ -92,6 +95,126 @@ message Report {
   string uplink_device = 8;
   // Set until an upgrade works.
   UpgradeFailure upgrade_failure = 9;
+
+  // The rest is there since protocol version 3.
+
+  // What is in /etc/config, except for Wi-Fi. Options the server may not set,
+  // and passwords, only have a name.
+  repeated Package config = 10;
+  System system = 11;
+  repeated Interface interfaces = 12;
+  repeated NetworkDevice devices = 13;
+  repeated Neighbor neighbors = 14;
+  repeated Service services = 15;
+  repeated InstalledPackage packages = 16;
+  TailscaleStatus tailscale = 17;
+}
+
+message System {
+  string kernel = 1;
+  string processor = 2;
+  string board = 3;
+  // Unix time, as the router sees it.
+  int64 time = 4;
+  uint64 uptime_secs = 5;
+  // Over 1, 5 and 15 minutes.
+  repeated double load = 6;
+  uint64 memory_total = 7;
+  uint64 memory_available = 8;
+  // What packages and settings are stored on.
+  uint64 storage_total = 9;
+  uint64 storage_available = 10;
+  // Connections the firewall keeps track of.
+  uint32 connections = 11;
+  uint32 max_connections = 12;
+}
+
+// A network of the router, such as lan or wan, as it is right now.
+message Interface {
+  string name = 1;
+  string proto = 2;
+  // Where its packets go, for example br-lan or pppoe-wan.
+  string device = 3;
+  bool up = 4;
+  uint64 uptime_secs = 5;
+  // With the size of the network. IPv4 first.
+  repeated string addresses = 6;
+  repeated string gateways = 7;
+  repeated string dns = 8;
+  repeated string errors = 9;
+}
+
+// A port, a bridge, a radio's interface and so on.
+message NetworkDevice {
+  string name = 1;
+  // As netifd calls it, for example "Network device" or "bridge".
+  string type = 2;
+  bool up = 3;
+  // Something is plugged in.
+  bool carrier = 4;
+  // In Mbit/s, 0 if unknown.
+  uint32 speed = 5;
+  bool half_duplex = 6;
+  string mac = 7;
+  uint32 mtu = 8;
+  // Of a bridge.
+  repeated string members = 9;
+  uint64 rx_bytes = 10;
+  uint64 tx_bytes = 11;
+}
+
+// Another device the router talked to on a cable or Wi-Fi.
+message Neighbor {
+  string ip = 1;
+  string mac = 2;
+  string device = 3;
+}
+
+message Service {
+  string name = 1;
+  // Starts with the router.
+  bool enabled = 2;
+  bool running = 3;
+}
+
+message InstalledPackage {
+  string name = 1;
+  string version = 2;
+}
+
+message TailscaleStatus {
+  // Empty if it is not installed.
+  string version = 1;
+  // As Tailscale calls it: Running, NeedsLogin, NeedsMachineAuth, Stopped and
+  // so on. Empty if it does not run.
+  string state = 2;
+  // Where to log in to add the router to a tailnet.
+  string auth_url = 3;
+  string name = 4;
+  repeated string addresses = 5;
+  string tailnet = 6;
+  repeated TailscalePeer peers = 7;
+  repeated string problems = 8;
+  // The router is installing or changing it, and this is the current step.
+  string progress = 9;
+  // Why the last change did not work. Tailscale is down if it cut the router
+  // off from the server.
+  string failure = 10;
+}
+
+message TailscalePeer {
+  string name = 1;
+  string address = 2;
+  string os = 3;
+  bool online = 4;
+}
+
+// Asks for the Wi-Fi networks the server did not create, with their passwords.
+// Only sent when an admin moves them to the site.
+message ReadWifi {}
+
+message WifiSecrets {
+  repeated Section networks = 1;
 }
 
 // Asks the router to replace its agent with a newer release. The router gets it
@@ -176,6 +299,27 @@ message Apply {
   // Replace owned sections even if they were edited on the router.
   bool overwrite_local_changes = 3;
   repeated Package packages = 4;
+  // Since protocol version 3. Handled after the revision is confirmed. Without
+  // it, the router leaves the tailnet if it joined because of the server.
+  Tailscale tailscale = 5;
+}
+
+// The router installs Tailscale if necessary. It never takes DNS settings from
+// it, never sends its own traffic through an exit node and never lets it open a
+// shell. If the router loses the server because of it, it turns it off.
+message Tailscale {
+  // Not needed if someone logs in with TailscaleStatus.auth_url.
+  string auth_key = 1;
+  // Of a control server such as Headscale. Empty for Tailscale's own.
+  string login_server = 2;
+  // Empty for the router's own.
+  string hostname = 3;
+  repeated string advertise_routes = 4;
+  bool advertise_exit_node = 5;
+  // Use the networks other machines advertise.
+  bool accept_routes = 6;
+  // Another number makes the router try the same settings again.
+  uint32 attempt = 7;
 }
 
 // Confirms a pending revision. Only valid on a connection opened after it went live.
@@ -198,6 +342,13 @@ message Section {
   // Identifies the exact content, including what a report leaves out. A section
   // is only adopted if it still has the content the server knows about.
   bytes fingerprint = 5;
+  // Since protocol version 3. The section exists already. Only the options below
+  // are set, or removed if they have no value, and the others stay. If no
+  // section has this name, the one without a name that has the fingerprint is
+  // meant, and gets it.
+  bool patch = 6;
+  // Since protocol version 3. The section, found in the same way, has to go.
+  bool remove = 7;
 }
 
 message Option {
@@ -206,6 +357,9 @@ message Option {
     string scalar = 2;
     StringList list = 3;
   }
+  // It is set, but its value is not for the server or the portal. In settings,
+  // it stays as it was saved before.
+  bool hidden = 4;
 }
 
 message StringList {

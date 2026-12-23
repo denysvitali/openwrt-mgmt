@@ -43,6 +43,8 @@ mod generated {
     }
 }
 
+pub mod policy;
+
 pub use generated::agent::v1;
 /// Between the browser and the server.
 pub use generated::portal::v1 as portal;
@@ -64,8 +66,9 @@ pub use prost::{Message, Name};
 pub static DESCRIPTORS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/descriptors.bin"));
 
 /// 2 added `Report`, without which the server cannot configure a router, and
-/// `Upgrade`.
-pub const PROTOCOL_VERSION: u32 = 2;
+/// `Upgrade`. 3 added `Section.patch` and `remove`, Tailscale and `ReadWifi`.
+/// Older agents would misunderstand these, so they must not get them.
+pub const PROTOCOL_VERSION: u32 = 3;
 
 /// The numbers of a release such as 1.2.3. `None` for anything else, so that a
 /// version is safe to use in a URL.

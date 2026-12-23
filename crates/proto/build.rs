@@ -15,6 +15,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     std::fs::write(out.join("descriptors.bin"), descriptors.encode_to_vec())?;
     prost_build::Config::new()
         .enable_type_names()
+        // Much larger than the others.
+        .boxed(".openwrt_mgmt.agent.v1.AgentMessage.body.report")
         // They contain drawings that look like code to rustdoc and clippy.
         .disable_comments([".opentelemetry"])
         .compile_fds(descriptors)?;

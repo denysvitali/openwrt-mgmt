@@ -10,9 +10,13 @@ use openwrt_mgmt_proto::Message;
 use openwrt_mgmt_proto::portal::apply_request::Item;
 use openwrt_mgmt_proto::portal::{
     AddSiteRequest, AgentUpdate, ApplyRequest, ConfigState, Device, DeviceDetail, EnrollmentToken,
-    LoginRequest, Metrics, Overview, Preview, RevisionState, SaveSiteRequest, SiteDetail,
+    Import, ImportRequest, LoginRequest, Metrics, Overview, Preview, RevisionState,
+    SaveSiteRequest, SiteDetail,
 };
-use openwrt_mgmt_proto::settings::{Band, DeviceSettings, Security, SiteSettings, Wifi};
+use openwrt_mgmt_proto::settings::{
+    Action, Band, DeviceSettings, Edit, Security, SiteSettings, Wifi,
+};
+use openwrt_mgmt_proto::v1::{Option as UciOption, option::Value};
 use openwrt_mgmt_server::{App, Config, MIGRATOR, router};
 use sqlx::PgPool;
 use std::fs;
@@ -343,6 +347,8 @@ async fn portal_is_closed_to_strangers(db: PgPool) {
             (Method::POST, "/api/apply"),
             (Method::GET, "/api/devices/1"),
             (Method::PUT, "/api/devices/1/settings"),
+            (Method::GET, "/api/devices/1/import"),
+            (Method::POST, "/api/devices/1/import"),
             (Method::GET, "/api/devices/1/revisions/1"),
             (Method::POST, "/api/devices/1/revisions/1/restore"),
             (Method::POST, "/api/devices/1/update"),
@@ -541,6 +547,140 @@ async fn settings_reach_the_router(db: PgPool) {
     server.wait_for_config(id, ConfigState::Unspecified).await;
     let wireless = agent.config("wireless");
     assert!(wireless.contains("'radio0'") && !wireless.contains("mgw"));
+    agent.stop();
+}
+
+const FIREWALL: &str = "config defaults\n\toption input 'REJECT'\n\nconfig rule\n\toption name 'Allow-Ping'\n\toption src 'wan'\n\toption target 'ACCEPT'\n\toption extra 'x'\n";
+
+fn option(name: &str, value: &str) -> UciOption {
+    UciOption {
+        name: name.into(),
+        value: Some(Value::Scalar(value.into())),
+        ..Default::default()
+    }
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn the_routers_own_config_can_be_changed(db: PgPool) {
+    let (server, ca) = setup(db).await;
+    let dir = router_dir(&ca, WIRELESS);
+    fs::write(dir.path().join("config/firewall"), FIREWALL).unwrap();
+    let network = format!(
+        "{NETWORK}\nconfig interface 'wan'\n\toption proto 'pppoe'\n\toption username 'me'\n\toption password 'old secret'\n"
+    );
+    fs::write(dir.path().join("config/network"), &network).unwrap();
+    let (agent, id) = server.enroll(dir).await;
+    server
+        .wait(|all| all.iter().any(|d| d.summary.is_some()))
+        .await;
+
+    let detail = server.detail(id).await;
+    assert!(detail.full_control);
+    assert!(!format!("{detail:?}").contains("old secret"));
+    let report = detail.report.unwrap();
+    let sections = |name: &str| {
+        let package = report.config.iter().find(|p| p.name == name).unwrap();
+        package.sections.clone()
+    };
+    let rule = &sections("firewall")[1];
+    assert!(rule.options.iter().any(|o| o.name == "extra" && o.hidden));
+
+    let change = |package: &str, kind: &str, options| Edit {
+        action: Action::Change.into(),
+        package: package.into(),
+        r#type: kind.into(),
+        options,
+        ..Default::default()
+    };
+    let settings = DeviceSettings {
+        edits: vec![
+            Edit {
+                origin: rule.fingerprint.clone(),
+                label: "Allow-Ping".into(),
+                ..change("firewall", "rule", vec![option("target", "DROP")])
+            },
+            Edit {
+                name: "wan".into(),
+                ..change(
+                    "network",
+                    "interface",
+                    vec![option("password", "new secret")],
+                )
+            },
+        ],
+        ..Default::default()
+    };
+    let path = format!("/api/devices/{id}/settings");
+    server.change(Method::PUT, &path, settings).await;
+    server.wait_for_config(id, ConfigState::Changed).await;
+    let preview = format!("{:?}", server.preview().await);
+    assert!(preview.contains("(Allow-Ping).target='DROP'"), "{preview}");
+    assert!(preview.contains("wan.password='(hidden)'") && !preview.contains("secret"));
+    server.apply(false).await;
+    server.wait_for_config(id, ConfigState::Unspecified).await;
+    let firewall = agent.config("firewall");
+    assert!(firewall.contains("option extra 'x'") && firewall.contains("target 'DROP'"));
+    assert!(firewall.starts_with("config defaults\n\toption input 'REJECT'"));
+    let network = agent.config("network");
+    assert!(network.contains("username 'me'") && network.contains("password 'new secret'"));
+    assert!(server.preview().await.changes.is_empty());
+
+    // What the portal sends back without the password keeps it.
+    let settings = server.detail(id).await.settings.unwrap();
+    assert!(!format!("{settings:?}").contains("secret"));
+    server.change(Method::PUT, &path, settings).await;
+    let server = server.restart().await;
+    server.wait_for_device("back", true, true).await;
+    assert!(server.preview().await.changes.is_empty());
+
+    // Only what the server changed counts as edited on the router.
+    let other = network.replace("username 'me'", "username 'you'");
+    fs::write(agent.dir.path().join("config/network"), other).unwrap();
+    let agent = Agent::start(agent.stop(), server.port, "");
+    let back = |d: &Device| d.online && d.summary.is_some();
+    let devices = server.wait(|all| all.iter().any(back)).await;
+    assert_eq!(devices[0].local_changes, 0);
+    agent.stop();
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn a_router_brings_its_config_to_the_site(db: PgPool) {
+    let (server, ca) = setup(db).await;
+    let wireless = WIRELESS
+        .replace("\toption disabled '1'\n", "")
+        .replace(
+            "'none'",
+            "'psk2'\n\toption key 'from the router'\n\toption network 'lan'",
+        )
+        .replace("OpenWrt", "Home");
+    let dir = router_dir(&ca, &wireless);
+    let host = "config host\n\toption name 'tv'\n\toption mac '02:00:00:aa:bb:cc'\n\toption ip '192.168.1.20'\n";
+    fs::write(dir.path().join("config/dhcp"), host).unwrap();
+    let (agent, id) = server.enroll(dir).await;
+    server
+        .wait(|all| all.iter().any(|d| d.summary.is_some()))
+        .await;
+
+    let path = format!("/api/devices/{id}/import");
+    let found: Import = decode(server.send(Method::GET, &path, ()).await).await;
+    let keys: Vec<String> = found.items.into_iter().map(|i| i.key).collect();
+    assert_eq!(keys.len(), 2, "{keys:?}");
+    server
+        .change(Method::POST, &path, ImportRequest { keys })
+        .await;
+    let found: Import = decode(server.send(Method::GET, &path, ()).await).await;
+    assert!(found.items.is_empty());
+
+    // Nothing happens on the router before it is applied.
+    assert_eq!(agent.config("wireless"), wireless);
+    server.apply(false).await;
+    server.wait_for_config(id, ConfigState::Unspecified).await;
+    let wireless = agent.config("wireless");
+    let (own, sites) = wireless.split_once("'mgw").unwrap();
+    assert!(own.contains("option disabled '1'") && own.contains("from the router"));
+    assert!(sites.contains("ssid 'Home'") && sites.contains("key 'from the router'"));
+    let dhcp = agent.config("dhcp");
+    assert_eq!(dhcp.matches("192.168.1.20").count(), 1, "{dhcp}");
     agent.stop();
 }
 

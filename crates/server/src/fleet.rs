@@ -6,10 +6,11 @@
 
 use crate::App;
 use crate::device::Event;
-use crate::render;
+use crate::vault::Vault;
+use crate::{edits, render};
 use openwrt_mgmt_proto::Message;
 use openwrt_mgmt_proto::settings::{DeviceSettings, SiteSettings};
-use openwrt_mgmt_proto::v1::{Apply, Confirm, Package, Report, Status, server_message::Body};
+use openwrt_mgmt_proto::v1::{Apply, Confirm, Report, Status, server_message::Body};
 use ring::hmac;
 use std::collections::HashMap;
 
@@ -17,6 +18,9 @@ type Error = Box<dyn std::error::Error + Send + Sync>;
 
 /// Agents before this version do not report what the renderer needs.
 const MIN_PROTOCOL: i64 = 2;
+/// Agents before this version cannot change the router's own config, set up
+/// Tailscale or hand over Wi-Fi.
+pub const FULL_CONTROL: i64 = 3;
 const KEEP_REVISIONS: i64 = 50;
 
 pub const NO_KEY: &str = "The server needs ENCRYPTION_KEY to store settings, see the README";
@@ -32,6 +36,7 @@ pub struct Row {
     protocol_version: i64,
     applied_revision: i64,
     settings: Vec<u8>,
+    sealed_settings: Option<Vec<u8>>,
     inventory: Option<Vec<u8>>,
     pub last_state: Option<String>,
     pub last_reason: Option<String>,
@@ -45,9 +50,13 @@ pub struct Row {
 pub struct Plan {
     pub device: Row,
     /// Or why there is none.
-    pub wanted: Result<Vec<Package>, String>,
-    /// What the router has, as far as the server knows.
-    pub current: Vec<Package>,
+    pub wanted: Result<Apply, String>,
+    /// What the router has from the server, as far as it knows.
+    pub current: Apply,
+    /// What the router said last.
+    pub report: Report,
+    /// What the portal calls sections that got their name from the server.
+    pub labels: HashMap<String, String>,
     /// Applying would change something that is not on its way already.
     pub changed: bool,
 }
@@ -57,11 +66,8 @@ impl Plan {
     /// Only this server can compute it, or viewers could use it to guess the
     /// Wi-Fi passwords in there.
     pub fn digest(&self, app: &App) -> Vec<u8> {
-        let apply = Apply {
-            packages: self.wanted.clone().unwrap_or_default(),
-            ..Default::default()
-        };
-        hmac::sign(&app.0.key, &apply.encode_to_vec())
+        let wanted = self.wanted.clone().unwrap_or_default();
+        hmac::sign(&app.0.key, &wanted.encode_to_vec())
             .as_ref()
             .into()
     }
@@ -83,6 +89,24 @@ pub fn open_site(app: &App, id: i64, sealed: Option<&[u8]>) -> Result<SiteSettin
     Ok(vault.open(&site_place(id), sealed)?)
 }
 
+pub fn device_place(device: i64) -> String {
+    format!("device {device}")
+}
+
+/// The settings of a router. They are only encrypted if they were saved since
+/// they can have passwords.
+pub fn open_device(
+    vault: Option<&Vault>,
+    id: i64,
+    plain: &[u8],
+    sealed: Option<&[u8]>,
+) -> Result<DeviceSettings, String> {
+    match sealed {
+        Some(sealed) => Ok(vault.ok_or(NO_KEY)?.open(&device_place(id), sealed)?),
+        None => DeviceSettings::decode(plain).map_err(|e| e.to_string()),
+    }
+}
+
 /// The plans of all routers, of one org or of one site.
 pub async fn plans(
     app: &App,
@@ -100,7 +124,7 @@ pub async fn plans(
     let rows: Vec<Row> = sqlx::query_as(
         "SELECT device.id, site_id, org.name AS org, hostname, approved,
          left(encode(sha256(public_key), 'hex'), 16) AS fingerprint, protocol_version, applied_revision,
-         settings, inventory, last.state AS last_state, last.reason AS last_reason,
+         settings, sealed_settings, inventory, last.state AS last_state, last.reason AS last_reason,
          live.number AS live_number, live.config AS live_config,
          done.number AS done_number, done.config AS done_config
          FROM device JOIN org ON org.id = device.org_id
@@ -123,15 +147,16 @@ pub async fn plans(
     let sites: HashMap<i64, Result<SiteSettings, String>> = (sites.into_iter())
         .map(|(id, sealed)| (id, open_site(app, id, sealed.as_deref())))
         .collect();
-    let rows: Vec<(Row, DeviceSettings)> = (rows.into_iter())
+    let rows: Vec<(Row, Result<DeviceSettings, String>)> = (rows.into_iter())
         .map(|row| {
-            let settings = DeviceSettings::decode(&*row.settings).unwrap_or_default();
+            let sealed = row.sealed_settings.as_deref();
+            let settings = open_device(app.0.vault.as_ref(), row.id, &row.settings, sealed);
             (row, settings)
         })
         .collect();
     let mut gateways: HashMap<i64, usize> = HashMap::new();
     for (row, settings) in &rows {
-        if row.approved && !settings.access_point {
+        if row.approved && !settings.as_ref().is_ok_and(|s| s.access_point) {
             *gateways.entry(row.site_id).or_default() += 1;
         }
     }
@@ -149,12 +174,13 @@ pub async fn plans(
 fn plan(
     app: &App,
     device: Row,
-    settings: DeviceSettings,
+    settings: Result<DeviceSettings, String>,
     site: &Result<SiteSettings, String>,
     gateways: usize,
 ) -> Plan {
     let inventory = device.inventory.as_deref().map(Report::decode);
     let inventory = inventory.and_then(Result::ok);
+    let new_agent = device.protocol_version >= FULL_CONTROL;
     let open = |number: Option<i64>, config: &Option<Vec<u8>>| match (number, config) {
         (Some(number), Some(config)) => open_revision(app, device.id, number, config).map(Some),
         _ => Ok(None),
@@ -166,20 +192,34 @@ fn plan(
     let current = done.clone().ok().flatten().unwrap_or_default();
     let wanted = (|| {
         let site = site.as_ref().map_err(Clone::clone)?;
+        let settings = settings.clone()?;
         live.clone()?;
         done?;
         let untouched = site == &SiteSettings::default() && settings == DeviceSettings::default();
-        if untouched && !unknown_leftovers && current.is_empty() {
-            return Ok(Vec::new());
+        if untouched && !unknown_leftovers && current == Apply::default() {
+            return Ok(Apply::default());
         }
         if device.protocol_version < MIN_PROTOCOL {
             return Err("Update the agent on this router to configure it".into());
         }
         let inventory = (inventory.as_ref())
             .ok_or("This router has not reported its radios and networks yet")?;
-        render::render(site, &settings, inventory, &current, gateways)
+        if !new_agent && !(settings.edits.is_empty() && settings.tailscale.is_none()) {
+            return Err("Update the agent on this router to change its own config".into());
+        }
+        let owned = &current.packages;
+        Ok(Apply {
+            packages: render::render(site, &settings, inventory, owned, gateways)?,
+            tailscale: settings.tailscale,
+            ..Default::default()
+        })
     })();
     let live = live.ok().flatten().unwrap_or_default();
+    let edits = settings.iter().flat_map(|s| &s.edits);
+    let labels = edits
+        .filter(|e| e.name.starts_with("mgx") && !e.label.is_empty())
+        .map(|e| (format!("{}.{}", e.package, e.name), e.label.clone()))
+        .collect();
     let changed = unknown_leftovers
         || wanted
             .as_ref()
@@ -187,25 +227,21 @@ fn plan(
     Plan {
         wanted,
         current,
+        report: inventory.unwrap_or_default(),
+        labels,
         changed,
         device,
     }
 }
 
-pub fn open_revision(
-    app: &App,
-    device: i64,
-    number: i64,
-    config: &[u8],
-) -> Result<Vec<Package>, String> {
+pub fn open_revision(app: &App, device: i64, number: i64, config: &[u8]) -> Result<Apply, String> {
     let vault = app.0.vault.as_ref().ok_or(NO_KEY)?;
-    let apply: Apply = vault.open(&revision_place(device, number), config)?;
-    Ok(apply.packages)
+    Ok(vault.open(&revision_place(device, number), config)?)
 }
 
 pub struct Change {
     pub device: i64,
-    pub packages: Vec<Package>,
+    pub config: Apply,
     /// Also replaces what was edited on the router.
     pub overwrite: bool,
 }
@@ -244,10 +280,6 @@ pub async fn roll_out(app: &App, mut changes: Vec<Change>, author: &str) -> Resu
         .bind(change.device)
         .execute(&mut *tx)
         .await?;
-        let apply = Apply {
-            packages: change.packages.clone(),
-            ..Default::default()
-        };
         sqlx::query(
             "INSERT INTO revision (org_id, device_id, number, rollout, first, overwrite, config, author)
              SELECT org_id, id, $2, $3, $4, $5, $6, $7 FROM device WHERE id = $1",
@@ -257,7 +289,7 @@ pub async fn roll_out(app: &App, mut changes: Vec<Change>, author: &str) -> Resu
         .bind(rollout)
         .bind(i == 0)
         .bind(change.overwrite)
-        .bind(vault.seal(&revision_place(change.device, number), &apply))
+        .bind(vault.seal(&revision_place(change.device, number), &change.config))
         .bind(author)
         .execute(&mut *tx)
         .await?;
@@ -354,12 +386,17 @@ pub async fn react(app: &App, device: i64, status: &Status) -> Result<Option<Bod
         .await?;
         return Ok(ours.then_some(Body::Confirm(Confirm { revision: pending })));
     }
-    next(app, device, applied.max(failed)).await
+    next(app, device, applied.max(failed), status.protocol_version).await
 }
 
 /// The revision to send now, if any. Sent ones are sent again: if the router
 /// had received it, it would be applied, failed or pending.
-async fn next(app: &App, device: i64, seen: i64) -> Result<Option<Body>, Error> {
+async fn next(
+    app: &App,
+    device: i64,
+    seen: i64,
+    protocol_version: u32,
+) -> Result<Option<Body>, Error> {
     let found: Option<(i64, bool, Vec<u8>)> = sqlx::query_as(
         "SELECT number, overwrite, config FROM revision r WHERE device_id = $1 AND number > $2
          AND state IN ('queued', 'sent')
@@ -374,14 +411,34 @@ async fn next(app: &App, device: i64, seen: i64) -> Result<Option<Body>, Error> 
     let Some((number, overwrite, config)) = found else {
         return Ok(None);
     };
-    let packages = match open_revision(app, device, number, &config) {
-        Ok(packages) => packages,
+    let config = match open_revision(app, device, number, &config) {
+        Ok(config) => config,
         Err(e) => {
             // The router stays connected, and the portal shows the reason.
             tracing::error!(device, revision = number, "cannot send config: {e}");
             return Ok(None);
         }
     };
+    // After it went back to its old agent, or for an old revision.
+    if i64::from(protocol_version) < FULL_CONTROL
+        && edits::needs_new_agent(&config.packages, config.tailscale.as_ref())
+    {
+        tracing::warn!(
+            device,
+            revision = number,
+            "the agent is too old for this config"
+        );
+        sqlx::query(
+            "UPDATE revision SET state = 'failed', reason = 'The agent on this router is too old'
+             WHERE device_id = $1 AND number = $2 AND state IN ('queued', 'sent')",
+        )
+        .bind(device)
+        .bind(number)
+        .execute(&app.0.db)
+        .await?;
+        drop_orphans(&app.0.db).await?;
+        return Ok(None);
+    }
     let mut tx = app.0.db.begin().await?;
     // It may have been cancelled or replaced since.
     let sent = sqlx::query(
@@ -409,7 +466,6 @@ async fn next(app: &App, device: i64, seen: i64) -> Result<Option<Body>, Error> 
     Ok(Some(Body::Apply(Apply {
         revision: number.try_into()?,
         overwrite_local_changes: overwrite,
-        packages,
-        ..Default::default()
+        ..config
     })))
 }

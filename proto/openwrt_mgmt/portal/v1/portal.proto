@@ -288,11 +288,15 @@ message ApplyRequest {
 
 // GET /api/devices/{id}
 message DeviceDetail {
+  // Without passwords and keys.
   openwrt_mgmt.settings.v1.DeviceSettings settings = 1;
-  // Without the parts that change all the time if the router is offline.
+  // Without the parts that change all the time if the router is offline. The
+  // fingerprints are for Edit.origin.
   openwrt_mgmt.agent.v1.Report report = 2;
   // The newest first.
   repeated Revision revisions = 3;
+  // Its agent can change the router's own config, set up Tailscale and import.
+  bool full_control = 4;
 }
 
 message Revision {
@@ -315,6 +319,38 @@ enum RevisionState {
 }
 
 // PUT /api/devices/{id}/settings takes DeviceSettings.
+
+// GET /api/devices/{id}/import: what the router has that could belong to the site.
+message Import {
+  repeated ImportItem items = 1;
+}
+
+message ImportItem {
+  // Identifies it in ImportRequest.
+  string key = 1;
+  ImportKind kind = 2;
+  string name = 3;
+  string detail = 4;
+  // The site has it already. Importing only turns off the router's own one.
+  bool in_site = 5;
+  // Why it cannot be imported.
+  string problem = 6;
+}
+
+enum ImportKind {
+  IMPORT_KIND_UNSPECIFIED = 0;
+  IMPORT_KIND_COUNTRY = 1;
+  IMPORT_KIND_NETWORK = 2;
+  IMPORT_KIND_WIFI = 3;
+  IMPORT_KIND_RESERVATION = 4;
+}
+
+// POST /api/devices/{id}/import moves these to the settings of the site, and
+// turns off the router's own ones. Like all settings, it has to be applied.
+message ImportRequest {
+  repeated string keys = 1;
+}
+
 // POST /api/devices/{id}/cancel drops a revision that is not applied yet, and
 // everything that waits for it.
 // POST /api/devices/{id}/revisions/{number}/restore applies it again.

@@ -1,14 +1,17 @@
 //! Checks settings and turns them into the UCI sections of one router.
 //!
-//! The router's own `lan` and `wan` are never touched. Extra networks are
-//! bridges of their own on a VLAN of the LAN device. All sections created here
-//! have names starting with `mg` and the id of what they stand for.
+//! What belongs to the site never touches the router's own networks. Extra ones
+//! are bridges of their own on a VLAN of the LAN device. All sections created
+//! here have names starting with `mg` and the id of what they stand for. The
+//! router's own sections only change through `edits`.
 
+use crate::edits;
+use openwrt_mgmt_proto::policy;
 use openwrt_mgmt_proto::settings::{
     Band, DeviceSettings, Network, Radio, Security, SiteSettings, Wifi,
 };
 use openwrt_mgmt_proto::v1::{
-    Option as UciOption, Package, Report, Section, StringList, option::Value,
+    Apply, Option as UciOption, Package, Report, Section, StringList, Tailscale, option::Value,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::Ipv4Addr;
@@ -152,7 +155,9 @@ pub fn check_site(mut new: SiteSettings, old: &SiteSettings) -> Result<SiteSetti
     Ok(new)
 }
 
-pub fn check_device(settings: &DeviceSettings) -> Result<()> {
+/// Checks what came from the portal and fills in what it does not know.
+pub fn check_device(settings: &mut DeviceSettings, old: &DeviceSettings) -> Result<()> {
+    edits::check(settings, old)?;
     let mut names = BTreeSet::new();
     for radio in &settings.radios {
         let channel: std::result::Result<u8, _> = radio.channel.parse();
@@ -178,7 +183,7 @@ fn name(name: &str, what: &str) -> Result<String> {
     Ok(name.into())
 }
 
-fn mac(text: &str) -> Option<String> {
+pub fn mac(text: &str) -> Option<String> {
     let parts: Vec<&str> = text.trim().split([':', '-']).collect();
     let valid = parts.len() == 6
         && (parts.iter()).all(|p| p.len() == 2 && p.bytes().all(|b| b.is_ascii_hexdigit()));
@@ -186,13 +191,13 @@ fn mac(text: &str) -> Option<String> {
 }
 
 #[derive(Clone, Copy)]
-struct Subnet {
-    address: Ipv4Addr,
-    prefix: u32,
+pub struct Subnet {
+    pub address: Ipv4Addr,
+    pub prefix: u32,
 }
 
 impl Subnet {
-    fn parse(text: &str) -> Option<Self> {
+    pub fn parse(text: &str) -> Option<Self> {
         let (address, prefix) = text.split_once('/')?;
         Some(Self {
             address: address.parse().ok()?,
@@ -200,7 +205,7 @@ impl Subnet {
         })
     }
 
-    fn overlaps(&self, other: &Self) -> bool {
+    pub fn overlaps(&self, other: &Self) -> bool {
         let shift = 32 - self.prefix.min(other.prefix);
         self.address.to_bits() >> shift == other.address.to_bits() >> shift
     }
@@ -223,6 +228,10 @@ pub fn render(
     gateways: usize,
 ) -> Result<Vec<Package>> {
     let mut out = Output::default();
+    edits::render(&mut out, device, router, owned)?;
+    if let Some(tailscale) = &device.tailscale {
+        add_tailscale(&mut out, tailscale, router);
+    }
     if gateways > 1
         && !device.access_point
         && !(site.networks.is_empty() && site.reservations.is_empty())
@@ -246,20 +255,21 @@ pub fn render(
     }
     let packages = out.0.into_iter();
     Ok(packages
-        .map(|(name, sections)| Package {
-            name: name.into(),
-            sections,
-        })
+        .map(|(name, sections)| Package { name, sections })
         .collect())
 }
 
 #[derive(Default)]
-struct Output(BTreeMap<&'static str, Vec<Section>>);
+pub struct Output(BTreeMap<String, Vec<Section>>);
 
 impl Output {
+    pub fn push(&mut self, package: &str, section: Section) {
+        self.0.entry(package.into()).or_default().push(section);
+    }
+
     fn add<'a>(
         &mut self,
-        package: &'static str,
+        package: &str,
         kind: &str,
         name: String,
         options: impl IntoIterator<Item = (&'a str, Value)>,
@@ -267,18 +277,19 @@ impl Output {
         let options = options.into_iter().map(|(name, value)| UciOption {
             name: name.into(),
             value: Some(value),
+            ..Default::default()
         });
-        self.0.entry(package).or_default().push(Section {
+        let section = Section {
             r#type: kind.into(),
             name,
-            adopt: false,
             options: options.collect(),
-            fingerprint: Vec::new(),
-        });
+            ..Default::default()
+        };
+        self.push(package, section);
     }
 
     /// Replaces a section the router already has.
-    fn adopt(&mut self, package: &'static str, section: &Section, options: BTreeMap<&str, Value>) {
+    fn adopt(&mut self, package: &str, section: &Section, options: BTreeMap<&str, Value>) {
         self.add(package, &section.r#type, section.name.clone(), options);
         if let Some(added) = self.0.get_mut(package).and_then(|s| s.last_mut()) {
             added.adopt = true;
@@ -314,7 +325,7 @@ fn add_network(
     }
     let subnet = Subnet::parse(&network.address).ok_or("A network has no valid address")?;
     if !device.access_point
-        && let Some(lan) = Subnet::parse(&router.lan_address)
+        && let Some(lan) = Subnet::parse(&edits::lan_address(device, router))
         && lan.overlaps(&subnet)
     {
         return Err(format!("{} overlaps with this router's LAN", network.name));
@@ -402,8 +413,56 @@ fn add_network(
     Ok(())
 }
 
+/// Lets through what Tailscale's own rules do. They cannot overrule the firewall.
+fn add_tailscale(out: &mut Output, tailscale: &Tailscale, router: &Report) {
+    let own = edits::sections(router, "firewall").any(|zone| {
+        zone.r#type == "zone"
+            && !zone.name.starts_with("mg")
+            && (scalar(zone, "name") == "tailscale" || values(zone, "device").contains(&DEVICE))
+    });
+    const DEVICE: &str = "tailscale0";
+    // Someone set it up on the router, as the documentation of OpenWrt suggests.
+    if own {
+        return;
+    }
+    let zone = [
+        ("name", one("tailscale")),
+        ("device", many([DEVICE])),
+        ("input", one("ACCEPT")),
+        ("output", one("ACCEPT")),
+        ("forward", one("REJECT")),
+        // Machines on the LAN do not know the way back.
+        ("masq", one(1)),
+        ("mtu_fix", one(1)),
+    ];
+    out.add("firewall", "zone", "mgtz".into(), zone);
+    let mut forward = |section: &str, from: &str, to: &str| {
+        let options = [("src", one(from)), ("dest", one(to))];
+        out.add("firewall", "forwarding", section.into(), options);
+    };
+    if !tailscale.advertise_routes.is_empty() {
+        forward("mgti", "tailscale", "lan");
+    }
+    if tailscale.accept_routes {
+        forward("mgto", "lan", "tailscale");
+    }
+    if tailscale.advertise_exit_node {
+        forward("mgtw", "tailscale", "wan");
+    }
+}
+
+/// All values, also of an option that is not a list.
+pub fn values<'a>(section: &'a Section, option: &str) -> Vec<&'a str> {
+    let found = section.options.iter().find(|o| o.name == option);
+    match found.and_then(|o| o.value.as_ref()) {
+        Some(Value::Scalar(value)) => value.split_whitespace().collect(),
+        Some(Value::List(list)) => list.values.iter().map(String::as_str).collect(),
+        None => Vec::new(),
+    }
+}
+
 /// The first value, if it is a list.
-fn scalar<'a>(section: &'a Section, option: &str) -> &'a str {
+pub fn scalar<'a>(section: &'a Section, option: &str) -> &'a str {
     let found = section.options.iter().find(|o| o.name == option);
     match found.and_then(|o| o.value.as_ref()) {
         Some(Value::Scalar(value)) => value,
@@ -412,17 +471,12 @@ fn scalar<'a>(section: &'a Section, option: &str) -> &'a str {
     }
 }
 
-fn is_off(section: &Section) -> bool {
+pub fn is_off(section: &Section) -> bool {
     ["1", "true", "on", "yes", "enabled"].contains(&scalar(section, "disabled"))
 }
 
 fn is_on_radio(network: &Section, radio: &str) -> bool {
-    let device = network.options.iter().find(|o| o.name == "device");
-    match device.and_then(|o| o.value.as_ref()) {
-        Some(Value::Scalar(value)) => value.split_whitespace().any(|v| v == radio),
-        Some(Value::List(list)) => list.values.iter().any(|v| v == radio),
-        None => false,
-    }
+    values(network, "device").contains(&radio)
 }
 
 /// Anyone can join, also with encryption such as OWE.
@@ -504,6 +558,10 @@ fn add_radio(
     // Turning on a radio must not put an open network on the air that was
     // configured but dormant, such as the default "OpenWrt" one.
     for other in &router.other_wifi {
+        // Decided by an admin.
+        if edits::has(device, "wireless", other) {
+            continue;
+        }
         if !is_off(radio) || is_off(other) || !is_open(other) || !is_on_radio(other, &radio.name) {
             continue;
         }
@@ -521,7 +579,7 @@ fn add_radio(
     }
     // Those from last time belong to the server now, so the router no longer
     // reports them among the others, except in a report from before that.
-    let wireless = out.0.entry("wireless").or_default();
+    let wireless = out.0.entry("wireless".into()).or_default();
     let taken = (owned.iter().filter(|p| p.name == "wireless")).flat_map(|p| &p.sections);
     for section in taken {
         if section.adopt
@@ -576,7 +634,7 @@ fn current_options(section: &Section) -> BTreeMap<&str, Value> {
 
 /// What changes, as lines of `package.section.option='value'`. Removed lines
 /// come first in each section.
-pub fn diff(old: &[Package], new: &[Package]) -> Vec<(bool, String)> {
+pub fn diff(old: &Apply, new: &Apply) -> Vec<(bool, String)> {
     let (old, new) = (lines(old), lines(new));
     let keys: BTreeSet<_> = old.keys().chain(new.keys()).collect();
     let mut out = Vec::new();
@@ -585,7 +643,9 @@ pub fn diff(old: &[Package], new: &[Package]) -> Vec<(bool, String)> {
         if before == after {
             continue;
         }
-        let show = |value: &String| match key.ends_with(".key") {
+        let option = key.rsplit('.').next().unwrap_or_default();
+        let secret = policy::is_secret(option) || option == "auth_key";
+        let show = |value: &String| match secret && value != UNSET {
             true => format!("{key}='(hidden)'"),
             false => format!("{key}={value}"),
         };
@@ -595,23 +655,103 @@ pub fn diff(old: &[Package], new: &[Package]) -> Vec<(bool, String)> {
     out
 }
 
-fn lines(packages: &[Package]) -> BTreeMap<String, String> {
+const UNSET: &str = "(not set)";
+
+fn lines(config: &Apply) -> BTreeMap<String, String> {
     let mut lines = BTreeMap::new();
-    for package in packages {
+    for package in &config.packages {
         for section in &package.sections {
             let path = format!("{}.{}", package.name, section.name);
             for option in &section.options {
                 let value = match &option.value {
                     Some(Value::Scalar(v)) => format!("'{v}'"),
                     Some(Value::List(l)) => format!("'{}'", l.values.join("' '")),
+                    None if option.hidden => "(hidden)".into(),
+                    None if section.patch => UNSET.into(),
                     None => continue,
                 };
                 lines.insert(format!("{path}.{}", option.name), value);
             }
-            lines.insert(path, section.r#type.clone());
+            if section.remove {
+                lines.insert(path, "(removed)".into());
+            } else if !section.patch {
+                lines.insert(path, section.r#type.clone());
+            }
         }
     }
+    if let Some(tailscale) = &config.tailscale {
+        let routes = tailscale.advertise_routes.join(" ");
+        for (name, value) in [
+            ("auth_key", tailscale.auth_key.clone()),
+            ("login_server", tailscale.login_server.clone()),
+            ("hostname", tailscale.hostname.clone()),
+            ("advertise_routes", routes),
+            (
+                "advertise_exit_node",
+                tailscale.advertise_exit_node.to_string(),
+            ),
+            ("accept_routes", tailscale.accept_routes.to_string()),
+            ("attempt", tailscale.attempt.to_string()),
+        ] {
+            if !["", "0"].contains(&value.as_str()) {
+                lines.insert(format!("tailscale.{name}"), format!("'{value}'"));
+            }
+        }
+        lines.insert("tailscale".into(), "on".into());
+    }
     lines
+}
+
+/// Adds what the router has itself of sections that are new in `wanted`, so
+/// that a diff shows what really changes on it.
+pub fn before(current: &Apply, wanted: &Apply, router: &Report) -> Apply {
+    let mut before = current.clone();
+    for package in &wanted.packages {
+        let known = current.packages.iter().filter(|p| p.name == package.name);
+        let known: Vec<_> = known.flat_map(|p| &p.sections).collect();
+        let mut added = Vec::new();
+        for section in &package.sections {
+            let taken = section.adopt || section.patch || section.remove;
+            let old = known.iter().find(|s| s.name == section.name);
+            if !taken || old.is_some_and(|s| !s.patch || section.remove) {
+                continue;
+            }
+            let own = edits::sections(router, &package.name).find(|s| {
+                s.name == section.name
+                    || s.name.is_empty()
+                        && s.r#type == section.r#type
+                        && s.fingerprint == section.fingerprint
+            });
+            let Some(own) = own else { continue };
+            let mut own = Section {
+                name: section.name.clone(),
+                patch: section.patch,
+                ..own.clone()
+            };
+            if section.patch {
+                let options = section.options.iter().map(|wanted| {
+                    let found = own.options.iter().find(|o| o.name == wanted.name);
+                    found.cloned().unwrap_or(UciOption {
+                        name: wanted.name.clone(),
+                        ..Default::default()
+                    })
+                });
+                // What the server set counts, not what became of it on the router.
+                let set = old.map(|s| s.options.clone()).unwrap_or_default();
+                let options = options.filter(|o| !set.iter().any(|s| s.name == o.name));
+                own.options = options.collect();
+            }
+            added.push(own);
+        }
+        match before.packages.iter_mut().find(|p| p.name == package.name) {
+            Some(known) => known.sections.extend(added),
+            None => before.packages.push(Package {
+                name: package.name.clone(),
+                sections: added,
+            }),
+        }
+    }
+    before
 }
 
 #[cfg(test)]
@@ -623,14 +763,14 @@ mod tests {
         Section {
             r#type: kind.into(),
             name: name.into(),
-            adopt: false,
-            fingerprint: Vec::new(),
             options: (options.iter())
                 .map(|(k, v)| UciOption {
                     name: k.to_string(),
                     value: Some(one(v)),
+                    ..Default::default()
                 })
                 .collect(),
+            ..Default::default()
         }
     }
 
@@ -706,8 +846,15 @@ mod tests {
         check_site(site, &old).unwrap()
     }
 
+    fn config(packages: &[Package]) -> Apply {
+        Apply {
+            packages: packages.into(),
+            ..Default::default()
+        }
+    }
+
     fn text(packages: &[Package]) -> String {
-        let lines = lines(packages).into_iter();
+        let lines = lines(&config(packages)).into_iter();
         lines.map(|(k, v)| format!("{k}={v}\n")).collect()
     }
 
@@ -750,7 +897,7 @@ mod tests {
         (now.other_wifi).retain(|o| !wireless.sections.iter().any(|s| s.name == o.name));
         assert_eq!(now.other_wifi.len(), 1);
         let second = render(&site(), &Default::default(), &now, &first, 1).unwrap();
-        assert_eq!(diff(&first, &second), []);
+        assert_eq!(diff(&config(&first), &config(&second)), []);
     }
 
     #[test]
@@ -837,7 +984,7 @@ mod tests {
         new.wifi[0].password = "another one".into();
         let new = check_site(new, &old).unwrap();
         let render = |site| render(site, &Default::default(), &router(), &[], 1).unwrap();
-        let changes = diff(&render(&old), &render(&new));
+        let changes = diff(&config(&render(&old)), &config(&render(&new)));
         let line = "wireless.mgw3_radio1.key='(hidden)'".to_string();
         assert_eq!(changes.len(), 2);
         assert!(

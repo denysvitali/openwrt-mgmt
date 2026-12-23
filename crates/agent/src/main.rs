@@ -3,9 +3,10 @@ mod conn;
 mod fsops;
 mod identity;
 mod metrics;
-mod policy;
 mod report;
 mod store;
+mod system;
+mod tailscale;
 mod uci;
 mod upgrade;
 
@@ -84,6 +85,7 @@ fn start() -> Result<(), Box<dyn Error>> {
         "recover" => {
             let (_, recovered) = Store::open(&state, &config)?;
             eprintln!("recovery: {recovered:?}");
+            tailscale::recover(&state)?;
             Ok(())
         }
         "run" => {
@@ -96,6 +98,8 @@ fn start() -> Result<(), Box<dyn Error>> {
             let endpoint = Endpoint::new(&url, &ca)?;
             let token = std::env::var("ENROLLMENT_TOKEN").unwrap_or_default();
             let identity = Identity::open(&state, token)?;
+            let mut tailscale = tailscale::Manager::new(&state);
+            tailscale.resume();
             Agent {
                 store,
                 identity,
@@ -104,6 +108,7 @@ fn start() -> Result<(), Box<dyn Error>> {
                 settle,
                 upgrades,
                 metrics: Default::default(),
+                tailscale,
             }
             .run()
         }

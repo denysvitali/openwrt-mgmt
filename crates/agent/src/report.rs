@@ -1,10 +1,12 @@
-//! What the router looks like right now: radios, clients, leases.
+//! What the router looks like right now: radios, clients, leases and the rest of
+//! the system.
 
 use crate::store::Store;
 use crate::uci::{Section, Value};
+use openwrt_mgmt_proto::Message;
 use openwrt_mgmt_proto::v1::{
     AccessPoint, Lease, Option as PbOption, Report, Section as PbSection, Station, StringList,
-    option,
+    WifiSecrets, option,
 };
 use std::fs;
 use std::io::Read;
@@ -16,8 +18,9 @@ const COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
 const EXIT_TIMEOUT: Duration = Duration::from_secs(1);
 /// A command that did not even react to being killed, as a broken driver can cause.
 static STUCK: Mutex<Option<Child>> = Mutex::new(None);
-/// The server refuses messages that are too large.
-const MAX_ENTRIES: usize = 500;
+pub const MAX_ENTRIES: usize = 500;
+/// The server refuses messages of more than 256 KiB.
+const MAX_REPORT: usize = 240 * 1024;
 const MAX_OUTPUT: u64 = 512 * 1024;
 
 pub fn collect(store: &Store) -> Report {
@@ -45,6 +48,8 @@ pub fn collect(store: &Store) -> Report {
                         "network",
                         "ssid",
                         "encryption",
+                        "hidden",
+                        "isolate",
                         "disabled",
                     ]
                     .contains(&o.name.as_str())
@@ -59,7 +64,33 @@ pub fn collect(store: &Store) -> Report {
         report.lan_device = scalar(lan, "device").unwrap_or_default();
         report.lan_address = address(lan).unwrap_or_default();
     }
+    crate::system::collect(store, &mut report);
+    // The least important first.
+    if report.encoded_len() > MAX_REPORT {
+        report.packages.clear();
+        report.neighbors.clear();
+    }
+    if report.encoded_len() > MAX_REPORT {
+        report.config.clear();
+    }
     report
+}
+
+/// The Wi-Fi networks the server did not create, with their passwords.
+pub fn wifi_secrets(store: &Store) -> WifiSecrets {
+    let Ok(wireless) = store.read("wireless") else {
+        return WifiSecrets::default();
+    };
+    let networks = (wireless.of_kind("wifi-iface"))
+        .filter(|(name, _)| !store.owns("wireless", name))
+        .map(|(name, section)| {
+            let mut section = to_pb(name, section);
+            section.options.retain(|o| o.name == "key");
+            section
+        });
+    WifiSecrets {
+        networks: networks.take(32).collect(),
+    }
 }
 
 pub fn read(path: &str) -> String {
@@ -98,7 +129,7 @@ fn address(lan: &Section) -> Option<String> {
     Some(format!("{address}/{}", mask.to_bits().count_ones()))
 }
 
-fn to_pb(name: &str, section: &Section) -> PbSection {
+pub fn to_pb(name: &str, section: &Section) -> PbSection {
     let value = |value: &Value| match value {
         Value::Scalar(v) => option::Value::Scalar(v.clone()),
         Value::List(values) => option::Value::List(StringList {
@@ -114,8 +145,10 @@ fn to_pb(name: &str, section: &Section) -> PbSection {
             .map(|(name, v)| PbOption {
                 name: name.clone(),
                 value: Some(value(v)),
+                ..Default::default()
             })
             .collect(),
+        ..Default::default()
     }
 }
 
@@ -204,7 +237,7 @@ fn parse_stations(text: &str) -> Vec<Station> {
 }
 
 /// The output of a command, or nothing if it fails or hangs.
-fn run(command: &str, args: &[&str]) -> String {
+pub fn run(command: &str, args: &[&str]) -> String {
     let mut stuck = STUCK.lock().unwrap();
     if let Some(child) = &mut *stuck {
         match child.try_wait() {

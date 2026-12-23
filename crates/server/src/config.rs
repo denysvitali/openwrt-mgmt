@@ -5,7 +5,8 @@ use crate::device::Event;
 use crate::fleet::{self, Change, Plan};
 use crate::http::{Body, Error, Proto, Result, missing, refuse};
 use crate::orgs::check_name;
-use crate::{App, render, telemetry};
+use crate::vault::Vault;
+use crate::{App, edits, import, render, telemetry};
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post, put};
@@ -13,10 +14,10 @@ use axum::{Extension, Router};
 use openwrt_mgmt_proto::Message;
 use openwrt_mgmt_proto::portal::{
     ApplyRequest, ConfigState, DeviceDetail, DiffLine, Metrics, PlannedChange, Preview, Revision,
-    RevisionDetail, RevisionState, SaveSiteRequest, SiteDetail,
+    RevisionDetail, RevisionState, Role, SaveSiteRequest, SiteDetail,
 };
 use openwrt_mgmt_proto::settings::DeviceSettings;
-use openwrt_mgmt_proto::v1::{Package, Report};
+use openwrt_mgmt_proto::v1::{Apply, Report};
 use std::collections::HashMap;
 
 pub fn routes() -> Router<App> {
@@ -29,6 +30,10 @@ pub fn routes() -> Router<App> {
         .route("/api/apply", post(apply))
         .route("/api/devices/{id}", get(device))
         .route("/api/devices/{id}/settings", put(save_device))
+        .route(
+            "/api/devices/{id}/import",
+            get(import::list).post(import::import),
+        )
         .route("/api/devices/{id}/cancel", post(cancel))
         .route("/api/devices/{id}/update", post(update_agent))
         .route("/api/devices/{id}/metrics/{hours}", get(metrics))
@@ -45,7 +50,7 @@ pub fn routes() -> Router<App> {
 
 type SiteRow = (String, Option<Vec<u8>>, i64);
 
-async fn load_site(app: &App, id: i64) -> Result<SiteRow> {
+pub async fn load_site(app: &App, id: i64) -> Result<SiteRow> {
     sqlx::query_as("SELECT name, settings, settings_version FROM site WHERE id = $1")
         .bind(id)
         .fetch_optional(&app.0.db)
@@ -139,11 +144,28 @@ pub fn state(plan: &Plan) -> (ConfigState, String) {
     }
 }
 
-fn diff(old: &[Package], new: &[Package]) -> Vec<DiffLine> {
+fn diff(old: &Apply, new: &Apply) -> Vec<DiffLine> {
     let lines = render::diff(old, new).into_iter();
     lines
         .map(|(added, text)| DiffLine { added, text })
         .collect()
+}
+
+/// Says which section is meant where the name does not.
+fn with_labels(mut diff: Vec<DiffLine>, labels: &HashMap<String, String>) -> Vec<DiffLine> {
+    for line in &mut diff {
+        let mut parts = line.text.splitn(3, ['.', '=']);
+        let path = format!(
+            "{}.{}",
+            parts.next().unwrap_or_default(),
+            parts.next().unwrap_or_default()
+        );
+        if let Some(label) = labels.get(&path) {
+            let rest = &line.text[path.len()..];
+            line.text = format!("{path} ({label}){rest}");
+        }
+    }
+    diff
 }
 
 async fn preview(State(app): State<App>, SiteId(id): SiteId) -> Result<Proto<Preview>> {
@@ -164,7 +186,8 @@ async fn preview(State(app): State<App>, SiteId(id): SiteId) -> Result<Proto<Pre
                 Err(problem) => change.problem = problem.clone(),
                 Ok(_) if !plan.changed && local_changes.is_empty() => return None,
                 Ok(wanted) => {
-                    change.diff = diff(&plan.current, wanted);
+                    let before = render::before(&plan.current, wanted, &plan.report);
+                    change.diff = with_labels(diff(&before, wanted), &plan.labels);
                     change.digest = plan.digest(&app);
                     change.local_changes = local_changes;
                 }
@@ -194,7 +217,7 @@ async fn apply(
             .ok_or_else(|| refuse("The settings changed in the meantime, look at them again"))?;
         changes.push(Change {
             device: item.device_id,
-            packages: plan.wanted.map_err(refuse)?,
+            config: plan.wanted.map_err(refuse)?,
             overwrite: item.overwrite,
         });
     }
@@ -216,13 +239,58 @@ struct RevisionRow {
     created_at: i64,
 }
 
-async fn device(State(app): State<App>, DeviceId(id): DeviceId) -> Result<Proto<DeviceDetail>> {
-    let row: Option<(Vec<u8>, Option<Vec<u8>>)> =
-        sqlx::query_as("SELECT settings, inventory FROM device WHERE id = $1")
-            .bind(id)
-            .fetch_optional(&app.0.db)
-            .await?;
-    let (settings, inventory) = row.ok_or_else(|| missing("router"))?;
+pub struct LoadedDevice {
+    pub site: i64,
+    pub settings: DeviceSettings,
+    /// The last one that is known.
+    pub report: Report,
+    pub full_control: bool,
+}
+
+type DeviceRow = (i64, i64, Vec<u8>, Option<Vec<u8>>, Option<Vec<u8>>);
+
+pub async fn load_device(app: &App, id: i64) -> Result<LoadedDevice> {
+    let row: Option<DeviceRow> = sqlx::query_as(
+        "SELECT site_id, protocol_version, settings, sealed_settings, inventory
+         FROM device WHERE id = $1",
+    )
+    .bind(id)
+    .fetch_optional(&app.0.db)
+    .await?;
+    let (site, protocol, plain, sealed, inventory) = row.ok_or_else(|| missing("router"))?;
+    let vault = app.0.vault.as_ref();
+    let settings = fleet::open_device(vault, id, &plain, sealed.as_deref()).map_err(refuse)?;
+    let stored = || Report::decode(&*inventory.unwrap_or_default()).ok();
+    Ok(LoadedDevice {
+        site,
+        settings,
+        report: app.0.online.report(id).or_else(stored).unwrap_or_default(),
+        full_control: protocol >= fleet::FULL_CONTROL,
+    })
+}
+
+pub async fn store_device(
+    vault: &Vault,
+    db: impl sqlx::PgExecutor<'_>,
+    id: i64,
+    settings: &DeviceSettings,
+) -> std::result::Result<(), sqlx::Error> {
+    sqlx::query("UPDATE device SET sealed_settings = $2, settings = '' WHERE id = $1")
+        .bind(id)
+        .bind(vault.seal(&fleet::device_place(id), settings))
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+async fn device(
+    State(app): State<App>,
+    Extension(access): Extension<Access>,
+    DeviceId(id): DeviceId,
+) -> Result<Proto<DeviceDetail>> {
+    let device = load_device(&app, id).await?;
+    let mut settings = device.settings;
+    edits::hide_secrets(&mut settings);
     let revisions: Vec<RevisionRow> = sqlx::query_as(
         "SELECT number, state, reason, author, extract(epoch FROM created_at)::bigint AS created_at
          FROM revision WHERE device_id = $1 ORDER BY number DESC",
@@ -245,15 +313,23 @@ async fn device(State(app): State<App>, DeviceId(id): DeviceId) -> Result<Proto<
         author: row.author,
         created_at: row.created_at,
     };
-    let stored = || Report::decode(&*inventory.unwrap_or_default()).ok();
-    let mut report = app.0.online.report(id).or_else(stored).unwrap_or_default();
-    // They include passwords, and would allow to guess them.
-    for section in report.radios.iter_mut().chain(&mut report.other_wifi) {
-        section.fingerprint.clear();
+    let mut report = device.report;
+    let config = report.config.iter_mut().flat_map(|p| &mut p.sections);
+    let wifi = report.radios.iter_mut().chain(&mut report.other_wifi);
+    // Theirs include passwords, and would allow to guess them.
+    for section in config.chain(wifi) {
+        section.fingerprint = edits::reference(section);
+    }
+    // Whoever opens it decides which tailnet the router joins.
+    if let Some(tailscale) = &mut report.tailscale
+        && access.role == Role::Viewer
+    {
+        tailscale.auth_url.clear();
     }
     Ok(Proto(DeviceDetail {
-        settings: Some(DeviceSettings::decode(&*settings)?),
+        settings: Some(settings),
         report: Some(report),
+        full_control: device.full_control,
         revisions: revisions.into_iter().map(revision).collect(),
     }))
 }
@@ -261,14 +337,12 @@ async fn device(State(app): State<App>, DeviceId(id): DeviceId) -> Result<Proto<
 async fn save_device(
     State(app): State<App>,
     DeviceId(id): DeviceId,
-    Body(settings): Body<DeviceSettings>,
+    Body(mut settings): Body<DeviceSettings>,
 ) -> Result<StatusCode> {
-    render::check_device(&settings).map_err(refuse)?;
-    sqlx::query("UPDATE device SET settings = $2 WHERE id = $1")
-        .bind(id)
-        .bind(settings.encode_to_vec())
-        .execute(&app.0.db)
-        .await?;
+    let vault = app.0.vault.as_ref().ok_or(refuse(fleet::NO_KEY))?;
+    let old = load_device(&app, id).await?.settings;
+    render::check_device(&mut settings, &old).map_err(refuse)?;
+    store_device(vault, &app.0.db, id, &settings).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -286,7 +360,7 @@ async fn cancel(State(app): State<App>, DeviceId(id): DeviceId) -> Result<Status
 }
 
 /// The config of a revision, and of the one the router has.
-async fn load_revision(app: &App, id: i64, number: i64) -> Result<(Vec<Package>, Vec<Package>)> {
+async fn load_revision(app: &App, id: i64, number: i64) -> Result<(Apply, Apply)> {
     let rows: Vec<(i64, bool, Vec<u8>)> = sqlx::query_as(
         "SELECT * FROM (SELECT number, number IS NOT DISTINCT FROM
              (SELECT max(number) FROM revision WHERE device_id = $1 AND state = 'applied')
@@ -297,14 +371,14 @@ async fn load_revision(app: &App, id: i64, number: i64) -> Result<(Vec<Package>,
     .bind(number)
     .fetch_all(&app.0.db)
     .await?;
-    let (mut this, mut current) = (None, Vec::new());
+    let (mut this, mut current) = (None, Apply::default());
     for (n, is_current, config) in rows {
-        let packages = fleet::open_revision(app, id, n, &config).map_err(refuse)?;
+        let config = fleet::open_revision(app, id, n, &config).map_err(refuse)?;
         if n == number {
-            this = Some(packages.clone());
+            this = Some(config.clone());
         }
         if is_current {
-            current = packages;
+            current = config;
         }
     }
     let this = this.ok_or_else(|| missing("revision"))?;
@@ -328,10 +402,10 @@ async fn restore(
     DeviceId(id): DeviceId,
     Path((_, number)): Path<(i64, i64)>,
 ) -> Result<StatusCode> {
-    let (packages, _) = load_revision(&app, id, number).await?;
+    let (config, _) = load_revision(&app, id, number).await?;
     let change = Change {
         device: id,
-        packages,
+        config,
         overwrite: false,
     };
     fleet::roll_out(&app, vec![change], &access.actor.name)

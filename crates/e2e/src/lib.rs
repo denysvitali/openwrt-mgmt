@@ -73,14 +73,15 @@ impl FakeServer {
         self.state.lock().unwrap().steps.clone()
     }
 
-    /// Waits for the first report since the server started.
-    pub fn wait_for_report(&self, timeout: Duration) -> Report {
+    /// Waits until the latest report is as it should be.
+    pub fn wait_for_report(&self, timeout: Duration, matches: impl Fn(&Report) -> bool) -> Report {
         let deadline = Instant::now() + timeout;
         loop {
-            if let Some(report) = self.state.lock().unwrap().report.clone() {
+            let report = self.state.lock().unwrap().report.clone();
+            if let Some(report) = report.clone().filter(&matches) {
                 return report;
             }
-            assert!(Instant::now() < deadline, "no report");
+            assert!(Instant::now() < deadline, "timed out; got {report:#?}");
             sleep(Duration::from_millis(50));
         }
     }
@@ -154,14 +155,14 @@ fn serve(
                     Some(agent_message::Body::Hello(hello)) => hello.status.unwrap_or_default(),
                     Some(agent_message::Body::Status(status)) => status,
                     Some(agent_message::Body::Report(report)) => {
-                        state.lock().unwrap().report = Some(report);
+                        state.lock().unwrap().report = Some(*report);
                         continue;
                     }
                     Some(agent_message::Body::UpgradeProgress(progress)) => {
                         state.lock().unwrap().steps.push(progress.step());
                         continue;
                     }
-                    Some(agent_message::Body::Metrics(_)) | None => continue,
+                    _ => continue,
                 };
                 state.lock().unwrap().statuses.push(status.clone());
                 latest = Some(status);
@@ -223,7 +224,9 @@ pub fn section(kind: &str, name: &str, options: &[(&str, &str)]) -> Section {
             .map(|(name, value)| ConfigOption {
                 name: name.to_string(),
                 value: Some(Value::Scalar(value.to_string())),
+                ..Default::default()
             })
             .collect(),
+        ..Default::default()
     }
 }

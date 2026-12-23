@@ -23,8 +23,13 @@ const MAX_SITES: i64 = 500;
 macro_rules! asset {
     ($kind:literal, $name:literal) => {
         get(|| async {
-            let content = include_str!(concat!("../../../web/dist/", $name));
-            ([(header::CONTENT_TYPE, $kind)], content)
+            let content = include_bytes!(concat!("../../../web/dist/", $name, ".gz"));
+            let headers = [
+                (header::CONTENT_TYPE, $kind),
+                // Every browser of the last 20 years takes it.
+                (header::CONTENT_ENCODING, "gzip"),
+            ];
+            (headers, content.as_slice())
         })
     };
 }
@@ -80,7 +85,9 @@ async fn protect(State(app): State<App>, request: Request, next: Next) -> Respon
         response = http::into_json(response).await;
     }
     let headers = response.headers_mut();
-    let policy = "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
+    // Mantine adds styles to the page. They cannot load anything from elsewhere.
+    let policy = "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; \
+                  base-uri 'none'; form-action 'self'";
     headers.insert(
         header::CONTENT_SECURITY_POLICY,
         HeaderValue::from_static(policy),

@@ -4,6 +4,7 @@ use crate::conn::{Connection, Endpoint};
 use crate::identity::Identity;
 use crate::metrics::Collector;
 use crate::store::Store;
+use crate::tailscale::{self, Change, Step};
 use crate::{report, upgrade};
 use openwrt_mgmt_proto::v1::{
     Apply, Status, UpgradeProgress, UpgradeStep, agent_message, server_message::Body,
@@ -24,7 +25,13 @@ pub const VERSION: &str = match option_env!("AGENT_VERSION") {
 };
 
 const REPORT_INTERVAL: Duration = Duration::from_secs(60);
+/// While someone is waiting in the portal. The server takes ten a minute.
+const QUICK_REPORT_INTERVAL: Duration = Duration::from_secs(15);
 const RELOAD_TIMEOUT: Duration = Duration::from_secs(30);
+/// Also how long to try without Tailscale.
+const TAILSCALE_TIMEOUT: Duration = Duration::from_secs(120);
+/// How long the server is gone before Tailscale becomes a suspect.
+const SUSPECT_AFTER: Duration = Duration::from_secs(600);
 
 pub struct Agent {
     pub store: Store,
@@ -36,12 +43,15 @@ pub struct Agent {
     pub settle: Duration,
     pub upgrades: upgrade::Source,
     pub metrics: Collector,
+    pub tailscale: tailscale::Manager,
 }
 
 impl Agent {
     pub fn run(mut self) -> ! {
         let mut backoff = Duration::from_secs(1);
         let mut connection = None;
+        let mut offline: Option<Instant> = None;
+        let mut suspected = false;
         loop {
             let started = Instant::now();
             let live = match connection.take() {
@@ -50,6 +60,18 @@ impl Agent {
                     .endpoint
                     .connect(CONNECT_TIMEOUT, &self.identity, self.status(None)),
             };
+            let since = *offline.get_or_insert_with(Instant::now);
+            if live.is_ok() {
+                (offline, suspected) = (None, false);
+            } else if since.elapsed() > SUSPECT_AFTER
+                // Once per outage: usually it is the server that is gone.
+                && !suspected
+                && self.tailscale.is_suspect(self.store.tailscale())
+            {
+                suspected = true;
+                connection = self.try_without_tailscale();
+                continue;
+            }
             match live.and_then(|c| self.serve(c)) {
                 Ok(next) => {
                     connection = next;
@@ -86,12 +108,27 @@ impl Agent {
                 let progress = UpgradeProgress { step: step.into() };
                 connection.send_body(agent_message::Body::UpgradeProgress(progress))?;
             }
-            if connection.approved && reported.is_none_or(|t| t.elapsed() > REPORT_INTERVAL) {
+            if connection.approved {
+                match self.tailscale.tick(self.store.tailscale()) {
+                    Step::Nothing => {}
+                    Step::Changed => reported = None,
+                    Step::Verify(change) => {
+                        drop(connection);
+                        return Ok(self.verify_tailscale(change));
+                    }
+                }
+            }
+            let interval = match self.tailscale.is_impatient() {
+                true => QUICK_REPORT_INTERVAL,
+                false => REPORT_INTERVAL,
+            };
+            if connection.approved && reported.is_none_or(|t| t.elapsed() > interval) {
                 reported = Some(Instant::now());
                 let mut report = report::collect(&self.store);
                 report.upgrade_failure = self.upgrades.failure();
+                report.tailscale = Some(self.tailscale.status());
                 let metrics = self.metrics.collect(&report).encode_to_vec();
-                connection.send_body(agent_message::Body::Report(report))?;
+                connection.send_body(agent_message::Body::Report(Box::new(report)))?;
                 connection.send_body(agent_message::Body::Metrics(metrics))?;
             }
             let apply = match connection.poll()? {
@@ -107,9 +144,18 @@ impl Agent {
                     }
                     continue;
                 }
+                Some(Body::ReadWifi(_)) => {
+                    let secrets = report::wifi_secrets(&self.store);
+                    connection.send_body(agent_message::Body::WifiSecrets(secrets))?;
+                    continue;
+                }
                 Some(Body::Upgrade(upgrade)) => {
                     eprintln!("upgrading to {}", upgrade.version);
-                    if let Err(e) = self.upgrades.start(&upgrade.version) {
+                    let started = match self.tailscale.is_busy() {
+                        true => Err("Tailscale is being set up".into()),
+                        false => self.upgrades.start(&upgrade.version),
+                    };
+                    if let Err(e) = started {
                         eprintln!("cannot upgrade: {e}");
                         self.upgrades.cannot_start(&upgrade.version, &e.to_string());
                         reported = None;
@@ -165,6 +211,53 @@ impl Agent {
         eprintln!("revision {} was not confirmed, reverting", apply.revision);
         settled(self.store.recover());
         reload(&self.reload);
+        None
+    }
+
+    /// Tailscale has changed. It stays if the server can still be reached.
+    fn verify_tailscale(&mut self, change: Change) -> Option<Connection> {
+        let connection = self.reach_server(TAILSCALE_TIMEOUT);
+        match &connection {
+            Some(_) => self.tailscale.settle(&change),
+            None => self.tailscale.revert(&change),
+        }
+        connection
+    }
+
+    /// Finds out whether Tailscale is why the server cannot be reached.
+    fn try_without_tailscale(&mut self) -> Option<Connection> {
+        eprintln!("trying to reach the server without tailscale");
+        self.tailscale.down();
+        let connection = self.reach_server(TAILSCALE_TIMEOUT);
+        match &connection {
+            Some(_) => self.tailscale.blame(self.store.tailscale()),
+            None => self.tailscale.up(),
+        }
+        connection
+    }
+
+    /// Opens a new connection and waits until the server answers on it.
+    fn reach_server(&self, timeout: Duration) -> Option<Connection> {
+        let deadline = Instant::now() + timeout;
+        while let Some(left) = left(deadline) {
+            let status = self.status(None);
+            let greeted = (self.endpoint)
+                .connect(left.min(CONNECT_TIMEOUT), &self.identity, status)
+                .and_then(|mut connection| {
+                    let deadline = Instant::now() + CONNECT_TIMEOUT;
+                    while Instant::now() < deadline {
+                        if let Some(Body::Welcome(_)) = connection.poll()? {
+                            return Ok(connection);
+                        }
+                    }
+                    Err("the server did not answer".into())
+                });
+            match greeted {
+                Ok(connection) => return Some(connection),
+                Err(e) => eprintln!("no connection: {e}"),
+            }
+            sleep(Duration::from_secs(2));
+        }
         None
     }
 

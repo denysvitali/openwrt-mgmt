@@ -5,9 +5,11 @@
 mod auth;
 mod config;
 mod device;
+mod edits;
 mod fleet;
 mod google;
 mod http;
+mod import;
 mod metrics;
 mod orgs;
 mod portal;

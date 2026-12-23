@@ -3,7 +3,9 @@
 
 use openwrt_mgmt_e2e::{FakeServer, section};
 use openwrt_mgmt_proto::settings::{Network, Reservation, SiteSettings};
-use openwrt_mgmt_proto::v1::{Apply, FailureKind, Package, Report, Section, UpgradeStep};
+use openwrt_mgmt_proto::v1::{
+    Apply, FailureKind, Package, Report, Section, Tailscale, UpgradeStep,
+};
 use openwrt_mgmt_server::render;
 use std::collections::HashMap;
 use std::fs::{self, File};
@@ -18,7 +20,8 @@ use std::time::{Duration, Instant};
 const BOOT: Duration = Duration::from_secs(300);
 const COMMAND: Duration = Duration::from_secs(60);
 const APPLY: Duration = Duration::from_secs(300);
-const DISK_SIZE: u64 = 96 * 1024 * 1024;
+const INSTALL: Duration = Duration::from_secs(600);
+const DISK_SIZE: u64 = 192 * 1024 * 1024;
 /// QEMU's user network shows the host's localhost under this address.
 const HOST: &str = "10.0.2.2";
 
@@ -47,11 +50,11 @@ fn router_survives_bad_config_and_power_loss() {
     let mut vm = boot();
     let online = server.wait_for(APPLY, |s| s.pending_revision.is_none());
     assert_eq!(online.applied_revision, 0);
-    let network = vm.run("cat /etc/config/network");
-    let report = server.wait_for_report(APPLY);
+    let report = server.wait_for_report(APPLY, |_| true);
     assert_eq!(report.lan_device, "br-lan");
     assert_eq!(report.lan_address, "192.168.1.1/24");
     assert_eq!(report.uplink_device, "eth1");
+    describes_the_router(&report);
 
     // OpenWrt accepts what the real server makes of an admin's settings.
     let guests = Apply {
@@ -72,9 +75,13 @@ fn router_survives_bad_config_and_power_loss() {
     // The router's own network did not notice.
     vm.ok("ifstatus lan | grep '\"up\": true'");
 
+    changes_own_config(&mut vm, &server, &report);
+    sets_up_tailscale(&mut vm, &server);
+    let network = vm.run("cat /etc/config/network");
+
     // A harmless change stays, and what is no longer wanted goes.
-    server.desire(apply(2, false), true);
-    server.wait_for(APPLY, |s| s.applied_revision == 2);
+    server.desire(apply(5, false), true);
+    server.wait_for(APPLY, |s| s.applied_revision == 5);
     vm.ok("! uci show | grep -E '\\.mg[a-z]*1'");
     assert!(vm.run("uci get network.guest.ipaddr").contains("10.99.0.1"));
     assert!(vm.run("ifstatus guest").contains("\"up\": true"));
@@ -130,9 +137,9 @@ fn router_survives_bad_config_and_power_loss() {
     );
 
     // Losing WAN is reverted, although the server would confirm.
-    server.desire(apply(3, true), true);
+    server.desire(apply(6, true), true);
     let failure = server.wait_for(APPLY, |s| s.last_failure.is_some());
-    assert_eq!(failure.applied_revision, 2);
+    assert_eq!(failure.applied_revision, 5);
     assert_eq!(
         failure.last_failure.unwrap().kind(),
         FailureKind::RolledBack
@@ -144,12 +151,12 @@ fn router_survives_bad_config_and_power_loss() {
     );
 
     // The same, with the power cut while the bad config is live.
-    server.desire(apply(4, true), true);
+    server.desire(apply(7, true), true);
     vm.wait_until_wan_is_cut();
     drop(vm);
     let mut vm = boot();
     let failure = server.wait_for(APPLY, |s| {
-        s.last_failure.as_ref().is_some_and(|f| f.revision == 4)
+        s.last_failure.as_ref().is_some_and(|f| f.revision == 7)
     });
     assert_eq!(
         failure.last_failure.unwrap().kind(),
@@ -170,12 +177,139 @@ fn router_survives_bad_config_and_power_loss() {
     assert!(added.trim_start().starts_with("config interface 'guest'"));
 
     // Removing the agent does not leave an unconfirmed config behind.
-    server.desire(apply(5, true), true);
+    server.desire(apply(8, true), true);
     vm.wait_until_wan_is_cut();
     vm.ok("apk del openwrt-mgmt-agent");
     assert!(vm.run("uci get network.wan.proto").contains("dhcp"));
     vm.eventually("ifstatus wan | grep '\"up\": true'");
     vm.ok("! pidof openwrt-mgmt-agent && ! ls /etc/rc.d/*openwrt-mgmt*");
+}
+
+fn describes_the_router(report: &Report) {
+    let system = report.system.as_ref().unwrap();
+    assert!(
+        !system.kernel.is_empty() && system.max_connections > 0,
+        "{system:?}"
+    );
+    assert!(system.memory_available > 0 && system.storage_available > 0);
+    let wan = report.interfaces.iter().find(|i| i.name == "wan").unwrap();
+    assert!(wan.up && wan.device == "eth1", "{wan:?}");
+    assert_eq!(
+        (&*wan.addresses[0], &*wan.gateways[0]),
+        ("10.0.2.15/24", HOST)
+    );
+    let lan = report.devices.iter().find(|d| d.name == "br-lan").unwrap();
+    assert_eq!(lan.members, ["eth0"]);
+    let port = report.devices.iter().find(|d| d.name == "eth1").unwrap();
+    assert!(port.carrier && port.rx_bytes > 0, "{port:?}");
+    let dnsmasq = report
+        .services
+        .iter()
+        .find(|s| s.name == "dnsmasq")
+        .unwrap();
+    assert!(dnsmasq.enabled && dnsmasq.running);
+    let version = concat!(env!("CARGO_PKG_VERSION"), "-r1");
+    let agent = (report.packages.iter()).find(|p| p.name == "openwrt-mgmt-agent");
+    assert_eq!(agent.unwrap().version, version);
+    assert_eq!(report.config.len(), 4);
+}
+
+/// Edits sections of OpenWrt's own config, most of which have no name.
+fn changes_own_config(vm: &mut Vm, server: &FakeServer, report: &Report) {
+    let find = |package: &str, matches: &dyn Fn(&Section) -> bool| {
+        let package = report.config.iter().find(|p| p.name == package).unwrap();
+        package
+            .sections
+            .iter()
+            .find(|s| matches(s))
+            .unwrap()
+            .clone()
+    };
+    let named = |name: &'static str| move |s: &Section| format!("{s:?}").contains(name);
+    let patch = |name: &str, own: Section, options: &[(&str, &str)]| Section {
+        patch: true,
+        fingerprint: own.fingerprint,
+        ..section(&own.r#type, name, options)
+    };
+    let package = |name: &str, sections| Package {
+        name: name.into(),
+        sections,
+    };
+    let rule = |name: &'static str| find("firewall", &named(name));
+    let igmp = Section {
+        remove: true,
+        ..patch("mgxigmp", rule("Allow-IGMP"), &[])
+    };
+    let lan = find("network", &|s| s.name == "lan");
+    let system = find("system", &|s| s.r#type == "system");
+    let own = Apply {
+        revision: 2,
+        packages: vec![
+            package(
+                "firewall",
+                vec![
+                    patch("mgxping", rule("Allow-Ping"), &[("target", "DROP")]),
+                    igmp,
+                ],
+            ),
+            package(
+                "network",
+                vec![patch("lan", lan, &[("ipaddr", "192.168.7.1/24")])],
+            ),
+            package(
+                "system",
+                vec![patch("mgxsys", system, &[("hostname", "attic")])],
+            ),
+        ],
+        ..Default::default()
+    };
+    server.desire(own, true);
+    server.wait_for(APPLY, |s| s.applied_revision == 2);
+    vm.eventually(
+        "nft list chain inet fw4 input_wan | grep -A1 icmp | grep Allow-Ping | grep drop",
+    );
+    vm.ok("! nft list ruleset | grep Allow-IGMP");
+    vm.eventually("ip addr show br-lan | grep 192.168.7.1/24");
+    vm.eventually("[ \"$(cat /proc/sys/kernel/hostname)\" = attic ]");
+    vm.ok("[ \"$(uci get system.mgxsys.log_size)\" = 128 ]");
+    vm.ok("[ \"$(uci get network.lan.proto)\" = static ]");
+    let report = server.wait_for_report(APPLY, |r| r.lan_address == "192.168.7.1/24");
+    assert_eq!(report.local_changes, [""; 0]);
+}
+
+/// With the real thing, up to where someone would have to log in.
+fn sets_up_tailscale(vm: &mut Vm, server: &FakeServer) {
+    let with = Apply {
+        revision: 3,
+        tailscale: Some(Tailscale {
+            hostname: "attic".into(),
+            advertise_routes: vec!["192.168.7.0/24".into()],
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    server.desire(with, true);
+    let report = server.wait_for_report(INSTALL, |r| {
+        let tailscale = r.tailscale.clone().unwrap_or_default();
+        !tailscale.auth_url.is_empty() || !tailscale.failure.is_empty()
+    });
+    let tailscale = report.tailscale.unwrap();
+    assert_eq!(tailscale.failure, "");
+    assert_eq!(tailscale.state, "NeedsLogin");
+    assert!(tailscale.auth_url.starts_with("https://"), "{tailscale:?}");
+    vm.eventually(
+        "[ -f /etc/openwrt-mgmt/tailscale ] && [ ! -f /etc/openwrt-mgmt/tailscale-pending ]",
+    );
+    vm.ok("ls /etc/rc.d/S*tailscale");
+
+    let without = Apply {
+        revision: 4,
+        ..Default::default()
+    };
+    server.desire(without, true);
+    server.wait_for(APPLY, |s| s.applied_revision == 4);
+    vm.eventually("! pidof tailscaled && ! ls /etc/rc.d/S*tailscale");
+    vm.eventually("grep -x off /etc/openwrt-mgmt/tailscale");
 }
 
 fn guest_network(router: &Report) -> Vec<Package> {
@@ -312,7 +446,7 @@ impl Vm {
         let mut process = Command::new("qemu-system-x86_64")
             // KVM if the host has it.
             .args(["-accel", "kvm", "-accel", "tcg"])
-            .args(["-m", "128", "-nographic", "-vga", "none"])
+            .args(["-m", "256", "-nographic", "-vga", "none"])
             .args([
                 "-no-reboot",
                 "-append",

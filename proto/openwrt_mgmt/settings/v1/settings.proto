@@ -4,6 +4,8 @@ syntax = "proto3";
 // Stored in the database, so changes must stay wire compatible.
 package openwrt_mgmt.settings.v1;
 
+import "openwrt_mgmt/agent/v1/agent.proto";
+
 message SiteSettings {
   // Two letters. Decides which channels and power Wi-Fi may use.
   string country = 1;
@@ -70,6 +72,35 @@ message DeviceSettings {
   // Leaves out the site's Wi-Fi networks.
   bool without_wifi = 2;
   repeated Radio radios = 3;
+  // Changes to the router's own config, next to what the site gives it.
+  repeated Edit edits = 4;
+  // Unset if the server has nothing to do with it.
+  openwrt_mgmt.agent.v1.Tailscale tailscale = 5;
+}
+
+// A change to one section of the router's own config.
+message Edit {
+  Action action = 1;
+  // For example firewall.
+  string package = 2;
+  // For example rule.
+  string type = 3;
+  // The server picks one if it is empty.
+  string name = 4;
+  // Identifies a section without a name, from Section.fingerprint in DeviceDetail.
+  bytes origin = 5;
+  // Options without a value are removed. Not for ACTION_REMOVE.
+  repeated openwrt_mgmt.agent.v1.Option options = 6;
+  // What the portal calls the section.
+  string label = 7;
+}
+
+enum Action {
+  ACTION_UNSPECIFIED = 0;
+  // Only the options that are listed change.
+  ACTION_CHANGE = 1;
+  ACTION_ADD = 2;
+  ACTION_REMOVE = 3;
 }
 
 message Radio {

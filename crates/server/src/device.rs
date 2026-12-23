@@ -6,17 +6,17 @@ use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade, close_
 use axum::response::Response;
 use openwrt_mgmt_proto::portal::Summary;
 use openwrt_mgmt_proto::v1::{
-    AgentMessage, Challenge, Hello, Report, Section, ServerMessage, Status, UpgradeStep, Welcome,
-    agent_message, option::Value, server_message,
+    AgentMessage, Challenge, Hello, ReadWifi, Report, Section, ServerMessage, Status, UpgradeStep,
+    Welcome, WifiSecrets, agent_message, option::Value, server_message,
 };
-use openwrt_mgmt_proto::{Message as _, signed_content};
+use openwrt_mgmt_proto::{Message as _, policy, signed_content};
 use ring::digest;
 use ring::signature::{ED25519, UnparsedPublicKey};
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tokio::time::{MissedTickBehavior, interval, timeout};
 
 const MAX_MESSAGE: usize = 256 * 1024;
@@ -53,6 +53,8 @@ pub enum Event {
     Update,
     /// There may be a revision to send.
     Config,
+    /// An admin moves its Wi-Fi to the site, which needs the passwords.
+    ReadWifi(oneshot::Sender<WifiSecrets>),
 }
 
 impl Online {
@@ -250,6 +252,8 @@ async fn store_report(app: &App, device: i64, report: Report) -> Result<(), Erro
         other_wifi: report.other_wifi.clone(),
         lan_device: report.lan_device.clone(),
         lan_address: report.lan_address.clone(),
+        config: report.config.clone(),
+        packages: report.packages.clone(),
         ..Default::default()
     };
     sqlx::query("UPDATE device SET inventory = $2 WHERE id = $1 AND inventory IS DISTINCT FROM $2")
@@ -289,6 +293,7 @@ fn sanitize(mut report: Report) -> Report {
         }
     };
     sections(&mut report.radios, "wifi-device");
+    sanitize_state(&mut report);
     sections(&mut report.other_wifi, "wifi-iface");
     report.lan_device = clean(&report.lan_device);
     report.uplink_device = clean(&report.uplink_device);
@@ -309,6 +314,111 @@ fn sanitize(mut report: Report) -> Report {
         lease.hostname = clean(&lease.hostname);
     }
     report
+}
+
+/// The rest of the report, which is there since protocol version 3.
+fn sanitize_state(report: &mut Report) {
+    fn all(list: &mut Vec<String>, max: usize) {
+        list.truncate(max);
+        list.iter_mut().for_each(|v| *v = clean(v));
+    }
+    let fix = |text: &mut String| *text = clean(text);
+
+    let mut left = 1500;
+    report.config.truncate(8);
+    for package in &mut report.config {
+        fix(&mut package.name);
+        package.sections.retain(|s| {
+            policy::is_section_name(&s.r#type)
+                && (s.name.is_empty() || policy::is_section_name(&s.name))
+                && s.name.len().max(s.r#type.len()) <= 64
+                && s.fingerprint.len() <= 32
+                && s.options.len() <= 200
+                && (s.options.iter())
+                    .all(|o| o.name.len() <= 64 && policy::is_section_name(&o.name))
+        });
+        package.sections.truncate(left);
+        left -= package.sections.len();
+        for section in &mut package.sections {
+            // The router is trusted with this as little as with the rest.
+            policy::redact(&package.name, section);
+            for option in &mut section.options {
+                let good = |v: &String| v.len() <= 256 && !v.chars().any(char::is_control);
+                let good = match &option.value {
+                    Some(Value::Scalar(value)) => good(value),
+                    Some(Value::List(list)) => {
+                        list.values.len() <= 64 && list.values.iter().all(good)
+                    }
+                    None => true,
+                };
+                // Showing just a part would lose the rest when it is edited.
+                if !good {
+                    option.value = None;
+                    option.hidden = true;
+                }
+            }
+        }
+    }
+    if let Some(system) = &mut report.system {
+        fix(&mut system.kernel);
+        fix(&mut system.processor);
+        fix(&mut system.board);
+        system.load.truncate(3);
+    }
+    report.interfaces.truncate(64);
+    for interface in &mut report.interfaces {
+        fix(&mut interface.name);
+        fix(&mut interface.proto);
+        fix(&mut interface.device);
+        all(&mut interface.addresses, 32);
+        all(&mut interface.gateways, 8);
+        all(&mut interface.dns, 16);
+        all(&mut interface.errors, 8);
+    }
+    report.devices.truncate(64);
+    for device in &mut report.devices {
+        fix(&mut device.name);
+        fix(&mut device.r#type);
+        fix(&mut device.mac);
+        all(&mut device.members, 64);
+    }
+    report.neighbors.truncate(500);
+    for neighbor in &mut report.neighbors {
+        fix(&mut neighbor.ip);
+        fix(&mut neighbor.mac);
+        fix(&mut neighbor.device);
+    }
+    report.services.truncate(200);
+    (report.services.iter_mut()).for_each(|s| fix(&mut s.name));
+    report.packages.truncate(1000);
+    for package in &mut report.packages {
+        fix(&mut package.name);
+        fix(&mut package.version);
+    }
+    if let Some(tailscale) = &mut report.tailscale {
+        fix(&mut tailscale.version);
+        fix(&mut tailscale.state);
+        fix(&mut tailscale.name);
+        fix(&mut tailscale.tailnet);
+        fix(&mut tailscale.progress);
+        tailscale.failure = (tailscale.failure.chars())
+            .filter(|c| !c.is_control())
+            .take(400)
+            .collect();
+        // The portal makes a link of it.
+        let url = &tailscale.auth_url;
+        if !url.starts_with("https://") || url.len() > 512 || url.contains(char::is_whitespace) {
+            tailscale.auth_url.clear();
+        }
+        all(&mut tailscale.addresses, 8);
+        all(&mut tailscale.problems, 10);
+        tailscale.peers.truncate(100);
+        for peer in &mut tailscale.peers {
+            fix(&mut peer.name);
+            fix(&mut peer.address);
+            fix(&mut peer.os);
+        }
+    }
 }
 
 /// Returns why the server ends the connection.
@@ -338,6 +448,7 @@ async fn serve(
     let mut update = false;
     let mut recorder = telemetry::Recorder::default();
     let mut uplink = String::new();
+    let mut asked: Option<oneshot::Sender<WifiSecrets>> = None;
     // Since the last tick of `seen`, which comes every minute.
     let mut reports = 0;
     loop {
@@ -367,12 +478,18 @@ async fn serve(
                     Some(agent_message::Body::Report(report))
                         if approved && reports < MAX_REPORTS => {
                         reports += 1;
-                        let report = sanitize(report);
+                        let report = sanitize(*report);
                         uplink.clone_from(&report.uplink_device);
                         updates::store_failure(app, device, report.upgrade_failure.as_ref())
                             .await?;
                         store_report(app, device, report).await?;
                         update = true;
+                    }
+                    Some(agent_message::Body::WifiSecrets(secrets)) => {
+                        if let Some(asked) = asked.take() {
+                            // Whoever asked may have given up.
+                            let _ = asked.send(secrets);
+                        }
                     }
                     Some(agent_message::Body::UpgradeProgress(progress)) if approved => {
                         app.0.online.set_upgrade_step(device, progress.step());
@@ -394,6 +511,11 @@ async fn serve(
                     send(socket, server_message::Body::Welcome(welcome)).await?;
                 }
                 Some(Event::Update) => update = true,
+                Some(Event::ReadWifi(answer)) if approved => {
+                    asked = Some(answer);
+                    send(socket, server_message::Body::ReadWifi(ReadWifi {})).await?;
+                }
+                Some(Event::ReadWifi(_)) => {}
                 Some(Event::Config) => check = approved && !busy,
                 None => return Ok("removed or connected again"),
             },
