@@ -256,6 +256,12 @@ impl Agent {
         }
     }
 
+    fn signal(&self, signal: &str) {
+        let pid = self.process.0.id().to_string();
+        let sent = Command::new("kill").args([signal, &pid]).status();
+        assert!(sent.unwrap().success());
+    }
+
     fn stop(self) -> TempDir {
         drop(self.process);
         self.dir
@@ -515,6 +521,22 @@ impl Server {
         let path = format!("/api/devices/{id}/revisions/{number}/restore");
         self.change(Method::POST, &path, RestoreRequest { overwrite })
             .await;
+    }
+
+    async fn scrape(&self) -> String {
+        let request = Request::get("/metrics").body(Body::empty()).unwrap();
+        let metrics = self.metrics.clone().oneshot(request).await.unwrap();
+        let metrics = metrics.into_body().collect().await.unwrap().to_bytes();
+        String::from_utf8(metrics.to_vec()).unwrap()
+    }
+
+    /// What Prometheus gets about a router.
+    async fn gauge(&self, name: &str, id: i64) -> f64 {
+        let metrics = self.scrape().await;
+        let start = format!("{name}{{id=\"{id}\",");
+        let line = metrics.lines().find(|l| l.starts_with(&start));
+        let value = line.and_then(|l| l.rsplit(' ').next()).unwrap();
+        value.parse().unwrap()
     }
 
     async fn detail(&self, id: i64) -> DeviceDetail {
@@ -1057,10 +1079,7 @@ async fn metrics_are_kept_for_a_while(db: PgPool) {
 async fn prometheus_has_what_the_alerts_use(db: PgPool) {
     let (server, ca) = setup(db).await;
     let (_agent, id) = server.enroll(router_dir(&ca, WIRELESS)).await;
-    let request = Request::get("/metrics").body(Body::empty()).unwrap();
-    let metrics = server.metrics.clone().oneshot(request).await.unwrap();
-    let metrics = metrics.into_body().collect().await.unwrap().to_bytes();
-    let metrics = String::from_utf8(metrics.to_vec()).unwrap();
+    let metrics = server.scrape().await;
     let online = format!("openwrt_mgmt_router_online{{id=\"{id}\",org=\"Default\",site=\"Home\",");
     let online = metrics.lines().find(|l| l.starts_with(&online));
     assert!(online.unwrap().ends_with("} 1"), "{metrics}");
@@ -1072,6 +1091,72 @@ async fn prometheus_has_what_the_alerts_use(db: PgPool) {
         names += 1;
     }
     assert_eq!(names, alerts.matches("- alert:").count() - 1);
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn a_router_lost_in_an_update_holds_back_the_others(db: PgPool) {
+    let (server, ca) = setup(db.clone()).await;
+    let (lost, lost_id) = server.enroll(router_dir(&ca, WIRELESS)).await;
+    let (other, other_id) = server.enroll(router_dir(&ca, WIRELESS)).await;
+    let set = async |change: &str| {
+        let query = sqlx::AssertSqlSafe(format!("UPDATE device SET {change}"));
+        sqlx::query(query).execute(&db).await.unwrap();
+    };
+    let site = server.overview().await.sites[0].id;
+    let auto = format!("/api/sites/{site}/auto-update");
+    let is_told = async || -> bool {
+        server.change(Method::PUT, &auto, ()).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let query = "SELECT update_sent_at > now() - interval '1 minute' FROM device WHERE id = $1";
+        let told: Option<bool> = (sqlx::query_scalar(query).bind(other_id))
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        told.unwrap_or(false)
+    };
+    // It would fail at once, as there is no package manager here.
+    other.signal("-STOP");
+    lost.stop();
+    server
+        .wait(|all| all.iter().any(|d| d.id == lost_id && !d.online))
+        .await;
+
+    // It was still there while it got the new version, and then went silent.
+    let latest = server.overview().await.latest_agent;
+    let told = "update_sent_at = now() - interval '2 hours'";
+    let seen = "last_seen = now() - interval '115 minutes'";
+    set("agent_version = '0.0.1'").await;
+    set(&format!(
+        "update_sent = '{latest}', {told}, {seen} WHERE id = {lost_id}"
+    ))
+    .await;
+    assert!(!is_told().await);
+    let devices = server.overview().await.devices;
+    let state = |id| devices.iter().find(|d| d.id == id).unwrap().agent_update();
+    assert_eq!(state(lost_id), AgentUpdate::Silent);
+    assert_eq!(state(other_id), AgentUpdate::Available);
+    let gauge = "openwrt_mgmt_router_agent_update_silent";
+    assert_eq!(server.gauge(gauge, lost_id).await, 1.0);
+    assert_eq!(server.gauge(gauge, other_id).await, 0.0);
+    // The next version may have the same problem.
+    set(&format!("update_sent = '0.0.2' WHERE id = {lost_id}")).await;
+    assert!(!is_told().await);
+
+    // An admin can go on anyway.
+    let path = format!("/api/devices/{other_id}/update");
+    server.change(Method::POST, &path, ()).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(is_told().await);
+
+    // It was only away for a while, and has its old version.
+    set(&format!(
+        "update_sent = '', update_sent_at = NULL WHERE id = {other_id}"
+    ))
+    .await;
+    assert!(!is_told().await);
+    set(&format!("last_seen = now() WHERE id = {lost_id}")).await;
+    assert!(is_told().await);
+    other.stop();
 }
 
 /// Who is told to update, and when. The installation is tested in the VM.
@@ -1107,9 +1192,7 @@ async fn agents_update_one_after_the_other(db: PgPool) {
     // Connected, but without an answer: they would fail at once, as there is no
     // package manager here, and the outcome would depend on who is faster.
     for agent in [&a, &b] {
-        let pid = agent.process.0.id().to_string();
-        let stopped = Command::new("kill").args(["-STOP", &pid]).status();
-        assert!(stopped.unwrap().success());
+        agent.signal("-STOP");
     }
     let told = async || -> Vec<i64> {
         let query = "SELECT id FROM device WHERE update_sent <> '' ORDER BY id";

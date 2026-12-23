@@ -65,6 +65,15 @@ spec:
           annotations:
             summary: {{ `The agent of {{ $labels.router }} in {{ $labels.site }} cannot be updated` | quote }}
             description: {{ printf "The router keeps its old agent, and other routers may wait for it. The reason is on its page. %s" $page | quote }}
+        # After an outage of the server, routers need a moment to connect.
+        - alert: OpenWrtAgentUpdateSilent
+          expr: max by (id, org, site, router) (openwrt_mgmt_router_agent_update_silent{job="{{ $job }}"}) == 1
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: {{ `{{ $labels.router }} in {{ $labels.site }} did not come back after an agent update` | quote }}
+            description: {{ printf "It was not seen since it was told to update, so the other routers keep their agents until it is back. %s" $page | quote }}
         - alert: OpenWrtRouterHot
           expr: max by (id, org, site, router) (openwrt_mgmt_router_temperature_celsius{job="{{ $job }}"}) > 100
           for: 15m

@@ -6,8 +6,9 @@
 //!
 //! Without an admin asking for it, one router goes first. The others of the org
 //! follow once any of its routers works with that version, and none does after
-//! the update had to be undone on one of them. Orgs do not affect each other, or
-//! a hostile router could hold up all of them.
+//! the update had to be undone on one of them, or while one that was told to
+//! update has not been seen since. Orgs do not affect each other, or a hostile
+//! router could hold up all of them.
 
 use crate::App;
 use openwrt_mgmt_proto::parse_version;
@@ -23,8 +24,15 @@ type Error = Box<dyn std::error::Error + Send + Sync>;
 const MIN_PROTOCOL: i64 = 2;
 /// Older agents only understand the versions of releases, so they get one first.
 const ROLLING_PROTOCOL: i64 = 3;
-/// Agents give up sooner.
-const RECENT: &str = "coalesce(o.update_sent_at > now() - interval '20 minutes', false)";
+/// Agents give up sooner, even if each download takes as long as it may.
+const RECENT: &str = "coalesce(o.update_sent_at > now() - interval '30 minutes', false)";
+/// Should be done, but has not been there since. It is still seen for a while
+/// after it was told, as it stays connected until the new version is installed.
+/// This counts for all versions, as the next one may have the same problem.
+const SILENT: &str =
+    "(o.update_sent <> '' AND o.update_error = '' AND o.agent_version <> o.update_sent
+    AND coalesce(o.update_sent_at <= now() - interval '30 minutes'
+        AND o.last_seen < o.update_sent_at + interval '30 minutes', false))";
 
 #[derive(sqlx::FromRow)]
 struct Row {
@@ -35,6 +43,7 @@ struct Row {
     update_requested: bool,
     update_sent: String,
     recent: bool,
+    silent: bool,
     update_error: String,
 }
 
@@ -53,7 +62,8 @@ impl Row {
 async fn rows(app: &App, org: Option<i64>, device: Option<i64>) -> Result<Vec<Row>, sqlx::Error> {
     sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT o.id, agent_version, protocol_version, rolling_updates, update_requested,
-         update_sent, {RECENT} AS recent, update_error FROM device o JOIN site ON site.id = site_id
+         update_sent, {RECENT} AS recent, {SILENT} AS silent, update_error
+         FROM device o JOIN site ON site.id = site_id
          WHERE approved AND ($1::bigint IS NULL OR o.org_id = $1) AND ($2::bigint IS NULL OR o.id = $2)"
     )))
     .bind(org)
@@ -117,6 +127,7 @@ pub async fn next(app: &App, device: i64) -> Result<Option<Body>, Error> {
              AND (update_sent <> $2 OR update_sent_at < now() - interval '1 hour'
                  OR (update_error <> '' AND update_sent_at < now() - interval '10 minutes'))
              AND NOT EXISTS (SELECT FROM device o WHERE o.org_id = device.org_id AND o.approved AND o.update_failed = $2)
+             AND NOT EXISTS (SELECT FROM device o WHERE o.org_id = device.org_id AND o.approved AND {SILENT})
              AND (EXISTS (SELECT FROM device o WHERE o.org_id = device.org_id AND o.approved AND o.agent_version = $2)
                  OR NOT EXISTS (SELECT FROM device o WHERE o.org_id = device.org_id AND o.approved
                      AND o.update_sent = $2 AND o.update_error = '' AND {RECENT}))))"
@@ -160,6 +171,15 @@ pub struct Update {
 pub async fn states(app: &App, org: Option<i64>) -> Result<HashMap<i64, Update>, sqlx::Error> {
     let rows = rows(app, org, None).await?;
     let update = |row: Row| {
+        // Even if it should have another version by now, as the others wait for it.
+        if row.silent {
+            let update = Update {
+                state: AgentUpdate::Silent,
+                error: String::new(),
+                version: row.update_sent,
+            };
+            return (row.id, update);
+        }
         let Some(version) = row.newer(app) else {
             return (row.id, Update::default());
         };

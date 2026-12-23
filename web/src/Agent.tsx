@@ -31,6 +31,7 @@ const BADGES = {
   [AgentUpdate.REQUESTED]: ["gray", "Agent update waiting"],
   [AgentUpdate.RUNNING]: ["blue", "Updating the agent…"],
   [AgentUpdate.FAILED]: ["red", "Agent update failed"],
+  [AgentUpdate.SILENT]: ["red", "Did not come back after the update"],
 };
 
 export function AgentBadge({ device }: { device: Device }) {
@@ -90,6 +91,8 @@ export function AgentNotice({ device, act }: { device: Device; act: Act }) {
           From {agentVersion || "an old version"} to {newAgent}.{" "}
           {agentUpdate === AgentUpdate.FAILED &&
             `The router still has the old version: ${agentUpdateMessage}`}
+          {agentUpdate === AgentUpdate.SILENT &&
+            "The router was not seen since it was told to update. Until it is back or removed, the others only update if you start it on their pages."}
           {agentUpdate === AgentUpdate.RUNNING &&
             "The router goes back to the old version if the new one does not work."}
           {agentUpdate === AgentUpdate.REQUESTED &&

@@ -70,6 +70,11 @@ async fn metrics(State(app): State<App>) -> Result<String, StatusCode> {
         &|p| yes(updates.get(&p.device.id)?.state == AgentUpdate::Failed),
     );
     gauge(
+        "openwrt_mgmt_router_agent_update_silent",
+        "The router was not seen since it was told to update its agent.",
+        &|p| yes(updates.get(&p.device.id)?.state == AgentUpdate::Silent),
+    );
+    gauge(
         "openwrt_mgmt_router_uptime_seconds",
         "Since the last boot.",
         &|p| Some(summary(p)?.uptime_secs),

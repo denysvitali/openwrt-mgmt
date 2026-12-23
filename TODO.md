@@ -11,10 +11,6 @@ the transaction, `agent.rs` or the init scripts need the e2e job.
 
 Found by reading and checked in the code, but not reproduced. Each starts with a test that fails.
 
-- [ ] **A router that dies in an agent update does not stop the others** (S). `updates::next` only holds back if the first one *reported* a
-      failure. If it stays silent, the next router gets the same version after 20 minutes, and so on. Hold back while a router that was
-      told to update was not seen since. Show "Did not come back after the update", with an alert.
-      *Done when* a test with a silent first router tells nobody else, and an admin can go on anyway.
 - [ ] **Radios with an option we do not know cannot be managed** (M). `render.rs` adopts a radio with all its options, and the agent refuses
       any that is not in `policy.rs`, such as `noscan` or `distance`. So every revision with Wi-Fi fails on that router. Send radios as
       a `patch` with only what we set. Routers that are managed already must not show a change because of it.

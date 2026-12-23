@@ -232,6 +232,9 @@ enum AgentUpdate {
   AGENT_UPDATE_RUNNING = 4;
   // The router kept the old version.
   AGENT_UPDATE_FAILED = 5;
+  // Was not seen since it was told to update, so the others wait. new_agent is
+  // the version it should have installed.
+  AGENT_UPDATE_SILENT = 6;
 }
 
 enum ConfigState {

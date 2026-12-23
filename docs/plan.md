@@ -184,6 +184,8 @@ whoever can publish releases of this repository can. The work is done by a copy 
    collecting a report is where a new version may trip over what it finds on a router.
 
 Unless an admin asks for it, one router goes first. The others follow once any router works with the new version, and stay if one had to go back.
+They also stay while a router that was told to update has not been seen since, no matter which version is next, as an outage and a dead router look
+the same. An admin can still update them one by one, or remove the router that is gone.
 
 Normally, that is the release the server was built as. Sites can opt in to **rolling updates** and get the agent of every commit on `main` that
 passes CI. Such a version is the release plus the number of commits that changed the agent since, like `0.3.0.7`, so it is between two
