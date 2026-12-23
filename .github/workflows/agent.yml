@@ -19,9 +19,9 @@ jobs:
       matrix:
         arch: [x86_64, mips, mipsel, aarch64, armv7]
     steps:
-      - uses: actions/checkout@v7
-      - uses: jdx/mise-action@v5
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: ${{ matrix.arch }}
           workspaces: . -> target/${{ matrix.arch }}
@@ -30,7 +30,7 @@ jobs:
           mise run tailscale ${{ matrix.arch }}
         env:
           AGENT_VERSION: ${{ inputs.version }}
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: agent-${{ matrix.arch }}
           path: target/dist/*

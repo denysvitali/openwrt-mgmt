@@ -12,6 +12,8 @@ helm = "4.3.1"
 [env]
 # Where packages are put together.
 ALPINE = "alpine:3.25.1@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e"
+# For tests. ci.yml repeats it.
+POSTGRES = "postgres:18-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5"
 
 [tasks.web]
 description = "Build the portal, which the server includes when it is compiled"

@@ -11,7 +11,7 @@ cleanup
 
 # CI sets ROLLING_AGENT for the image of main.
 docker build -t "$image" --build-arg ROLLING_AGENT "$MISE_PROJECT_ROOT"
-docker run -d --name "$name-postgres" -e POSTGRES_PASSWORD=postgres postgres:18-alpine >/dev/null
+docker run -d --name "$name-postgres" -e POSTGRES_PASSWORD=postgres "$POSTGRES" >/dev/null
 until docker exec "$name-postgres" pg_isready -q -h 127.0.0.1; do sleep 1; done
 
 # Restricted like in the chart.

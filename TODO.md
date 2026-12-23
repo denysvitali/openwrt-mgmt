@@ -107,7 +107,6 @@ What would make people choose this, in the order to build it. The first one make
 ## 8. Security of the server and the releases
 
 - [ ] **Sign releases** (M, agent). Package and checksum come from the same place, so whoever can write releases gets root on all routers. Ed25519 with `ring`, two keys in the agent, one of them offline. Publish signatures a release before the agent insists on them, also for Tailscale and the fallback.
-- [ ] **Pin actions and images** (S). By commit and digest, with a bot for updates and a check for known holes. Before signing, or we sign what a moved tag brought in.
 - [ ] **Any OpenID Connect provider** (M). Authentik, Keycloak, Entra. Brings 2FA without us building it.
 - [ ] **Change `ENCRYPTION_KEY`** (S). Today that means losing all settings. Accept the old one next to the new one, and encrypt again at the start.
 - [ ] **Limits for handshakes and status messages** (S). One router can cost all others the database. Too tight is dangerous: who cannot get through while a change is tested goes back.

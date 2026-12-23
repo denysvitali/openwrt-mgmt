@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+#MISE description="Look for known holes in what we use"
+# Needs no build, and tells nobody what we use: it downloads the lists.
+set -euo pipefail
+
+cd "$MISE_PROJECT_ROOT"
+failed=0
+go run github.com/google/osv-scanner/v2/cmd/osv-scanner@v2.8.1 scan source \
+  --offline-vulnerabilities --download-offline-databases \
+  --lockfile Cargo.lock --lockfile web/package-lock.json || failed=1
+# Only what the program really calls. Most dependencies of Tailscale are not in it.
+cd tailscale
+source ./features
+tags=$(go tool featuretags --min --add="$features")
+go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 -tags "$tags" tailscale.com/cmd/tailscaled || failed=1
+exit $failed

@@ -9,15 +9,6 @@ root=$MISE_PROJECT_ROOT
 AGENT_VERSION=${AGENT_VERSION:-$(sed -n 's/^version = "\(.*\)"$/\1/p' "$root/Cargo.toml")}
 name=openwrt-mgmt-tailscale-$AGENT_VERSION-r1-$arch.img
 
-# For offering networks and an exit node, whose users send it their DNS queries,
-# and for using networks of others.
-features=cli,osrouter,advertiseexitnode,useroutes,dns
-features+=,nattraversal,portmapper,listenrawdisco
-features+=,health,ipnbus,unixsocketidentity,tailnetlock
-# It would send the log to Tailscale, which the agent turns off. Without it, every
-# packet could end up in the log of the router.
-features+=,logtail
-
 # Inlining makes a program larger, and only what the traffic goes through has to be fast.
 flags=()
 for package in tailscale.com/{client,cmd,control,feature,ipn}/... \
@@ -27,6 +18,7 @@ for package in tailscale.com/{client,cmd,control,feature,ipn}/... \
 done
 
 cd "$root/tailscale"
+source ./features
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 mkdir -m 755 "$stage/image"

@@ -1,0 +1,9 @@
+# What is built into Tailscale, for `mise run tailscale` and `mise run audit`.
+# For offering networks and an exit node, whose users send it their DNS queries,
+# and for using networks of others.
+features=cli,osrouter,advertiseexitnode,useroutes,dns
+features+=,nattraversal,portmapper,listenrawdisco
+features+=,health,ipnbus,unixsocketidentity,tailnetlock
+# It would send the log to Tailscale, which the agent turns off. Without it, every
+# packet could end up in the log of the router.
+features+=,logtail

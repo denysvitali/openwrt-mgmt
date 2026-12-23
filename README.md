@@ -21,6 +21,7 @@ mise run test               # needs Postgres in DATABASE_URL, with a role that m
 mise run agent build x86_64 # or mips, mipsel, aarch64, armv7
 mise run tailscale x86_64   # the small Tailscale for routers without room for OpenWrt's package, needs Docker
 mise run image              # build the server image and check that it starts, needs Docker
+mise run audit              # look for known holes in what we use, also done every week
 mise run e2e                # OpenWrt in QEMU: upgrade the last release, lose WAN, lose power, recover
 ```
 
