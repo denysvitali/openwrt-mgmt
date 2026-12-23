@@ -18,8 +18,9 @@ import {
   type Radio,
   RadioSchema,
 } from "../../gen/openwrt_mgmt/settings/v1/settings_pb";
-import { band } from "../format";
+import { band, dbm } from "../format";
 import { CanEdit, ErrorNotice, List, Section, Status, useAction } from "../ui";
+import { RadioCharts } from "../WifiCharts";
 import { one } from "./config";
 import { EntryList, save, type TabProps } from "./Edit";
 
@@ -52,8 +53,8 @@ const BANDS: Record<
   },
 };
 
-export function Wifi(props: TabProps) {
-  const { device, detail } = props;
+export function Wifi(props: TabProps & { loadedAt?: Date }) {
+  const { device, detail, loadedAt } = props;
   const accessPoints = detail.report?.accessPoints ?? [];
   const settings = detail.settings ?? create(DeviceSettingsSchema);
   return (
@@ -76,12 +77,28 @@ export function Wifi(props: TabProps) {
           icon={() => <IconWifi size={18} />}
           columns={[
             { title: "Band", cell: (ap) => band(ap.frequencyMhz) },
-            { title: "Channel", cell: (ap) => ap.channel },
+            {
+              title: "Channel",
+              cell: ({ channel, widthMhz }) =>
+                widthMhz ? `${channel}, ${widthMhz} MHz` : channel,
+            },
             { title: "Clients", cell: (ap) => ap.stations.length },
+            {
+              title: "Noise",
+              cell: ({ survey }) =>
+                survey?.noiseDbm !== undefined && dbm(survey.noiseDbm),
+              minor: true,
+            },
+            {
+              title: "Power",
+              cell: (ap) => ap.transmitPowerDbm > 0 && dbm(ap.transmitPowerDbm),
+              minor: true,
+            },
             { title: "Interface", cell: (ap) => ap.interface },
           ]}
         />
       </Section>
+      <RadioCharts device={device} loadedAt={loadedAt} />
       <Radios
         {...props}
         // Starts over with what was saved, also by someone else.

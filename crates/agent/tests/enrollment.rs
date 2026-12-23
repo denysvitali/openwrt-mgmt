@@ -11,7 +11,7 @@ use openwrt_mgmt_proto::portal::apply_request::Item;
 use openwrt_mgmt_proto::portal::{
     AddSiteRequest, AgentUpdate, ApplyRequest, ConfigState, Device, DeviceDetail, EnrollmentToken,
     Import, ImportRequest, LoginRequest, Metrics, Overview, Preview, RestoreRequest,
-    RevisionDetail, RevisionState, SaveSiteRequest, SiteDetail,
+    RevisionDetail, RevisionState, SaveSiteRequest, Series, SiteDetail,
 };
 use openwrt_mgmt_proto::settings::{
     Action, Band, DeviceSettings, Edit, OwnNetwork, Security, SiteSettings, Wifi,
@@ -21,6 +21,7 @@ use openwrt_mgmt_server::{App, Config, MIGRATOR, metrics, router};
 use sqlx::PgPool;
 use std::fs;
 use std::net::{Shutdown, SocketAddr};
+use std::os::unix::fs::PermissionsExt;
 use std::process::{Child, Command};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -228,7 +229,14 @@ impl Agent {
     fn start(dir: TempDir, port: u16, token: &str) -> Self {
         let path = |p: &str| dir.path().join(p);
         fs::create_dir_all(path("config")).unwrap();
+        // Tests can put programs of a router there.
+        let programs = format!(
+            "{}:{}",
+            path("bin").display(),
+            std::env::var("PATH").unwrap()
+        );
         let process = Command::new(env!("CARGO_BIN_EXE_openwrt-mgmt-agent"))
+            .env("PATH", programs)
             .env("ENROLLMENT_TOKEN", token)
             .args(["run", "--url", &format!("wss://localhost:{port}/agent")])
             .arg("--ca")
@@ -367,6 +375,7 @@ async fn portal_is_closed_to_strangers(db: PgPool) {
             (Method::POST, "/api/devices/1/revisions/1/restore"),
             (Method::POST, "/api/devices/1/update"),
             (Method::GET, "/api/devices/1/metrics/1"),
+            (Method::GET, "/api/sites/1/clients/x/metrics/1"),
             (Method::PUT, "/api/sites/1/auto-update"),
             (Method::PUT, "/api/sites/1/rolling-updates"),
             (Method::GET, "/api/clients"),
@@ -915,10 +924,44 @@ async fn a_stopped_rollout_reaches_nobody(db: PgPool) {
     drop((first, late));
 }
 
+/// A radio with two networks, and a client on one of them.
+const IW: &str = r#"#!/bin/sh
+case "$*" in
+dev) printf 'phy#1
+\tInterface phy1-ap0
+\t\tssid Home
+\t\ttype AP
+\t\tchannel 36 (5180 MHz), width: 80 MHz, center1: 5210 MHz
+\tInterface phy1-ap1
+\t\tssid Guests
+\t\ttype AP
+\t\tchannel 36 (5180 MHz), width: 80 MHz, center1: 5210 MHz
+' ;;
+*survey*) printf 'Survey data from phy1-ap0
+\tfrequency:\t\t\t5180 MHz [in use]
+\tnoise:\t\t\t\t-92 dBm
+\tchannel active time:\t\t600000 ms
+\tchannel busy time:\t\t300000 ms
+' ;;
+*phy1-ap0*) printf 'Station 02:00:00:00:00:01 (on phy1-ap0)
+\ttx packets:\t6000
+\ttx retries:\t600
+\ttx failed:\t120
+\tsignal:  \t-51 [-53, -55] dBm
+\ttx bitrate:\t866.7 MBit/s VHT-MCS 9 80MHz short GI VHT-NSS 2
+' ;;
+esac
+"#;
+
 #[sqlx::test(migrator = "MIGRATOR")]
 async fn metrics_are_kept_for_a_while(db: PgPool) {
     let (server, ca) = setup(db.clone()).await;
-    let (agent, id) = server.enroll(router_dir(&ca, WIRELESS)).await;
+    let router = router_dir(&ca, WIRELESS);
+    fs::create_dir(router.path().join("bin")).unwrap();
+    let iw = router.path().join("bin/iw");
+    fs::write(&iw, IW).unwrap();
+    fs::set_permissions(&iw, fs::Permissions::from_mode(0o755)).unwrap();
+    let (agent, id) = server.enroll(router).await;
     let known = |d: &Device| {
         let summary = d.summary.unwrap_or_default();
         summary.uptime_secs > 0.0 && summary.memory_total > 0.0
@@ -927,33 +970,55 @@ async fn metrics_are_kept_for_a_while(db: PgPool) {
     agent.stop();
 
     // The same counters a minute earlier, and something too old.
-    sqlx::query(
-        "INSERT INTO sample SELECT device_id, at - interval '1 minute', series,
-             (SELECT array_agg(v - 60) FROM unnest(value) v) FROM sample
-         UNION ALL SELECT device_id, at - interval '31 days', series, value FROM sample",
-    )
-    .execute(&db)
-    .await
-    .unwrap();
-    let metrics = async |hours: i64| -> Metrics {
-        let path = format!("/api/devices/{id}/metrics/{hours}");
-        decode(server.send(Method::GET, &path, ()).await).await
-    };
-    let hour = metrics(1).await;
+    for table in ["sample", "client_sample"] {
+        let query = format!(
+            "INSERT INTO {table} SELECT device_id, at - interval '1 minute', series,
+                 (SELECT array_agg(v - 60) FROM unnest(value) v) FROM {table}
+             UNION ALL SELECT device_id, at - interval '31 days', series, value FROM {table}"
+        );
+        let query = sqlx::AssertSqlSafe(query);
+        sqlx::query(query).execute(&db).await.unwrap();
+    }
+    let metrics =
+        async |path: String| -> Metrics { decode(server.send(Method::GET, &path, ()).await).await };
+    let hour = metrics(format!("/api/devices/{id}/metrics/1")).await;
     let find = |name: &str| hour.series.iter().find(|s| s.name == name).unwrap();
     let memory = find("system.memory.usage");
     assert_eq!(memory.attributes["system.memory.state"], "used");
     assert_eq!(find("system.uptime").value.len(), 2);
     assert_eq!(find("system.network.io").value, [1.0]);
 
+    // Both networks are on one radio.
+    let noise = hour.series.iter().filter(|s| s.name == "wifi.noise");
+    let noise: Vec<_> = noise.collect();
+    assert_eq!(noise.len(), 1);
+    assert_eq!(noise[0].value, [-152.0, -92.0]);
+    assert_eq!(noise[0].attributes["wifi.radio"], "phy1");
+    assert_eq!(find("wifi.signal.lowest").value[1], -51.0);
+    assert_eq!(find("wifi.channel.time").value, [1.0]);
+    let about_clients = |s: &Series| s.name.starts_with("wifi.client.");
+    assert!(!hour.series.iter().any(about_clients));
+
+    let site = server.overview().await.sites[0].id;
+    let client = async |mac: &str| {
+        let path = format!("/api/sites/{site}/clients/{mac}/metrics/1");
+        metrics(path).await.series
+    };
+    let series = client("02:00:00:00:00:01").await;
+    assert!(series.iter().all(|s| about_clients(s) && s.device_id == id));
+    let find = |name: &str| series.iter().find(|s| s.name == name).unwrap();
+    assert_eq!(find("wifi.client.signal").value, [-111.0, -51.0]);
+    assert_eq!(find("wifi.client.losses").value, [1.0]);
+    assert!(client("02:00:00:00:00:02").await.is_empty());
+
     let app = App::new(db.clone(), config(server.port)).unwrap();
     let cleaner = tokio::spawn(openwrt_mgmt_server::clean_up(app));
     let count = async || -> i64 {
-        let query = "SELECT count(*) FROM sample";
+        let query = "SELECT (SELECT count(*) FROM sample) + (SELECT count(*) FROM client_sample)";
         sqlx::query_scalar(query).fetch_one(&db).await.unwrap()
     };
     let deadline = Instant::now() + Duration::from_secs(10);
-    while count().await != 2 {
+    while count().await != 4 {
         assert!(Instant::now() < deadline, "the old sample is still there");
         tokio::time::sleep(Duration::from_millis(100)).await;
     }

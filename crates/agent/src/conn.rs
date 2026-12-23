@@ -51,6 +51,11 @@ impl Endpoint {
         })
     }
 
+    /// Its name, or an address without brackets.
+    pub fn host(&self) -> &str {
+        self.host.trim_matches(['[', ']'])
+    }
+
     /// Connects and says hello.
     pub fn connect(
         &self,
@@ -71,7 +76,7 @@ impl Endpoint {
     }
 
     fn open(&self, timeout: Duration) -> Result<Connection> {
-        let host = self.host.trim_matches(['[', ']']);
+        let host = self.host();
         let mut last: Box<dyn Error> = "the server name has no addresses".into();
         for addr in (host, self.port).to_socket_addrs()? {
             let tcp = match TcpStream::connect_timeout(&addr, timeout) {

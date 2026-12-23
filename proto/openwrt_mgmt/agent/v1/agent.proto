@@ -264,6 +264,27 @@ message AccessPoint {
   uint32 channel = 3;
   uint32 frequency_mhz = 4;
   repeated Station stations = 5;
+  // The number of the wireless device. Those with several bands have one number.
+  uint32 phy = 6;
+  uint32 width_mhz = 7;
+  double transmit_power_dbm = 8;
+  // Left out by drivers that do not measure the channel.
+  Survey survey = 9;
+}
+
+// What a radio notices on its channel. Drivers leave out what they do not know.
+// The times only go up, or start over.
+message Survey {
+  optional int32 noise_dbm = 1;
+  // How long it was on the channel. The others are parts of it.
+  optional uint64 active_ms = 2;
+  // Something was on the air.
+  optional uint64 busy_ms = 3;
+  optional uint64 transmit_ms = 4;
+  // Wi-Fi of any network.
+  optional uint64 receive_ms = 5;
+  // Only from its own clients.
+  optional uint64 own_receive_ms = 6;
 }
 
 message Station {
@@ -273,6 +294,13 @@ message Station {
   // From the router's point of view.
   uint64 rx_bytes = 4;
   uint64 tx_bytes = 5;
+  uint64 tx_packets = 6;
+  // How often something was sent again, and what never arrived.
+  uint64 tx_retries = 7;
+  uint64 tx_failed = 8;
+  // Speeds they talk to each other with, in bit/s. 0 if unknown.
+  uint64 rx_bitrate = 9;
+  uint64 tx_bitrate = 10;
 }
 
 message Lease {

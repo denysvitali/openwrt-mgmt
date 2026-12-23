@@ -176,6 +176,8 @@ fn join(
                     connected_secs: station.connected_secs,
                     downloaded_bytes: station.tx_bytes,
                     uploaded_bytes: station.rx_bytes,
+                    download_bitrate: station.tx_bitrate,
+                    upload_bitrate: station.rx_bitrate,
                 });
                 found.is_in(router.network_at(settings, &ap.interface));
             }

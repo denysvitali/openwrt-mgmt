@@ -20,7 +20,19 @@ export const bitRate = (value: number) =>
 export const downUp = (down: string, up: string) =>
   [`↓ ${down}`, `↑ ${up}`].map((t) => t.replaceAll(" ", "\u00a0")).join(" ");
 
-export const percent = (value: number) => `${Math.round(value * 100)}%`;
+/** Small ones get a decimal place, because 0.4% of something lost is not none. */
+export const percent = (value: number) => {
+  const hundredths = value * 100;
+  const isSmall = hundredths > 0 && hundredths < 9.95;
+  return `${isSmall ? Number(hundredths.toFixed(1)) : Math.round(hundredths)}%`;
+};
+
+export const dbm = (value: number) => `${Math.round(value)} dBm`;
+
+export const milliseconds = (seconds: number) => {
+  const ms = seconds * 1000;
+  return `${ms < 10 ? Number(ms.toFixed(1)) : Math.round(ms)} ms`;
+};
 
 export function duration(seconds: number) {
   if (seconds < 3600) return `${Math.floor(seconds / 60)} min`;

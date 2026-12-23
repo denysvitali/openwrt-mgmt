@@ -6,8 +6,9 @@ use crate::uci::{Section, Value};
 use openwrt_mgmt_proto::Message;
 use openwrt_mgmt_proto::v1::{
     AccessPoint, Lease, Option as PbOption, Report, Section as PbSection, Station, StringList,
-    WifiSecrets, option,
+    Survey, WifiSecrets, option,
 };
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::Read;
 use std::process::{Child, Command, Stdio};
@@ -170,7 +171,16 @@ fn leases(text: &str) -> Vec<Lease> {
 fn access_points() -> Vec<AccessPoint> {
     let mut found = parse_interfaces(&run("iw", &["dev"]));
     let mut left = MAX_ENTRIES;
+    // Networks on the same radio share its channel.
+    let mut surveys: BTreeMap<(u32, u32), Option<Survey>> = BTreeMap::new();
     for ap in &mut found {
+        let survey = surveys
+            .entry((ap.phy, ap.frequency_mhz))
+            .or_insert_with(|| {
+                let text = run("iw", &["dev", &ap.interface, "survey", "dump"]);
+                parse_survey(&text, ap.frequency_mhz)
+            });
+        ap.survey = *survey;
         ap.stations = parse_stations(&run("iw", &["dev", &ap.interface, "station", "dump"]));
         ap.stations.truncate(left);
         left -= ap.stations.len();
@@ -180,11 +190,16 @@ fn access_points() -> Vec<AccessPoint> {
 
 fn parse_interfaces(text: &str) -> Vec<AccessPoint> {
     let mut found: Vec<(AccessPoint, bool)> = Vec::new();
+    let mut phy = 0;
     for line in text.lines().map(str::trim) {
+        if let Some(number) = line.strip_prefix("phy#") {
+            phy = number.parse().unwrap_or_default();
+        }
         if let Some(name) = line.strip_prefix("Interface ") {
             let interface = name.into();
             let ap = AccessPoint {
                 interface,
+                phy,
                 ..Default::default()
             };
             found.push((ap, false));
@@ -202,6 +217,10 @@ fn parse_interfaces(text: &str) -> Vec<AccessPoint> {
             let mut number = || words.next()?.parse().ok();
             ap.channel = number().unwrap_or_default();
             ap.frequency_mhz = number().unwrap_or_default();
+            let width = channel.split_once("width: ").map(|(_, w)| first_number(w));
+            ap.width_mhz = width.unwrap_or_default() as u32;
+        } else if let Some(power) = line.strip_prefix("txpower ") {
+            ap.transmit_power_dbm = first_number(power);
         }
     }
     found
@@ -226,6 +245,12 @@ fn parse_stations(text: &str) -> Vec<Station> {
         };
         let value = first_number(value);
         match key.trim() {
+            "tx packets" => station.tx_packets = value as u64,
+            "tx retries" => station.tx_retries = value as u64,
+            "tx failed" => station.tx_failed = value as u64,
+            // 866.7 MBit/s VHT-MCS 9 80MHz
+            "rx bitrate" => station.rx_bitrate = (value * 1e6) as u64,
+            "tx bitrate" => station.tx_bitrate = (value * 1e6) as u64,
             "signal" => station.signal_dbm = value as i32,
             "connected time" => station.connected_secs = value as u64,
             "rx bytes" => station.rx_bytes = value as u64,
@@ -234,6 +259,39 @@ fn parse_stations(text: &str) -> Vec<Station> {
         }
     }
     stations
+}
+
+/// There is a part for each channel. Not every driver marks the one in use.
+fn parse_survey(text: &str, frequency_mhz: u32) -> Option<Survey> {
+    let mut found = None;
+    let mut wanted = false;
+    for line in text.lines() {
+        let Some((key, value)) = line.split_once(':') else {
+            continue;
+        };
+        let key = key.trim();
+        if key == "frequency" {
+            wanted = first_number(value) as u32 == frequency_mhz;
+            continue;
+        }
+        if !wanted {
+            continue;
+        }
+        let survey: &mut Survey = found.get_or_insert_default();
+        let value = first_number(value);
+        let time = Some(value as u64);
+        match key {
+            // Some drivers say 0 if they do not know.
+            "noise" if value < 0.0 => survey.noise_dbm = Some(value as i32),
+            "channel active time" => survey.active_ms = time,
+            "channel busy time" => survey.busy_ms = time,
+            "channel transmit time" => survey.transmit_ms = time,
+            "channel receive time" => survey.receive_ms = time,
+            "channel BSS receive time" => survey.own_receive_ms = time,
+            _ => {}
+        }
+    }
+    found
 }
 
 /// The output of a command, or nothing if it fails or hangs.
@@ -284,15 +342,19 @@ mod tests {
     #[test]
     fn reads_iw_output() {
         let aps = parse_interfaces(
-            "phy#1\n\tInterface phy1-ap0\n\t\tifindex 12\n\t\tssid My Wi-Fi\n\t\ttype AP\n\t\tchannel 36 (5180 MHz), width: 80 MHz, center1: 5210 MHz\nphy#0\n\tInterface phy0-sta0\n\t\ttype managed\n",
+            "phy#1\n\tInterface phy1-ap0\n\t\tifindex 12\n\t\tssid My Wi-Fi\n\t\ttype AP\n\t\tchannel 36 (5180 MHz), width: 80 MHz, center1: 5210 MHz\n\t\ttxpower 23.50 dBm\nphy#0\n\tInterface phy0-sta0\n\t\ttype managed\n",
         );
         assert_eq!(aps.len(), 1);
         assert_eq!(
             (aps[0].ssid.as_str(), aps[0].channel, aps[0].frequency_mhz),
             ("My Wi-Fi", 36, 5180)
         );
+        assert_eq!(
+            (aps[0].phy, aps[0].width_mhz, aps[0].transmit_power_dbm),
+            (1, 80, 23.5)
+        );
         let stations = parse_stations(
-            "Station 02:00:00:00:00:01 (on phy1-ap0)\n\tinactive time:\t10 ms\n\trx bytes:\t1234\n\ttx bytes:\t99\n\tsignal:  \t-51 [-53, -55] dBm\n\tconnected time:\t42 seconds\n",
+            "Station 02:00:00:00:00:01 (on phy1-ap0)\n\tinactive time:\t10 ms\n\trx bytes:\t1234\n\ttx bytes:\t99\n\ttx packets:\t40\n\ttx retries:\t7\n\ttx failed:\t2\n\tsignal:  \t-51 [-53, -55] dBm\n\ttx bitrate:\t866.7 MBit/s VHT-MCS 9 80MHz short GI VHT-NSS 2\n\trx bitrate:\t6.0 MBit/s\n\tconnected time:\t42 seconds\n",
         );
         assert_eq!(
             stations,
@@ -302,8 +364,29 @@ mod tests {
                 connected_secs: 42,
                 rx_bytes: 1234,
                 tx_bytes: 99,
+                tx_packets: 40,
+                tx_retries: 7,
+                tx_failed: 2,
+                rx_bitrate: 6_000_000,
+                tx_bitrate: 866_700_000,
             }]
         );
+    }
+
+    #[test]
+    fn reads_the_channel_in_use() {
+        let text = "Survey data from phy1-ap0\n\tfrequency:\t\t\t5180 MHz [in use]\n\tnoise:\t\t\t\t-92 dBm\n\tchannel active time:\t\t9000 ms\n\tchannel busy time:\t\t2000 ms\n\textension channel busy time:\t7 ms\n\tchannel receive time:\t\t900 ms\n\tchannel BSS receive time:\t300 ms\n\tchannel transmit time:\t\t600 ms\nSurvey data from phy1-ap0\n\tfrequency:\t\t\t5200 MHz\n\tnoise:\t\t\t\t-80 dBm\n";
+        let expected = Survey {
+            noise_dbm: Some(-92),
+            active_ms: Some(9000),
+            busy_ms: Some(2000),
+            transmit_ms: Some(600),
+            receive_ms: Some(900),
+            own_receive_ms: Some(300),
+        };
+        assert_eq!(parse_survey(text, 5180), Some(expected));
+        assert_eq!(parse_survey(text, 5200).unwrap().active_ms, None);
+        assert_eq!(parse_survey(text, 5220), None);
     }
 
     #[test]

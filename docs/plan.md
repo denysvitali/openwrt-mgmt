@@ -188,6 +188,7 @@ the thing belongs to it. Queries for lists filter by org themselves. Updates of 
 - `device`: applied and failed revision, last seen, model, OpenWrt version, and its radios and LAN as last reported.
 - Clients and leases are kept in memory for connected routers only, and put together when someone looks: the gateway knows names and addresses, an access point who is on its Wi-Fi.
 - `sample`: one row per router and minute with all its measurements, kept for 30 days, about 20 MB per router. `series` says what they are.
+- `client_sample`: the same for its Wi-Fi clients, about 70 MB for 30 of them. Apart, so that the charts of a router need not read through them.
 
 ### Measurements
 
@@ -195,6 +196,14 @@ The agent sends OpenTelemetry metrics (OTLP) over its connection, so they need n
 clock, as routers may start in the past. Counters are stored as they are and turned into rates when read. Prometheus gets the
 current values, and the Helm chart has rules for alerts, so that the server does not have to send messages itself. An access point has
 no internet traffic of its own, so it shows what goes over its Wi-Fi, and only gateways count towards a total.
+
+- **Radios:** noise, signal of the clients, packets sent again and lost, and what the channel is used for. Interference is the time it is busy
+  without the router or its clients. Not every driver can tell, so parts may be missing. Neighboring networks are not listed, because a scan
+  takes the radio off its channel and interrupts everyone.
+- **Clients:** signal, speed and loss of up to 64 per router, found by their address across all routers of a site. This also shows who was
+  there and when, for 30 days.
+- **The way out:** 30 pings a minute to the gateway, the DNS server and our server. Routers talk to these anyway, so nobody else learns about
+  them. Who never answers is left out. Results only arrive while the router is connected, so an outage is a gap and not a loss of 100%.
 
 ### Portal
 
@@ -243,7 +252,7 @@ Status: works on the VM, with a wrong release and a power cut, and on real MIPS 
 Done when: a deliberately broken agent release stops at the first device and that device recovers.
 
 **4. Visibility.** Clients, leases, radio stats, alerts for offline and failed applies.
-Status: done, with charts of the last 30 days, a list of all clients, and alerts through Prometheus.
+Status: done, with charts of the last 30 days, a list of all clients, and alerts through Prometheus. Left: what real Wi-Fi drivers report about signal and interference.
 
 **5. More users.** OIDC, roles per org/site, org UI, backup/restore drill, threat-model review.
 Status: Google login, orgs, roles and API keys work. Left: roles per site, the restore drill.

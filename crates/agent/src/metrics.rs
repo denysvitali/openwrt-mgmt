@@ -1,5 +1,7 @@
 //! Measurements as OpenTelemetry metrics, named after its conventions.
 
+use crate::ping::Pings;
+use crate::radio::Radios;
 use crate::report::{first_number, read};
 use openwrt_mgmt_proto::otel::{
     AggregationTemporality, AnyValue, Gauge, KeyValue, Metric, MetricsData, NumberDataPoint,
@@ -13,13 +15,22 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 const MAX_INTERFACES: usize = 24;
 
-#[derive(Default)]
 pub struct Collector {
     /// Busy and total time of the processor so far.
     cpu: Option<(f64, f64)>,
+    radios: Radios,
+    pings: Pings,
 }
 
 impl Collector {
+    pub fn new(server: &str) -> Self {
+        Self {
+            cpu: None,
+            radios: Radios::default(),
+            pings: Pings::new(server),
+        }
+    }
+
     pub fn collect(&mut self, report: &Report) -> MetricsData {
         let now = SystemTime::now().duration_since(UNIX_EPOCH);
         let now = now.map_or(0, |t| t.as_nanos() as u64);
@@ -77,6 +88,14 @@ impl Collector {
         };
         out.sum("system.network.io", "By", both(|i| i.bytes));
         out.sum("system.network.errors", "{error}", both(|i| i.errors));
+        out.sum(
+            "system.network.packet.dropped",
+            "{packet}",
+            both(|i| i.dropped),
+        );
+        self.pings.measure(report, &mut out);
+        // Comes last, because the server only takes so many values.
+        self.radios.measure(report, &mut out);
 
         let scope = ScopeMetrics {
             metrics: out.metrics,
@@ -91,21 +110,21 @@ impl Collector {
     }
 }
 
-type Point = (Vec<(&'static str, String)>, f64);
+pub type Point = (Vec<(&'static str, String)>, f64);
 
-struct Output {
+pub struct Output {
     now: u64,
     booted: u64,
     metrics: Vec<Metric>,
 }
 
 impl Output {
-    fn gauge(&mut self, name: &str, unit: &str, points: impl IntoIterator<Item = Point>) {
+    pub fn gauge(&mut self, name: &str, unit: &str, points: impl IntoIterator<Item = Point>) {
         let data_points = self.points(0, points);
         self.add(name, unit, metric::Data::Gauge(Gauge { data_points }));
     }
 
-    fn sum(&mut self, name: &str, unit: &str, points: impl IntoIterator<Item = Point>) {
+    pub fn sum(&mut self, name: &str, unit: &str, points: impl IntoIterator<Item = Point>) {
         let sum = Sum {
             data_points: self.points(self.booted, points),
             aggregation_temporality: AggregationTemporality::Cumulative.into(),
@@ -201,6 +220,7 @@ struct Traffic {
     name: String,
     bytes: [f64; 2],
     errors: [f64; 2],
+    dropped: [f64; 2],
 }
 
 /// Received and sent: `name: bytes packets errs drop fifo frame compressed multicast`, twice.
@@ -214,6 +234,7 @@ fn interfaces(dev: &str) -> Vec<Traffic> {
             name: name.trim().into(),
             bytes: [*numbers.first()?, *numbers.get(8)?],
             errors: [*numbers.get(2)?, *numbers.get(10)?],
+            dropped: [*numbers.get(3)?, *numbers.get(11)?],
         })
     };
     let all = dev.lines().filter_map(parse);
@@ -232,12 +253,12 @@ mod tests {
         assert_eq!(cpu_time(stat), Some((150.0, 1000.0)));
         let meminfo = "MemTotal:  2048 kB\nMemFree: 1 kB\nMemAvailable:   1024 kB\n";
         assert_eq!(memory(meminfo), Some((2097152.0, 1048576.0)));
-        let dev = "Inter-|   Receive\n face |bytes\n    lo: 1 1 0 0 0 0 0 0 1 1 0 0 0 0 0 0\n  eth0:100 1 2 0 0 0 0 0 300 1 4 0 0 0 0 0\n";
+        let dev = "Inter-|   Receive\n face |bytes\n    lo: 1 1 0 0 0 0 0 0 1 1 0 0 0 0 0 0\n  eth0:100 1 2 5 0 0 0 0 300 1 4 6 0 0 0 0\n";
         let found = interfaces(dev);
         assert_eq!(found.len(), 1);
         assert_eq!(
-            (found[0].bytes, found[0].errors),
-            ([100.0, 300.0], [2.0, 4.0])
+            (found[0].bytes, found[0].errors, found[0].dropped),
+            ([100.0, 300.0], [2.0, 4.0], [5.0, 6.0])
         );
     }
 

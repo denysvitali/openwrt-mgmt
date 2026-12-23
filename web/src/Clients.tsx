@@ -33,7 +33,7 @@ import {
 } from "../gen/openwrt_mgmt/settings/v1/settings_pb";
 import { type Act, Loading } from "./App";
 import * as api from "./api";
-import { band, bytes, downUp, duration } from "./format";
+import { band, bitRate, bytes, dbm, downUp, duration } from "./format";
 import { ReservationForm } from "./Site";
 import {
   Dialog,
@@ -48,6 +48,7 @@ import {
   useAction,
   useLoad,
 } from "./ui";
+import { ClientCharts } from "./WifiCharts";
 
 const ALL: Filter<Client> = { label: "All", test: () => true };
 const FILTERS = [
@@ -173,7 +174,15 @@ function Place({ client }: { client: Client }) {
   );
 }
 
-const signal = ({ wifi }: Client) => wifi && `${wifi.signalDbm} dBm`;
+const signal = ({ wifi }: Client) => wifi && dbm(wifi.signalDbm);
+/** The link itself, not how much it is used. */
+const speed = ({ wifi }: Client) =>
+  wifi &&
+  wifi.downloadBitrate > 0 &&
+  downUp(
+    bitRate(Number(wifi.downloadBitrate) / 8),
+    bitRate(Number(wifi.uploadBitrate) / 8),
+  );
 const traffic = ({ wifi }: Client) =>
   wifi &&
   downUp(
@@ -242,6 +251,7 @@ export function ClientList({
           key={shown}
           client={client}
           router={routerOf(client)}
+          devices={devices}
           act={act}
           onClose={() => setShown("")}
         />
@@ -253,11 +263,13 @@ export function ClientList({
 function Details({
   client,
   router,
+  devices,
   act,
   onClose,
 }: {
   client: Client;
   router?: Device;
+  devices: Device[];
   act: Act;
   onClose: () => void;
 }) {
@@ -307,6 +319,7 @@ function Details({
           ],
           ["Network", client.network],
           ["Signal", signal(client)],
+          ["Link speed", speed(client)],
           ["Traffic", traffic(client)],
           ["Connected for", since(client)],
           ["MAC address", mac],
@@ -330,6 +343,9 @@ function Details({
         >
           {fixed ? "Change its fixed address" : `Always give it ${ip}`}
         </Button>
+      )}
+      {(client.wifi || client.away) && (
+        <ClientCharts client={client} devices={devices} />
       )}
     </Dialog>
   );

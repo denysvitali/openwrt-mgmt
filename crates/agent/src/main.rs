@@ -3,6 +3,8 @@ mod conn;
 mod fsops;
 mod identity;
 mod metrics;
+mod ping;
+mod radio;
 mod report;
 mod store;
 mod system;
@@ -103,6 +105,7 @@ fn start() -> Result<(), Box<dyn Error>> {
             let identity = Identity::open(&state, token)?;
             let tailscale = tailscale::Manager::new(upgrades.clone());
             tailscale.resume();
+            let metrics = metrics::Collector::new(endpoint.host());
             Agent {
                 store,
                 identity,
@@ -110,7 +113,7 @@ fn start() -> Result<(), Box<dyn Error>> {
                 reload,
                 settle,
                 upgrades,
-                metrics: Default::default(),
+                metrics,
                 tailscale,
             }
             .run()

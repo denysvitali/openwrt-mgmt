@@ -7,7 +7,7 @@ use openwrt_mgmt_proto::otel::{
     AggregationTemporality, MetricsData, NumberDataPoint, any_value, metric, number_data_point,
 };
 use openwrt_mgmt_proto::portal::{Metrics, Series, Summary};
-use sqlx::{Postgres, Transaction};
+use sqlx::{AssertSqlSafe, Postgres, Transaction};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -16,13 +16,20 @@ use tokio::sync::Semaphore;
 type Error = Box<dyn std::error::Error + Send + Sync>;
 
 pub const KEEP_DAYS: i32 = 30;
-/// Of one message. A router with many interfaces has about 100.
-const MAX_VALUES: usize = 200;
-/// Of one router over time.
+/// Of one message. A router with many interfaces has about 200, and the agent
+/// sends six for each of up to 64 clients.
+const MAX_VALUES: usize = 700;
+/// Of one router over time, and of its clients. Phones make up addresses, so
+/// the clients must not take the space of the rest.
 const MAX_SERIES: i64 = 500;
+const MAX_CLIENT_SERIES: i64 = 6000;
+/// What the names of measurements about a single client start with.
+const CLIENT: &str = "wifi.client.";
 /// Routers send every minute. Protects the database from those that do not.
 const MIN_INTERVAL: Duration = Duration::from_secs(20);
 const MAX_POINTS: i64 = 240;
+/// For measurements of the router, and of its clients.
+const TABLES: [&str; 2] = ["sample", "client_sample"];
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct Key {
@@ -37,6 +44,10 @@ impl Key {
         lines
             .find_map(|l| l.strip_prefix(name)?.strip_prefix('='))
             .unwrap_or_default()
+    }
+
+    fn is_client(&self) -> bool {
+        self.name.starts_with(CLIENT)
     }
 }
 
@@ -72,7 +83,8 @@ impl Recorder {
             self.ids.clear();
             self.looked_up = Some(now);
         }
-        let (mut series, mut numbers) = (Vec::new(), Vec::new());
+        // Of the router, and of its clients.
+        let mut rows = [(Vec::new(), Vec::new()), (Vec::new(), Vec::new())];
         for (key, value) in &values {
             let id = match self.ids.get(key) {
                 Some(id) => *id,
@@ -84,22 +96,28 @@ impl Recorder {
                     id
                 }
             };
+            let (series, numbers) = &mut rows[usize::from(key.is_client())];
             series.push(id);
             numbers.push(*value);
         }
         let mut tx = begin_unhurried(app).await?;
         // The time is ours: routers without a clock battery start in the past.
-        sqlx::query(
-            "INSERT INTO sample (device_id, series, value) SELECT id, $2, $3 FROM device
-             WHERE id = $1 AND NOT EXISTS (SELECT FROM sample
-                 WHERE device_id = $1 AND at > now() - interval '20 seconds')
-             ON CONFLICT DO NOTHING",
-        )
-        .bind(device)
-        .bind(series)
-        .bind(numbers)
-        .execute(&mut *tx)
-        .await?;
+        for (table, (series, numbers)) in TABLES.into_iter().zip(rows) {
+            if series.is_empty() {
+                continue;
+            }
+            sqlx::query(AssertSqlSafe(format!(
+                "INSERT INTO {table} (device_id, series, value) SELECT id, $2, $3::float8[]
+                 FROM device WHERE id = $1 AND NOT EXISTS (SELECT FROM {table}
+                     WHERE device_id = $1 AND at > now() - interval '20 seconds')
+                 ON CONFLICT DO NOTHING"
+            )))
+            .bind(device)
+            .bind(series)
+            .bind(numbers)
+            .execute(&mut *tx)
+            .await?;
+        }
         tx.commit().await?;
         let summary = summarize(
             &values,
@@ -125,7 +143,8 @@ async fn look_up(app: &App, device: i64, key: &Key) -> Result<Option<i32>, sqlx:
     sqlx::query_scalar(
         "INSERT INTO series (device_id, name, attributes, counter)
          SELECT id, $2, $3, $4 FROM device WHERE id = $1
-         AND ((SELECT count(*) FROM series WHERE device_id = $1) < $5
+         AND ((SELECT count(*) FROM series
+                  WHERE device_id = $1 AND starts_with(name, $6) = starts_with($2, $6)) < $5
               OR EXISTS (SELECT FROM series
                   WHERE device_id = $1 AND name = $2 AND attributes = $3))
          ON CONFLICT (device_id, name, attributes)
@@ -136,7 +155,11 @@ async fn look_up(app: &App, device: i64, key: &Key) -> Result<Option<i32>, sqlx:
     .bind(&key.name)
     .bind(&key.attributes)
     .bind(key.counter)
-    .bind(MAX_SERIES)
+    .bind(match key.is_client() {
+        true => MAX_CLIENT_SERIES,
+        false => MAX_SERIES,
+    })
+    .bind(CLIENT)
     .fetch_optional(&app.0.db)
     .await
 }
@@ -269,6 +292,7 @@ impl Limits {
 #[derive(sqlx::FromRow)]
 struct Point {
     id: i32,
+    device_id: i64,
     name: String,
     attributes: String,
     counter: bool,
@@ -276,9 +300,37 @@ struct Point {
     value: f64,
 }
 
-/// The last hours of a router in at most a few hundred steps. Counters become
-/// rates per second.
-pub async fn query(app: &App, org: i64, device: i64, hours: i64) -> Result<Metrics, Error> {
+/// What to show.
+pub enum Subject<'a> {
+    Router(i64),
+    /// The address of a Wi-Fi client, on all routers of a site.
+    Client(i64, &'a str),
+}
+
+/// The last hours in at most a few hundred steps. Counters become rates per
+/// second.
+pub async fn query(
+    app: &App,
+    org: i64,
+    subject: Subject<'_>,
+    hours: i64,
+) -> Result<Metrics, Error> {
+    // Both need all parameters, so that the types of these are known.
+    let (id, mac, table, wanted) = match subject {
+        Subject::Router(id) => (
+            id,
+            "",
+            TABLES[0],
+            "device_id = $1 AND NOT starts_with(name, $2) AND $3 = ''",
+        ),
+        Subject::Client(site, mac) => (
+            site,
+            mac,
+            TABLES[1],
+            "device_id IN (SELECT id FROM device WHERE site_id = $1) AND starts_with(name, $2)
+             AND 'wifi.client.mac=' || $3 = ANY (string_to_array(attributes, E'\\n'))",
+        ),
+    };
     // First in line within the org, then among all.
     let own = app.0.charts.of(org);
     let _own = own.acquire().await?;
@@ -289,19 +341,24 @@ pub async fn query(app: &App, org: i64, device: i64, hours: i64) -> Result<Metri
         .await?;
     let hours = hours.clamp(1, i64::from(KEEP_DAYS) * 24);
     let step = (hours * 3600 / MAX_POINTS / 60).max(1) * 60;
-    let points: Vec<Point> = sqlx::query_as(
-        "WITH point AS (
-             SELECT u.id, floor(extract(epoch FROM at) / $3)::bigint * $3 AS at,
-                 avg(u.value) AS average, max(u.value) AS highest
-             FROM sample, unnest(series, value) AS u (id, value)
-             WHERE device_id = $1 AND at > now() - make_interval(hours => $2::int)
+    let points: Vec<Point> = sqlx::query_as(AssertSqlSafe(format!(
+        "WITH wanted AS MATERIALIZED (
+             SELECT id, device_id, name, attributes, counter FROM series WHERE {wanted}),
+         point AS (
+             SELECT u.id, floor(extract(epoch FROM at) / $5)::bigint * $5 AS at,
+                 avg(u.value)::float8 AS average, max(u.value)::float8 AS highest
+             FROM {table}, unnest(series, value) AS u (id, value)
+             WHERE device_id = ANY (ARRAY(SELECT DISTINCT device_id FROM wanted))
+                 AND at > now() - make_interval(hours => $4::int)
+                 AND u.id = ANY (ARRAY(SELECT id FROM wanted))
              GROUP BY 1, 2)
-         SELECT series.id, name, attributes, counter, at,
-             CASE WHEN counter THEN highest ELSE average END AS value
-         FROM point JOIN series ON series.id = point.id
-         ORDER BY name, attributes, series.id, at",
-    )
-    .bind(device)
+         SELECT wanted.*, at, CASE WHEN counter THEN highest ELSE average END AS value
+         FROM point JOIN wanted ON wanted.id = point.id
+         ORDER BY name, attributes, wanted.id, at"
+    )))
+    .bind(id)
+    .bind(CLIENT)
+    .bind(mac)
     .bind(hours)
     .bind(step)
     .fetch_all(&mut *tx)
@@ -321,6 +378,7 @@ fn into_series(points: Vec<Point>, step: i64) -> Vec<Series> {
             .collect();
         let mut series = Series {
             name: first.name.clone(),
+            device_id: first.device_id,
             attributes: (attributes.into_iter())
                 .map(|(k, v)| (k.into(), v.into()))
                 .collect(),
@@ -352,6 +410,7 @@ pub async fn clean_up(app: App) {
         hourly.tick().await;
         for query in [
             "DELETE FROM sample WHERE at < now() - make_interval(days => $1)",
+            "DELETE FROM client_sample WHERE at < now() - make_interval(days => $1)",
             "DELETE FROM series WHERE last_used < current_date - $1 - 1",
         ] {
             let result = sqlx::query(query).bind(KEEP_DAYS).execute(&app.0.db).await;
@@ -373,6 +432,7 @@ mod tests {
     fn point(at: i64, value: f64, counter: bool) -> Point {
         Point {
             id: 1,
+            device_id: 1,
             name: "x".into(),
             attributes: "a=b\nc=d=e".into(),
             counter,

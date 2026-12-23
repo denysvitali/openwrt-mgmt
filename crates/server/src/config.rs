@@ -7,6 +7,7 @@ use crate::http::{Body, Error, Proto, Result, missing, refuse};
 use crate::orgs::check_name;
 use crate::own::Own;
 use crate::review::{review, tailscale_in_memory};
+use crate::telemetry::Subject;
 use crate::vault::Vault;
 use crate::{App, edits, history, import, render, telemetry, updates};
 use axum::extract::{Path, State};
@@ -39,6 +40,10 @@ pub fn routes() -> Router<App> {
         .route("/api/devices/{id}/cancel", post(cancel))
         .route("/api/devices/{id}/update", post(update_agent))
         .route("/api/devices/{id}/metrics/{hours}", get(metrics))
+        .route(
+            "/api/sites/{id}/clients/{mac}/metrics/{hours}",
+            get(client_metrics),
+        )
         .route(
             "/api/sites/{id}/auto-update",
             put(auto_update_on).delete(auto_update_off),
@@ -478,6 +483,17 @@ async fn metrics(
     DeviceId(id): DeviceId,
     Path((_, hours)): Path<(i64, i64)>,
 ) -> Result<Proto<Metrics>> {
-    let metrics = telemetry::query(&app, access.org, id, hours).await;
+    let metrics = telemetry::query(&app, access.org, Subject::Router(id), hours).await;
+    Ok(Proto(metrics.map_err(Error::Internal)?))
+}
+
+async fn client_metrics(
+    State(app): State<App>,
+    Extension(access): Extension<Access>,
+    SiteId(id): SiteId,
+    Path((_, mac, hours)): Path<(i64, String, i64)>,
+) -> Result<Proto<Metrics>> {
+    let subject = Subject::Client(id, &mac);
+    let metrics = telemetry::query(&app, access.org, subject, hours).await;
     Ok(Proto(metrics.map_err(Error::Internal)?))
 }

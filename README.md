@@ -2,7 +2,7 @@
 
 Self-hosted portal for managing a fleet of OpenWrt routers. The rule above all others: a config push must never strand a remote router.
 
-Status: the portal shows how routers and their clients are doing, with 30 days of history, and keeps their agents up to date. It sets up Wi-Fi,
+Status: the portal shows how routers and their clients are doing, with 30 days of history that includes Wi-Fi signal, interference and packet loss, and keeps their agents up to date. It sets up Wi-Fi,
 extra networks with their own VLAN, and fixed addresses for the routers of a site, and can take these over from a router that has them
 already. On each router, it shows and changes interfaces, firewall, DHCP and DNS, and sets up Tailscale. It says what would change, applies it
 to one router first, and every router reverts by itself if it loses contact. All of that has been tested on OpenWrt in a VM. On real

@@ -279,6 +279,9 @@ message WifiLink {
   // Since then, as the device sees it.
   uint64 downloaded_bytes = 5;
   uint64 uploaded_bytes = 6;
+  // How fast they can talk to each other right now, in bit/s. 0 if unknown.
+  uint64 download_bitrate = 7;
+  uint64 upload_bitrate = 8;
 }
 
 // POST /api/sites
@@ -465,7 +468,9 @@ message RestoreRequest {
 // POST /api/devices/{id}/update installs the agent it should have.
 // PUT or DELETE /api/sites/{id}/auto-update turns automatic updates on or off.
 
-// GET /api/devices/{id}/metrics/{hours}
+// GET /api/devices/{id}/metrics/{hours}: without what is about a single client.
+// GET /api/sites/{id}/clients/{mac}/metrics/{hours}: how the Wi-Fi of one client
+// was, on all routers of the site.
 message Metrics {
   // Seconds between two values.
   uint32 step = 1;
@@ -479,4 +484,6 @@ message Series {
   // Unix time. Steps without a value are left out.
   repeated int64 at = 3;
   repeated double value = 4;
+  // The router that measured it.
+  int64 device_id = 5;
 }

@@ -175,6 +175,15 @@ export const setRollingUpdates = (site: bigint, on: boolean) =>
 export const metrics = async (device: bigint, hours: number) =>
   read(MetricsSchema, await send("GET", `devices/${device}/metrics/${hours}`));
 
+export const clientMetrics = async (site: bigint, mac: string, hours: number) =>
+  read(
+    MetricsSchema,
+    await send(
+      "GET",
+      `sites/${site}/clients/${encodeURIComponent(mac)}/metrics/${hours}`,
+    ),
+  );
+
 export const session = async () =>
   read(SessionSchema, await send("GET", "session"));
 

@@ -67,6 +67,11 @@ fn router_survives_bad_config_and_power_loss() {
     vm.ok("[ ! -f /etc/openwrt-mgmt/upgrade-failed ]");
     let upgraded = server.wait_for(APPLY, |s| s.agent_version == RELEASE);
     assert_eq!(upgraded.applied_revision, 1);
+    // What the agent measures packet loss with, and how it reads the answer.
+    vm.ok(&format!(
+        "ping -q -c 2 -w 5 -- {HOST} | grep -A 1 '^2 packets transmitted, 2 packets received' \
+         | grep 'min/avg/max = '"
+    ));
 
     let version = format!("{RELEASE}-r1");
     let report = server.wait_for_report(APPLY, |r| {
