@@ -262,9 +262,7 @@ pub fn render(
         && !device.access_point
         && !(site.networks.is_empty() && site.reservations.is_empty())
     {
-        return Err(
-            "This site has several gateways. Make all but one of them access points.".into(),
-        );
+        return Err(own.second_gateway().into());
     }
     for network in &site.networks {
         if own.find(network.id, &network.name)?.is_none() {

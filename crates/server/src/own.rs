@@ -12,6 +12,8 @@ use openwrt_mgmt_proto::v1::{Report, Section};
 type Result<T> = std::result::Result<T, String>;
 
 const LAN: &str = "lan";
+const BEHIND_LAN: &str = "This router reaches the internet through its LAN. Make it an access \
+                          point, under Network.";
 
 /// What a section that the server created stands for, by its name: a letter for
 /// the kind and an id from the settings of the site. A router may well have a
@@ -302,13 +304,17 @@ impl<'a> Own<'a> {
         let name = scalar(zone, "name");
         // Whoever may use the internet could reach everything on the LAN.
         if self.lan_zone() == Ok(name) {
-            return Err(
-                "This router reaches the internet through its LAN. Make it an access \
-                        point, under Network."
-                    .into(),
-            );
+            return Err(BEHIND_LAN.into());
         }
         Ok(name)
+    }
+
+    /// Only one router of a site can hand out addresses.
+    pub fn second_gateway(&self) -> &'static str {
+        if self.lan().is_some_and(has_way_out) {
+            return BEHIND_LAN;
+        }
+        "This site has several gateways. Make all but one of them access points, under Network."
     }
 }
 
@@ -479,6 +485,14 @@ mod tests {
         // Nothing may get into the LAN because it is on the way.
         let error = zone(&[fixed, ("network", "VLAN30", "gateway", "10.1.30.9")]).unwrap_err();
         assert!(error.contains("access point"), "{error}");
+    }
+
+    #[test]
+    fn knows_which_gateway_is_none() {
+        let settings = DeviceSettings::default();
+        let advice = |router| Own::new(&settings, &router).second_gateway();
+        assert!(advice(access_point()).contains("through its LAN"));
+        assert!(advice(gateway()).contains("several gateways"));
     }
 
     #[test]
