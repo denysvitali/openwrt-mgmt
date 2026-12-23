@@ -39,7 +39,7 @@ import { AgentNotice } from "../Agent";
 import { type Act, Loading } from "../App";
 import * as api from "../api";
 import { OnlineStatus, RemoveRouter, RouterIcon, Vulnerable } from "../Devices";
-import { ConfigBadge, needsReview, Review } from "../Review";
+import { configText, needsReview, Review } from "../Review";
 import { ChangeBar, ErrorNotice, nameOf, useAction, useLoad } from "../ui";
 import { Clients } from "./Clients";
 import { Dhcp } from "./Dhcp";
@@ -309,7 +309,7 @@ function Progress({
     <Alert
       color={color}
       icon={<IconGitCompare size={20} />}
-      title={<ConfigBadge device={device} />}
+      title={configText(device)}
     >
       <Group justify="space-between" gap="sm">
         <Text size="sm" flex="1 1 240px">

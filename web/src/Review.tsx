@@ -34,6 +34,8 @@ const BADGES = {
   [ConfigState.BLOCKED]: ["red", "Cannot configure"],
 };
 
+export const configText = ({ config }: Device) => BADGES[config]?.[1];
+
 export function ConfigBadge({ device }: { device: Device }) {
   const badge = BADGES[device.config];
   return badge && <Badge color={badge[0]}>{badge[1]}</Badge>;

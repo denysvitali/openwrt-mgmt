@@ -257,12 +257,22 @@ body {
   background: var(--hover);
 }
 
-.list-name > div {
+.list-name > div,
+.list-title {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
   gap: 4px 10px;
+  min-width: 0;
+}
+
+/* A badge goes below a long name, the icon stays next to it. */
+.list-name > div {
+  flex-wrap: wrap;
   font-weight: 500;
+}
+
+.list-title > :last-child {
+  min-width: 0;
 }
 
 .list-name :is(a, button) {
@@ -282,6 +292,7 @@ tr:hover .list-name :is(a, button) {
 
 .list-icon {
   display: flex;
+  flex-shrink: 0;
   color: var(--mantine-color-dimmed);
 }
 

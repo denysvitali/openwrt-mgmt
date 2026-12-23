@@ -414,20 +414,22 @@ export function List<T>({
               >
                 <td className="list-name">
                   <div>
-                    {icon && <span className="list-icon">{icon(item)}</span>}
-                    {href ? (
-                      <a href={href(item)}>{text}</a>
-                    ) : open ? (
-                      <button
-                        type="button"
-                        aria-label={show ? undefined : `Edit ${text}`}
-                        onClick={open}
-                      >
-                        {text}
-                      </button>
-                    ) : (
-                      <span className="list-text">{text}</span>
-                    )}
+                    <div className="list-title">
+                      {icon && <span className="list-icon">{icon(item)}</span>}
+                      {href ? (
+                        <a href={href(item)}>{text}</a>
+                      ) : open ? (
+                        <button
+                          type="button"
+                          aria-label={show ? undefined : `Edit ${text}`}
+                          onClick={open}
+                        >
+                          {text}
+                        </button>
+                      ) : (
+                        <span className="list-text">{text}</span>
+                      )}
+                    </div>
                     {badge?.(item)}
                   </div>
                 </td>
@@ -473,7 +475,7 @@ export function Filters<T>({
         if (filter) onChange(filter);
       }}
     >
-      <Group gap="xs">
+      <Group gap={4}>
         {filters.map((filter, i) => {
           const count = items.filter(filter.test).length;
           // The rest would only be noise.
