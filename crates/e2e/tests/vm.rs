@@ -514,10 +514,11 @@ impl Vm {
         vm.stdin.write_all(b"\n").unwrap();
         vm.expect("root@", COMMAND);
         // Input typed while the shell starts can get lost, so repeat until it answers.
+        // Without quotes: if only one of two arrives, the shell never gets out of it.
         let deadline = Instant::now() + COMMAND;
         while !vm.console.lock().unwrap().contains("@@READY") {
             assert!(Instant::now() < deadline, "the shell does not answer");
-            writeln!(vm.stdin, "\ndmesg -n 1; echo '@@'READY").unwrap();
+            writeln!(vm.stdin, "\ndmesg -n 1; echo @@\\READY").unwrap();
             sleep(Duration::from_secs(1));
         }
         vm
