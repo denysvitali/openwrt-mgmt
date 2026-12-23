@@ -1,19 +1,36 @@
+import {
+  Badge,
+  Button,
+  Card,
+  Group,
+  Code as Inline,
+  Loader,
+  NativeSelect,
+  Stack,
+  Text,
+  Timeline,
+} from "@mantine/core";
+import { IconCheck } from "@tabler/icons-react";
 import { type SubmitEvent, useEffect, useId, useState } from "react";
 import type {
   Device,
   EnrollmentToken,
   Site,
 } from "../gen/openwrt_mgmt/portal/v1/portal_pb";
-import "./AddRouter.css";
 import { installCommand } from "./Agent";
 import type { Act } from "./App";
 import * as api from "./api";
-import { Code, Dialog, ErrorNotice, Icon, Key, nameOf, useAction } from "./ui";
+import {
+  Actions,
+  Code,
+  Dialog,
+  ErrorNotice,
+  Key,
+  nameOf,
+  useAction,
+} from "./ui";
 
 const TOKEN_MS = 60 * 60 * 1000;
-
-const focus = (element: HTMLElement | null) =>
-  element?.focus({ preventScroll: true });
 
 /** An open dialog. The device list is polled, `known` tells what is new. */
 export type Adding = {
@@ -94,12 +111,11 @@ export function AddRouter({
 
   if (!created)
     return (
-      <Dialog title="Add router" wide onClose={close}>
-        <form className="add-router-form" onSubmit={createToken}>
-          <label className="field">
-            Site
-            <select
-              className="input"
+      <Dialog title="Add router" onClose={close}>
+        <form onSubmit={createToken}>
+          <Stack>
+            <NativeSelect
+              label="Site"
               required
               value={siteId}
               onChange={(e) => setSiteId(e.target.value)}
@@ -112,31 +128,22 @@ export function AddRouter({
                   {s.name}
                 </option>
               ))}
-            </select>
-          </label>
-          <p className="muted">
-            The router needs a token to join this site. Anyone who has the token
-            can ask to join for one hour, so create it when you are ready to set
-            up the router.
-          </p>
-          {error && <ErrorNotice>{error}</ErrorNotice>}
-          <div className="dialog-actions">
-            <button
-              type="button"
-              className="button"
-              aria-disabled={busy}
-              onClick={close}
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              className="button primary"
-              aria-disabled={busy}
-            >
-              {busy ? "Creating…" : "Create token"}
-            </button>
-          </div>
+            </NativeSelect>
+            <Text size="sm" c="dimmed">
+              The router needs a token to join this site. Anyone who has the
+              token can ask to join for one hour, so create it when you are
+              ready to set up the router.
+            </Text>
+            {error && <ErrorNotice>{error}</ErrorNotice>}
+            <Actions>
+              <Button variant="default" disabled={busy} onClick={close}>
+                Cancel
+              </Button>
+              <Button type="submit" loading={busy}>
+                Create token
+              </Button>
+            </Actions>
+          </Stack>
         </form>
       </Dialog>
     );
@@ -148,139 +155,156 @@ export function AddRouter({
   const approved = found.length > 0 && found.every((d) => d.approved);
 
   return (
-    <Dialog title="Add router" wide onClose={close}>
-      <p className="add-router-lead muted">
-        For the site <strong>{created.site.name}</strong>
-      </p>
-      <ol className="add-router-steps">
-        <li>
-          <h3>Install the agent</h3>
-          <p>
-            The router needs OpenWrt 25.12 and an internet connection. Run this
-            in a shell on it:
-          </p>
-          <Code label="Install command" text={installCommand(latest)} />
-        </li>
-        <li>
-          <h3>Connect it</h3>
-          <p>
-            Run this on the router too. The token in it is shown only once and
-            works until {until}.
-          </p>
-          <Code label="Connect commands" text={commands(created.token)} />
-        </li>
-        <li>
-          <h3>Approve it</h3>
-          <div role="status">
+    <Dialog title={`Add router to ${created.site.name}`} wide onClose={close}>
+      <Timeline
+        active={approved ? 2 : found.length > 0 ? 1 : -1}
+        bulletSize={28}
+        lineWidth={2}
+      >
+        <Timeline.Item bullet="1" title="Install the agent">
+          <Stack gap="xs">
+            <Text size="sm" c="dimmed">
+              The router needs OpenWrt 25.12 and an internet connection. Run
+              this in a shell on it:
+            </Text>
+            <Code label="Install command" text={installCommand(latest)} />
+          </Stack>
+        </Timeline.Item>
+        <Timeline.Item bullet="2" title="Connect it">
+          <Stack gap="xs">
+            <Text size="sm" c="dimmed">
+              Run this on the router too. The token in it is shown only once and
+              works until {until}.
+            </Text>
+            <Code label="Connect commands" text={commands(created.token)} />
+          </Stack>
+        </Timeline.Item>
+        <Timeline.Item
+          bullet={approved ? <IconCheck size={16} /> : "3"}
+          title="Approve it"
+        >
+          <Stack gap="xs">
+            <div role="status">
+              {waiting && (
+                <Group gap="xs">
+                  <Loader size="xs" />
+                  <Text size="sm">Waiting for the router…</Text>
+                </Group>
+              )}
+              {found.length > 0 && !approved && (
+                <Text size="sm">
+                  A new router asks to join. Approve it if it is yours.
+                </Text>
+              )}
+              {approved && (
+                <Text size="sm">
+                  You are all set. If the router already has its own Wi-Fi and
+                  networks, you can bring them to the site.
+                </Text>
+              )}
+              {expired && found.length === 0 && (
+                <Text size="sm">
+                  The token has expired and no router has joined.
+                </Text>
+              )}
+            </div>
             {waiting && (
-              <p className="add-router-status">
-                <span className="add-router-pulse" />
-                Waiting for the router…
-              </p>
+              <Text size="sm" c="dimmed">
+                It shows up here a few seconds after the commands ran. If it
+                does not, run <Inline>logread -e openwrt-mgmt</Inline> on the
+                router to see why.
+              </Text>
             )}
-            {found.length > 0 && !approved && (
-              <p>A new router asks to join. Approve it if it is yours.</p>
-            )}
-            {approved && (
-              <p className="add-router-status good">
-                <Icon name="check" />
-                Approved. You are all set.
-              </p>
-            )}
-            {expired && found.length === 0 && (
-              <p>The token has expired and no router has joined.</p>
-            )}
-          </div>
-          {waiting && (
-            <p className="muted">
-              It shows up here a few seconds after the commands ran. If it does
-              not, run <code>logread -e openwrt-mgmt</code> on the router to see
-              why.
-            </p>
-          )}
-          {found.map((device) => (
-            <Found key={device.id} device={device} act={act} />
-          ))}
-        </li>
-      </ol>
+            {found.map((device) => (
+              <Found
+                key={device.id}
+                device={device}
+                act={act}
+                onOpen={() => setAdding(undefined)}
+              />
+            ))}
+          </Stack>
+        </Timeline.Item>
+      </Timeline>
       {confirming ? (
-        <div className="add-router-confirm">
-          <p id="add-router-confirm">
+        <Actions>
+          <Text id="add-router-confirm" size="sm" flex="1 1 300px">
             <strong>Close before the router has joined?</strong> You cannot see
             these commands again. If you already ran them, the router still
             shows up under Routers.
-          </p>
-          <div className="dialog-actions">
-            <button
-              type="button"
-              className="button"
-              onClick={() => setAdding(undefined)}
-            >
-              Close anyway
-            </button>
-            <button
-              type="button"
-              className="button primary"
-              aria-describedby="add-router-confirm"
-              ref={focus}
-              onClick={() => setConfirming(false)}
-            >
-              Keep open
-            </button>
-          </div>
-        </div>
-      ) : (
-        <div className="dialog-actions">
-          {expired && found.length === 0 && (
-            <button
-              type="button"
-              className="button primary"
-              onClick={() => setAdding({ site })}
-            >
-              Start again
-            </button>
-          )}
-          <button
-            type="button"
-            className={approved ? "button primary" : "button"}
-            onClick={close}
+          </Text>
+          <Button variant="default" onClick={() => setAdding(undefined)}>
+            Close anyway
+          </Button>
+          <Button
+            aria-describedby="add-router-confirm"
+            autoFocus
+            onClick={() => setConfirming(false)}
           >
+            Keep open
+          </Button>
+        </Actions>
+      ) : (
+        <Actions>
+          {expired && found.length === 0 && (
+            <Button onClick={() => setAdding({ site })}>Start again</Button>
+          )}
+          <Button variant="default" onClick={close}>
             {approved ? "Done" : "Close"}
-          </button>
-        </div>
+          </Button>
+        </Actions>
       )}
     </Dialog>
   );
 }
 
-function Found({ device, act }: { device: Device; act: Act }) {
+function Found({
+  device,
+  act,
+  onOpen,
+}: {
+  device: Device;
+  act: Act;
+  onOpen: () => void;
+}) {
   const { busy, error, run } = useAction();
   const keyId = useId();
   return (
-    <div className="add-router-found">
-      <div>
-        <strong>{nameOf(device)}</strong>
-        {device.model && <p>{device.model}</p>}
-        <p>
-          Key <Key id={keyId} value={device.fingerprint} />
-        </p>
-      </div>
-      {device.approved ? (
-        <span className="badge good">Approved</span>
-      ) : (
-        <button
-          type="button"
-          className="button primary"
-          aria-disabled={busy}
-          aria-label={`Approve ${nameOf(device)}`}
-          aria-describedby={keyId}
-          onClick={() => run(() => act(() => api.approve(device.id)))}
-        >
-          {busy ? "Approving…" : "Approve"}
-        </button>
-      )}
+    <Card padding="md" radius="md">
+      <Group justify="space-between">
+        <div>
+          <Group gap="xs">
+            <Text fw={650}>{nameOf(device)}</Text>
+            {device.approved && <Badge color="green">Approved</Badge>}
+          </Group>
+          <Text size="sm" c="dimmed">
+            {device.model}
+          </Text>
+          <Text size="sm" component="div">
+            Key <Key id={keyId} value={device.fingerprint} />
+          </Text>
+        </div>
+        {device.approved ? (
+          <Button
+            component="a"
+            href={`#routers/${device.id}/import`}
+            onClick={onOpen}
+          >
+            Import its config
+          </Button>
+        ) : (
+          <Button
+            loading={busy}
+            aria-label={`Approve ${nameOf(device)}`}
+            aria-describedby={keyId}
+            onClick={() => run(() => act(() => api.approve(device.id)))}
+          >
+            Approve
+          </Button>
+        )}
+      </Group>
       {error && <ErrorNotice>{error}</ErrorNotice>}
-    </div>
+    </Card>
   );
 }
 

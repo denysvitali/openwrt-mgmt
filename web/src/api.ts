@@ -13,6 +13,8 @@ import {
   CreatedApiKeySchema,
   DeviceDetailSchema,
   EnrollmentTokenSchema,
+  ImportRequestSchema,
+  ImportSchema,
   LoginRequestSchema,
   MembersSchema,
   MetricsSchema,
@@ -41,7 +43,7 @@ async function send(method: string, path: string, body?: Uint8Array) {
     method,
     headers: org ? { org: String(org) } : {},
     body: body as BodyInit | undefined,
-    signal: AbortSignal.timeout(15_000),
+    signal: AbortSignal.timeout(20_000),
   }).catch(() => {
     throw new Error("Cannot reach the server");
   });
@@ -127,6 +129,17 @@ export const saveDevice = (
     "PUT",
     `devices/${id}/settings`,
     toBinary(DeviceSettingsSchema, settings),
+  );
+
+/** What the router has that could belong to its site. */
+export const importable = async (device: bigint) =>
+  read(ImportSchema, await send("GET", `devices/${device}/import`));
+
+export const importToSite = (device: bigint, keys: string[]) =>
+  send(
+    "POST",
+    `devices/${device}/import`,
+    toBinary(ImportRequestSchema, create(ImportRequestSchema, { keys })),
   );
 
 export const cancel = (device: bigint) =>

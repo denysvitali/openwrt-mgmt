@@ -95,9 +95,33 @@ The agent touches only sections it created or that an admin explicitly adopted. 
 Drift is computed on owned sections only. Local edits are shown in the portal, never silently overwritten.
 Dropping a created section deletes it; dropping an adopted one leaves it in place.
 
-The server creates only sections named `mg...`, and adopts only radios. `lan` and `wan` stay out of its hands: an extra network is a
+For a site, the server creates only sections named `mg...`, and adopts only radios. `lan` and `wan` stay out of its hands: an extra network is a
 bridge of its own on a VLAN of the LAN device. A radio that gets turned on would also bring up dormant networks such as the default
 open "OpenWrt" one, so those are adopted too, and turned off.
+
+### Changing a router's own config
+
+Everything else a router has is changed by an admin, one router at a time. `DeviceSettings.edits` names a section and only the options
+to change, so what someone sets up in LuCI next to them stays. They become `patch` and `remove` sections in a revision, with the same
+review, test and rollback as anything else.
+
+- Most firewall sections have no name. The router finds them by a hash of their content and gives them one (`mgx...`). If the content
+  changed since, the edit is refused and the admin has to look again.
+- An edit that is dropped leaves the value on the router. The server does not know what was there before.
+- Reports contain the config, but options outside the policy, and passwords, only by name. The hash the portal gets leaves them out too, so
+  that nobody can use it to guess a password.
+
+### Importing
+
+A new router often has a config that should become the site's. Importing moves its Wi-Fi, networks and fixed addresses to the site, and adds edits that
+turn off the router's own ones. Both arrive in one revision, so the Wi-Fi is never there twice or not at all. What the site has already wins.
+The router sends its Wi-Fi passwords only when asked during an import, never in reports.
+
+### Tailscale
+
+Part of a revision, but set up after the revision is confirmed, because installing it takes longer than a rollback may wait. It has a
+guard of its own: after each change, a new connection to the server has to work, or it is turned off. The same happens at boot after a
+power cut in the middle, and once if the server is gone for 10 minutes. It never takes DNS or an exit node from the tailnet, and never offers a shell.
 
 ### Rolling out
 
@@ -123,7 +147,7 @@ Unless an admin asks for it, one router goes first. The others follow once any r
 Every table carries `org_id`. A request is about one org, and handlers only get ids as `SiteId` and `DeviceId`, which check that
 the thing belongs to it. Queries for lists filter by org themselves. Updates of one org do not wait for or fail with another's.
 
-- `site.settings` and `device.settings` are protobuf messages (`settings.proto`), always edited as a whole. That one is stored, so it is additive only.
+- `site.settings` and `device.sealed_settings` are protobuf messages (`settings.proto`), encrypted and always edited as a whole. They are stored, so changes are additive only. `device.settings` is what older versions saved.
 - `revision`: immutable rendered config per device, with its state. Doubles as the audit log.
 - `device`: applied and failed revision, last seen, model, OpenWrt version, and its radios and LAN as last reported.
 - Clients and leases are kept in memory for connected routers only.
@@ -139,7 +163,7 @@ current values for alerts.
 
 A React app in TypeScript, built with Vite and included in the server binary, so there is still one thing to deploy.
 Its API is protobuf over plain HTTP: one schema gives both sides their types. The page polls every few seconds.
-No router, state or component library so far. People log in with Google, or with one password if that is not set up.
+Mantine draws it, with charts of our own and no other library for routes or state. On phones, the navigation is at the bottom and dialogs fill the screen. People log in with Google, or with one password if that is not set up.
 
 ### Access
 
@@ -155,9 +179,10 @@ No router, state or component library so far. People log in with Google, or with
 
 A compromised server can reconfigure every router, so limit what it can ask for:
 
-- No remote shell and no arbitrary exec in the protocol.
+- No remote shell and no arbitrary exec in the protocol. Tailscale is the one thing it can have installed, from OpenWrt's own repositories.
+- It could still open the firewall, ask for Wi-Fi passwords, or bring routers into a tailnet of its own. That is the price of managing these.
 - The agent has its own allowlist of UCI packages **and options**. Some UCI options run scripts (firewall includes, for example), so a package allowlist alone is not enough.
-- Site settings and revisions contain Wi-Fi keys. They are encrypted, with `ENCRYPTION_KEY` held outside the database, and the portal never gets the keys back, not even in diffs.
+- Settings and revisions contain passwords and keys. They are encrypted, with `ENCRYPTION_KEY` held outside the database, and the portal never gets the keys back, not even in diffs.
 - Agents get new versions from this repository's releases, not from the server. Signing the packages would also protect against someone with access to the releases.
 
 ## Phases
@@ -185,6 +210,9 @@ Status: done, with charts of the last 30 days. Alerts are left to Prometheus.
 
 **5. More users.** OIDC, roles per org/site, org UI, backup/restore drill, threat-model review.
 Status: Google login, orgs, roles and API keys work. Left: roles per site, the restore drill.
+
+**6. The whole router.** Its state and config, changes to it, import into a site, Tailscale.
+Status: works on the VM, including the installation of Tailscale. Left: a real router, and a login to a real tailnet.
 
 **Not now:** firmware upgrades (later through `owut`), WireGuard mesh, RADIUS, captive portal, topology map, OpenWISP import.
 

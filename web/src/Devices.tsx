@@ -1,32 +1,57 @@
+import {
+  Badge,
+  Button,
+  Card,
+  Center,
+  Chip,
+  EmptyState,
+  Group,
+  NativeSelect,
+  Progress,
+  SimpleGrid,
+  Stack,
+  Text,
+  TextInput,
+  ThemeIcon,
+  Title,
+} from "@mantine/core";
+import {
+  IconAlertTriangle,
+  IconCheck,
+  IconMapPin,
+  IconPlus,
+  IconRouter,
+  IconSearch,
+} from "@tabler/icons-react";
 import { useId, useRef, useState } from "react";
 import {
   AgentUpdate,
   type Device,
   type Site,
-  type Summary,
 } from "../gen/openwrt_mgmt/portal/v1/portal_pb";
 import { AgentBadge } from "./Agent";
 import type { Act } from "./App";
 import * as api from "./api";
-import "./Devices.css";
-import { bitRate, percent } from "./format";
-import { ConfigBadge } from "./Review";
-import { Dialog, ErrorNotice, Icon, Key, nameOf, useAction } from "./ui";
+import { ago, bitRate, percent } from "./format";
+import { ConfigBadge, needsReview } from "./Review";
+import {
+  ErrorNotice,
+  FormDialog,
+  Header,
+  Key,
+  nameOf,
+  Section,
+  useAction,
+} from "./ui";
 
-const ALL = { label: "All", tone: "", test: (_: Device) => true };
+const ALL = { label: "All", test: (_: Device) => true };
 const FILTERS = [
   ALL,
-  { label: "Online", tone: "good", test: (d: Device) => d.online },
-  { label: "Offline", tone: "bad", test: (d: Device) => !d.online },
-  { label: "Needs update", tone: "warn", test: (d: Device) => d.vulnerable },
+  { label: "Online", test: (d: Device) => d.online },
+  { label: "Offline", test: (d: Device) => !d.online },
+  { label: "To review", test: needsReview },
+  { label: "Needs update", test: (d: Device) => d.vulnerable },
 ];
-
-function ago(seconds: number) {
-  if (seconds < 120) return "less than 2 minutes ago";
-  if (seconds < 7200) return `${Math.floor(seconds / 60)} minutes ago`;
-  if (seconds < 172_800) return `${Math.floor(seconds / 3600)} hours ago`;
-  return `${Math.floor(seconds / 86_400)} days ago`;
-}
 
 function matches(device: Device, search: string) {
   const text = search.trim().toLowerCase();
@@ -52,7 +77,7 @@ export function Devices({
   const [search, setSearch] = useState("");
   const [chosenSite, setSite] = useState("");
   // An id, so the dialog goes away with its router, whoever removed it.
-  const [removing, setRemoving] = useState<bigint>();
+  const [rejecting, setRejecting] = useState<bigint>();
   const searchInput = useRef<HTMLInputElement>(null);
 
   const pending = devices.filter((d) => !d.approved);
@@ -62,181 +87,162 @@ export function Devices({
     (d) => (!site || d.site === site) && matches(d, search),
   );
   const shown = found.filter(filter.test);
-  const target = devices.find((d) => d.id === removing);
-  function clear() {
-    setFilter(ALL);
-    setSearch("");
-    setSite("");
-    searchInput.current?.focus();
-  }
+  const target = pending.find((d) => d.id === rejecting);
+  const online = approved.filter((d) => d.online).length;
+  const add = (
+    <Button
+      className="edits"
+      leftSection={<IconPlus size={18} />}
+      onClick={onAddRouter}
+    >
+      Add router
+    </Button>
+  );
 
   return (
-    <div className="devices">
-      <header className="devices-header">
-        <h1>Routers</h1>
-        {devices.length > 0 && (
-          <button
-            type="button"
-            className="button primary edits"
-            onClick={onAddRouter}
-          >
-            <Icon name="plus" />
-            Add router
-          </button>
-        )}
-      </header>
+    <>
+      <Header
+        title="Routers"
+        about={
+          approved.length > 0 &&
+          (online === approved.length
+            ? "Everything is online"
+            : `${online} of ${approved.length} online`)
+        }
+      >
+        {devices.length > 0 && add}
+      </Header>
 
       {pending.length > 0 && (
-        <section
-          className="card devices-pending"
-          aria-labelledby="devices-pending"
+        <Section
+          title={
+            <Group gap="xs">
+              Waiting for approval
+              <Badge color="orange">{pending.length}</Badge>
+            </Group>
+          }
+          about="Approve only routers that you added yourself."
         >
-          <header>
-            <h2 id="devices-pending">Waiting for approval</h2>
-            <span className="badge warn">{pending.length}</span>
-            <p className="muted">
-              Approve only routers that you added yourself.
-            </p>
-          </header>
-          <ul>
+          <ul className="rows">
             {pending.map((device) => (
               <Pending
                 key={device.id}
                 device={device}
                 act={act}
-                onReject={() => setRemoving(device.id)}
+                onReject={() => setRejecting(device.id)}
               />
             ))}
           </ul>
-        </section>
+        </Section>
       )}
 
       {devices.length === 0 && (
-        <div className="card empty">
-          <Icon name={sites.length ? "router" : "site"} />
-          <h2>{sites.length ? "No routers yet" : "Add a site first"}</h2>
-          <p>
-            {sites.length
-              ? "Add your first router to see its status here."
-              : "A site is a place with routers, such as your home. Every router belongs to one."}
-          </p>
-          {sites.length ? (
-            <button
-              type="button"
-              className="button primary edits"
-              onClick={onAddRouter}
-            >
-              <Icon name="plus" />
-              Add router
-            </button>
-          ) : (
-            <a className="button primary" href="#sites">
-              Go to sites
-            </a>
-          )}
-        </div>
+        <Card>
+          <EmptyState
+            icon={sites.length ? <IconRouter /> : <IconMapPin />}
+            title={sites.length ? "No routers yet" : "Add a site first"}
+            description={
+              sites.length
+                ? "Add your first router to see its status here."
+                : "A site is a place with routers, such as your home. Every router belongs to one."
+            }
+          >
+            <EmptyState.Actions>
+              {sites.length ? (
+                add
+              ) : (
+                <Button component="a" href="#sites">
+                  Go to sites
+                </Button>
+              )}
+            </EmptyState.Actions>
+          </EmptyState>
+        </Card>
       )}
 
       {approved.length > 0 && (
-        <section className="card devices-list" aria-label="Approved routers">
-          <div className="devices-toolbar">
-            <fieldset className="devices-filters">
-              <legend className="visually-hidden">Filter by status</legend>
-              {FILTERS.map((f) => {
-                const count = found.filter(f.test).length;
-                return (
-                  <button
-                    key={f.label}
-                    type="button"
-                    aria-pressed={f === filter}
-                    onClick={() => setFilter(f)}
-                  >
-                    {f.label}{" "}
-                    <span className={`devices-count ${count ? f.tone : ""}`}>
-                      {count}
-                    </span>
-                  </button>
-                );
-              })}
-            </fieldset>
-            <div className="devices-search">
-              <Icon name="search" />
-              <input
+        <>
+          <Stack gap="sm">
+            <Group gap="sm">
+              <TextInput
                 ref={searchInput}
                 type="search"
-                className="input"
+                flex="1 1 200px"
+                leftSection={<IconSearch size={18} />}
                 aria-label="Search by name, model, key or target"
                 placeholder="Search routers"
                 value={search}
                 onChange={(event) => setSearch(event.target.value)}
               />
-            </div>
-            {sites.length > 1 && (
-              <select
-                className="input devices-site"
-                aria-label="Site"
-                value={site}
-                onChange={(event) => setSite(event.target.value)}
-              >
-                <option value="">All sites</option>
-                {sites.map((s) => (
-                  // Without a value, repeated spaces in the name would be lost.
-                  <option key={s.id} value={s.name}>
-                    {s.name}
-                  </option>
-                ))}
-              </select>
-            )}
-          </div>
-          <p className="visually-hidden" role="status">
-            {shown.length} of {approved.length} routers shown
-          </p>
+              {sites.length > 1 && (
+                <NativeSelect
+                  aria-label="Site"
+                  value={site}
+                  onChange={(event) => setSite(event.target.value)}
+                  data={[
+                    { value: "", label: "All sites" },
+                    ...sites.map((s) => ({ value: s.name, label: s.name })),
+                  ]}
+                />
+              )}
+            </Group>
+            <Chip.Group
+              value={filter.label}
+              onChange={(label) =>
+                setFilter(FILTERS.find((f) => f.label === label) ?? ALL)
+              }
+            >
+              <Group gap="xs">
+                {FILTERS.map((f) => {
+                  const count = found.filter(f.test).length;
+                  // The rest would only be noise.
+                  if (!count && f !== ALL && f !== filter) return null;
+                  return (
+                    <Chip key={f.label} value={f.label} size="sm">
+                      {f.label} {count}
+                    </Chip>
+                  );
+                })}
+              </Group>
+            </Chip.Group>
+          </Stack>
           {shown.length > 0 ? (
-            <table className="devices-table">
-              <thead>
-                <tr>
-                  <th>Router</th>
-                  <th>Status</th>
-                  <th>Site</th>
-                  <th>OpenWrt</th>
-                  <th>Agent</th>
-                  <th>Key</th>
-                  <th>
-                    <span className="visually-hidden">Actions</span>
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                {shown.map((device) => (
-                  <Row
-                    key={device.id}
-                    device={device}
-                    onRemove={() => setRemoving(device.id)}
-                  />
-                ))}
-              </tbody>
-            </table>
+            <SimpleGrid cols={{ base: 1, md: 2, xl: 3 }}>
+              {shown.map((device) => (
+                <RouterCard key={device.id} device={device} />
+              ))}
+            </SimpleGrid>
           ) : (
-            <div className="empty">
-              <Icon name="search" />
-              <h2>No matching routers</h2>
-              <button type="button" className="button" onClick={clear}>
-                Clear filters
-              </button>
-            </div>
+            <Card>
+              <EmptyState icon={<IconSearch />} title="No matching routers">
+                <EmptyState.Actions>
+                  <Button
+                    variant="default"
+                    onClick={() => {
+                      setFilter(ALL);
+                      setSearch("");
+                      setSite("");
+                      searchInput.current?.focus();
+                    }}
+                  >
+                    Clear filters
+                  </Button>
+                </EmptyState.Actions>
+              </EmptyState>
+            </Card>
           )}
-        </section>
+        </>
       )}
 
       {target && (
-        <Remove
+        <RemoveRouter
           key={target.id}
           device={target}
           act={act}
-          onClose={() => setRemoving(undefined)}
+          onClose={() => setRejecting(undefined)}
         />
       )}
-    </div>
+    </>
   );
 }
 
@@ -253,126 +259,155 @@ function Pending({
   const name = nameOf(device);
   const keyId = useId();
   return (
-    <li>
-      <div>
-        <strong>{name}</strong>
-        <p className="muted">{device.model || "Unknown model"}</p>
+    <li style={{ flexWrap: "wrap" }}>
+      <div className="row-main" style={{ flexBasis: 240 }}>
+        <Text fw={550}>{name}</Text>
+        <div className="row-facts">
+          <span>{device.model || "Unknown model"}</span>
+          <span>{device.site}</span>
+          <Key id={keyId} value={device.fingerprint} />
+        </div>
       </div>
-      <dl>
-        <div>
-          <dt>Site</dt>
-          <dd>{device.site}</dd>
-        </div>
-        <div>
-          <dt>Key</dt>
-          <dd className="devices-pending-key">
-            <Key id={keyId} value={device.fingerprint} />
-          </dd>
-        </div>
-      </dl>
-      <div className="devices-actions edits">
-        <button
-          type="button"
-          className="button"
+      <Group className="edits" gap="xs">
+        <Button
+          variant="default"
           aria-label={`Reject ${name}`}
           aria-describedby={keyId}
-          aria-disabled={busy}
-          onClick={() => busy || onReject()}
+          disabled={busy}
+          onClick={onReject}
         >
           Reject
-        </button>
-        <button
-          type="button"
-          className="button primary"
+        </Button>
+        <Button
+          leftSection={<IconCheck size={18} />}
           aria-label={`Approve ${name}`}
           aria-describedby={keyId}
-          aria-disabled={busy}
+          loading={busy}
           onClick={() => run(() => act(() => api.approve(device.id)))}
         >
-          <Icon name="check" />
           Approve
-        </button>
-      </div>
+        </Button>
+      </Group>
       {error && <ErrorNotice>{error}</ErrorNotice>}
     </li>
   );
 }
 
-function Row({ device, onRemove }: { device: Device; onRemove: () => void }) {
+export const OnlineBadge = ({ device }: { device: Device }) => (
+  <Badge variant="dot" color={device.online ? "green" : "red"}>
+    {device.online ? "Online" : "Offline"}
+  </Badge>
+);
+
+function RouterCard({ device }: { device: Device }) {
+  const { summary } = device;
   return (
-    <tr className={device.online ? undefined : "devices-offline"}>
-      <td>
-        <a href={`#routers/${device.id}`}>{nameOf(device)}</a>
-        <small>{device.model || "Unknown model"}</small>
-        {device.summary && <Facts summary={device.summary} />}
-      </td>
-      <td>
-        <span className={`badge dot ${device.online ? "good" : "bad"}`}>
-          {device.online ? "Online" : "Offline"}
-        </span>
-        {device.agentUpdate !== AgentUpdate.MANUAL && (
-          <ConfigBadge device={device} />
-        )}
-        <AgentBadge device={device} />
-        {!device.online && <small>Seen {ago(device.secondsSinceSeen)}</small>}
-      </td>
-      <td data-label="Site">
-        <a href={`#sites/${device.siteId}`}>{device.site}</a>
-      </td>
-      <td data-label="OpenWrt">
-        {device.openwrtRelease || "Unknown"}
-        <small>{device.openwrtTarget}</small>
-        {device.vulnerable && (
-          <div className="devices-vulnerable">
-            <span className="badge warn">
-              <Icon name="alert" />
-              Needs update
-            </span>
-            <small>Security hole, fixed in 25.12.7</small>
+    <Card
+      component="a"
+      href={`#routers/${device.id}`}
+      className="link-card"
+      aria-label={nameOf(device)}
+    >
+      <Stack gap="md" h="100%">
+        <Group wrap="nowrap" align="flex-start" gap="sm">
+          <ThemeIcon
+            variant="light"
+            size="xl"
+            color={device.online ? "brand" : "gray"}
+          >
+            <IconRouter size={24} />
+          </ThemeIcon>
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <Title order={2} size="h5" lineClamp={1}>
+              {nameOf(device)}
+            </Title>
+            <Text size="sm" c="dimmed" lineClamp={1}>
+              {device.model || "Unknown model"}
+            </Text>
           </div>
+          <OnlineBadge device={device} />
+        </Group>
+        {summary ? (
+          <>
+            <SimpleGrid cols={2}>
+              <Meter label="Processor" value={summary.cpu} />
+              <Meter
+                label="Memory"
+                value={summary.memoryUsed / summary.memoryTotal}
+              />
+            </SimpleGrid>
+            <Group justify="space-between" gap="xs">
+              <Text size="sm" c="dimmed">
+                {summary.wifiClients} Wi-Fi{" "}
+                {summary.wifiClients === 1 ? "client" : "clients"}
+              </Text>
+              {summary.receivedPerSec !== undefined && (
+                <Text size="sm" c="dimmed">
+                  ↓ {bitRate(summary.receivedPerSec)}
+                  {"  "}↑ {bitRate(summary.sentPerSec ?? 0)}
+                </Text>
+              )}
+            </Group>
+          </>
+        ) : (
+          <Text size="sm" c="dimmed">
+            {device.online
+              ? "Nothing was measured yet"
+              : `Seen ${ago(device.secondsSinceSeen)}`}
+          </Text>
         )}
-      </td>
-      <td data-label="Agent">{device.agentVersion || "Unknown"}</td>
-      <td data-label="Key">
-        <Key value={device.fingerprint} />
-      </td>
-      <td>
-        <button
-          type="button"
-          className="button ghost square edits"
-          aria-label={`Remove ${nameOf(device)}`}
-          title="Remove"
-          onClick={onRemove}
-        >
-          <Icon name="trash" />
-        </button>
-      </td>
-    </tr>
+        <Group gap="xs" mt="auto">
+          <Badge color="gray" leftSection={<IconMapPin size={12} />}>
+            {device.site}
+          </Badge>
+          <Badge color="gray">OpenWrt {device.openwrtRelease || "?"}</Badge>
+          {device.vulnerable && <Vulnerable />}
+          {device.agentUpdate !== AgentUpdate.MANUAL && (
+            <ConfigBadge device={device} />
+          )}
+          <AgentBadge device={device} />
+        </Group>
+      </Stack>
+    </Card>
   );
 }
 
-function Facts({ summary }: { summary: Summary }) {
-  const { cpu, temperature, receivedPerSec, sentPerSec } = summary;
-  const facts = [
-    cpu !== undefined && `CPU ${percent(cpu)}`,
-    `Memory ${percent(summary.memoryUsed / summary.memoryTotal)}`,
-    temperature !== undefined && `${Math.round(temperature)} °C`,
-    `${summary.wifiClients} Wi-Fi ${summary.wifiClients === 1 ? "client" : "clients"}`,
-    receivedPerSec !== undefined && `↓ ${bitRate(receivedPerSec)}`,
-    sentPerSec !== undefined && `↑ ${bitRate(sentPerSec)}`,
-  ];
+export const Vulnerable = () => (
+  <Badge
+    color="orange"
+    leftSection={<IconAlertTriangle size={12} />}
+    title="Security hole in the web interface, fixed in 25.12.7"
+  >
+    Update OpenWrt to 25.12.7
+  </Badge>
+);
+
+/** Turns to a warning color when there is little left. */
+export const strain = (value: number) =>
+  value > 0.9 ? "red" : value > 0.75 ? "orange" : "brand";
+
+function Meter({ label, value }: { label: string; value?: number }) {
   return (
-    <small className="devices-facts">
-      {facts
-        .filter((fact) => fact !== false)
-        .map((fact) => (
-          <span key={fact}>{fact}</span>
-        ))}
-    </small>
+    <div>
+      <Group justify="space-between" mb={4}>
+        <Text size="xs" c="dimmed">
+          {label}
+        </Text>
+        <Text size="xs" fw={550}>
+          {value === undefined ? "–" : percent(value)}
+        </Text>
+      </Group>
+      <Progress
+        aria-label={label}
+        size="sm"
+        value={(value ?? 0) * 100}
+        color={strain(value ?? 0)}
+      />
+    </div>
   );
 }
 
-function Remove({
+export function RemoveRouter({
   device,
   act,
   onClose,
@@ -381,42 +416,28 @@ function Remove({
   act: Act;
   onClose: () => void;
 }) {
-  const { busy, error, run } = useAction();
   const verb = device.approved ? "Remove" : "Reject";
-  const close = () => busy || onClose();
-  async function remove() {
-    if (await run(() => act(() => api.remove(device.id)))) onClose();
-  }
   return (
-    <Dialog title={`${verb} router?`} onClose={close}>
-      <div className="devices-target">
-        <strong>{nameOf(device)}</strong>
-        <p className="muted">{device.site}</p>
-        <Key value={device.fingerprint} />
-      </div>
-      <p>
+    <FormDialog
+      title={`${verb} router?`}
+      save={`${verb} router`}
+      danger
+      act={act}
+      action={() => api.remove(device.id)}
+      onClose={onClose}
+      onSaved={onClose}
+    >
+      <Center>
+        <Stack gap={4} align="center">
+          <Text fw={650}>{nameOf(device)}</Text>
+          <Text c="dimmed">{device.site}</Text>
+          <Key value={device.fingerprint} />
+        </Stack>
+      </Center>
+      <Text>
         The router keeps its current config. To manage it here again, you have
         to add it with a new token.
-      </p>
-      {error && <ErrorNotice>{error}</ErrorNotice>}
-      <div className="dialog-actions">
-        <button
-          type="button"
-          className="button"
-          aria-disabled={busy}
-          onClick={close}
-        >
-          Cancel
-        </button>
-        <button
-          type="button"
-          className="button danger"
-          aria-disabled={busy}
-          onClick={remove}
-        >
-          {verb} router
-        </button>
-      </div>
-    </Dialog>
+      </Text>
+    </FormDialog>
   );
 }

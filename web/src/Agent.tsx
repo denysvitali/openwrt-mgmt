@@ -1,3 +1,13 @@
+import {
+  Alert,
+  Badge,
+  Button,
+  Group,
+  Progress,
+  Stack,
+  Text,
+} from "@mantine/core";
+import { IconCheck, IconDownload } from "@tabler/icons-react";
 import { useState } from "react";
 import {
   AgentUpdate,
@@ -6,8 +16,7 @@ import {
 } from "../gen/openwrt_mgmt/portal/v1/portal_pb";
 import type { Act } from "./App";
 import * as api from "./api";
-import "./Agent.css";
-import { Code, ErrorNotice, Icon, useAction } from "./ui";
+import { Code, ErrorNotice, useAction } from "./ui";
 
 const RELEASES = "https://github.com/denysvitali/openwrt-mgmt/releases";
 
@@ -17,16 +26,16 @@ export const installCommand = (version: string) =>
 
 const BADGES = {
   [AgentUpdate.UNSPECIFIED]: undefined,
-  [AgentUpdate.AVAILABLE]: ["", "Agent update available"],
-  [AgentUpdate.MANUAL]: ["warn", "Update the agent"],
-  [AgentUpdate.REQUESTED]: ["", "Agent update waiting"],
-  [AgentUpdate.RUNNING]: ["", "Updating the agent…"],
-  [AgentUpdate.FAILED]: ["bad", "Agent update failed"],
+  [AgentUpdate.AVAILABLE]: ["blue", "Agent update available"],
+  [AgentUpdate.MANUAL]: ["orange", "Update the agent"],
+  [AgentUpdate.REQUESTED]: ["gray", "Agent update waiting"],
+  [AgentUpdate.RUNNING]: ["blue", "Updating the agent…"],
+  [AgentUpdate.FAILED]: ["red", "Agent update failed"],
 };
 
 export function AgentBadge({ device }: { device: Device }) {
   const badge = BADGES[device.agentUpdate];
-  return badge && <span className={`badge ${badge[0]}`}>{badge[1]}</span>;
+  return badge && <Badge color={badge[0]}>{badge[1]}</Badge>;
 }
 
 const STEPS = {
@@ -38,27 +47,21 @@ const STEPS = {
 };
 const LAST = AgentUpdateStep.RESTARTING;
 
-function Progress({ step }: { step: AgentUpdateStep }) {
+function Steps({ step }: { step: AgentUpdateStep }) {
   const known = step !== AgentUpdateStep.UNSPECIFIED;
   return (
-    <div className="agent-progress">
-      <p role="status">
+    <Stack gap={6}>
+      <Text size="sm" role="status">
         {STEPS[step]}
-        {known && (
-          <span className="muted">
-            {" "}
-            (step {step} of {LAST})
-          </span>
-        )}
-      </p>
-      <progress
+        {known && ` (step ${step} of ${LAST})`}
+      </Text>
+      <Progress
         aria-label="Agent update"
-        max={LAST}
-        // Half a step ahead: the current one is under way. Without a value, it
-        // shows that something happens, but not how far it is.
-        value={known ? step - 0.5 : undefined}
+        // Half a step ahead: the current one is under way.
+        value={known ? ((step - 0.5) / LAST) * 100 : 100}
+        animated
       />
-    </div>
+    </Stack>
   );
 }
 
@@ -79,52 +82,49 @@ export function AgentNotice({
   if (agentUpdate === AgentUpdate.UNSPECIFIED)
     return (
       wasRunning && (
-        <div className="card agent-done" role="status">
-          <Icon name="check" />
+        <Alert color="green" icon={<IconCheck size={20} />} role="status">
           The agent was updated to {agentVersion}.
-        </div>
+        </Alert>
       )
     );
   const canStart = [AgentUpdate.AVAILABLE, AgentUpdate.FAILED].includes(
     agentUpdate,
   );
+  const [color, title] = BADGES[agentUpdate] ?? [];
   return (
-    <div className="card detail-banner">
-      <div>
-        <p>
-          <AgentBadge device={device} /> From {agentVersion || "an old version"}{" "}
-          to {latest}.{" "}
+    <Alert color={color} title={title} icon={<IconDownload size={20} />}>
+      <Stack gap="sm">
+        <Text size="sm">
+          From {agentVersion || "an old version"} to {latest}.{" "}
           {agentUpdate === AgentUpdate.FAILED &&
             `The router still has the old version: ${agentUpdateMessage}`}
           {agentUpdate === AgentUpdate.RUNNING &&
             "The router goes back to the old version if the new one does not work."}
           {agentUpdate === AgentUpdate.REQUESTED &&
             "It starts once the router is online."}
-        </p>
+          {agentUpdate === AgentUpdate.MANUAL &&
+            "This version cannot update itself yet. Run this on the router once. Its settings stay, and from then on it updates from here."}
+        </Text>
         {agentUpdate === AgentUpdate.RUNNING && (
-          <Progress step={device.agentUpdateStep} />
+          <Steps step={device.agentUpdateStep} />
         )}
         {agentUpdate === AgentUpdate.MANUAL && (
-          <>
-            <p>
-              This version cannot update itself yet. Run this on the router
-              once. Its settings stay, and from then on it updates from here.
-            </p>
-            <Code label="Update command" text={installCommand(latest)} />
-          </>
+          <Code label="Update command" text={installCommand(latest)} />
         )}
         {error && <ErrorNotice>{error}</ErrorNotice>}
-      </div>
-      {canStart && (
-        <button
-          type="button"
-          className="button primary edits"
-          aria-disabled={busy}
-          onClick={() => run(() => act(() => api.updateAgent(device.id)))}
-        >
-          {agentUpdate === AgentUpdate.FAILED ? "Try again" : "Update now"}
-        </button>
-      )}
-    </div>
+        {canStart && (
+          <Group>
+            <Button
+              className="edits"
+              size="xs"
+              loading={busy}
+              onClick={() => run(() => act(() => api.updateAgent(device.id)))}
+            >
+              {agentUpdate === AgentUpdate.FAILED ? "Try again" : "Update now"}
+            </Button>
+          </Group>
+        )}
+      </Stack>
+    </Alert>
   );
 }

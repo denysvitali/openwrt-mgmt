@@ -23,3 +23,18 @@ export function duration(seconds: number) {
   if (seconds < 172_800) return `${Math.floor(seconds / 3600)} h`;
   return `${Math.floor(seconds / 86_400)} days`;
 }
+
+export function ago(seconds: number) {
+  if (seconds < 120) return "less than 2 minutes ago";
+  if (seconds < 7200) return `${Math.floor(seconds / 60)} minutes ago`;
+  if (seconds < 172_800) return `${Math.floor(seconds / 3600)} hours ago`;
+  return `${Math.floor(seconds / 86_400)} days ago`;
+}
+
+export function band(mhz: number) {
+  if (mhz < 3000) return "2.4 GHz";
+  return mhz < 5925 ? "5 GHz" : "6 GHz";
+}
+
+export const linkSpeed = (mbits: number) =>
+  mbits >= 1000 ? `${mbits / 1000} Gbit/s` : `${mbits} Mbit/s`;

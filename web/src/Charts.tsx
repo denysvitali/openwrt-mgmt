@@ -1,19 +1,32 @@
-import { type PointerEvent, useState } from "react";
+import {
+  Group,
+  NativeSelect,
+  SegmentedControl,
+  SimpleGrid,
+  Text,
+  Title,
+} from "@mantine/core";
+import { type CSSProperties, type PointerEvent, useState } from "react";
 import type { Metrics, Series } from "../gen/openwrt_mgmt/portal/v1/portal_pb";
 import * as api from "./api";
-import "./Charts.css";
 import { bitRate, percent } from "./format";
-import { ErrorNotice, useLoad } from "./ui";
+import { ErrorNotice, Section, useLoad } from "./ui";
 
 const RANGES = [
-  [1, "1 hour"],
-  [24, "1 day"],
-  [24 * 7, "7 days"],
-  [24 * 30, "30 days"],
+  [1, "Hour"],
+  [24, "Day"],
+  [24 * 7, "Week"],
+  [24 * 30, "Month"],
 ] as const;
 
 type Line = { label: string; points: Map<number, number> };
 
+const COLORS = [
+  "var(--mantine-color-brand-5)",
+  "var(--mantine-color-teal-6)",
+  "var(--mantine-color-orange-6)",
+  "var(--mantine-color-grape-5)",
+];
 const WIDTH = 600;
 const HEIGHT = 120;
 
@@ -49,29 +62,27 @@ export function Charts({
   const temperatures = named(data, "hw.temperature");
 
   return (
-    <section className="card detail-section">
-      <header>
-        <h2>Measurements</h2>
-        <fieldset className="charts-ranges">
-          <legend className="visually-hidden">Time range</legend>
-          {RANGES.map(([value, label]) => (
-            <button
-              key={value}
-              type="button"
-              aria-pressed={value === hours}
-              onClick={() => setHours(value)}
-            >
-              {label}
-            </button>
-          ))}
-        </fieldset>
-      </header>
+    <Section
+      title="Measurements"
+      action={
+        <SegmentedControl
+          size="xs"
+          aria-label="Time range"
+          value={String(hours)}
+          onChange={(value) => setHours(Number(value))}
+          data={RANGES.map(([value, label]) => ({
+            value: String(value),
+            label,
+          }))}
+        />
+      }
+    >
       {error && <ErrorNotice>{error}</ErrorNotice>}
       {data?.series.length === 0 && (
-        <p className="muted">Nothing was measured in this time.</p>
+        <Text c="dimmed">Nothing was measured in this time.</Text>
       )}
       {data && data.series.length > 0 && (
-        <div className="charts">
+        <SimpleGrid cols={{ base: 1, md: 2 }} spacing="xl" verticalSpacing="lg">
           <Chart
             title="Processor"
             lines={named(data, "system.cpu.utilization").map((s) =>
@@ -100,18 +111,16 @@ export function Charts({
             hours={hours}
             format={bitRate}
           >
-            <select
-              className="input"
+            <NativeSelect
+              size="xs"
               aria-label="Network interface"
               value={shown}
               onChange={(e) => setChosen(e.target.value)}
-            >
-              {interfaces.map((name) => (
-                <option key={name} value={name}>
-                  {name === uplink ? `${name} (internet)` : name}
-                </option>
-              ))}
-            </select>
+              data={interfaces.map((name) => ({
+                value: name,
+                label: name === uplink ? `${name} (internet)` : name,
+              }))}
+            />
           </Chart>
           <Chart
             title="Wi-Fi clients"
@@ -133,9 +142,9 @@ export function Charts({
               format={(n) => `${Math.round(n)} °C`}
             />
           )}
-        </div>
+        </SimpleGrid>
       )}
-    </section>
+    </Section>
   );
 }
 
@@ -199,19 +208,24 @@ function Chart({
   const x = (at: number) => ((at - start) / (end - start)) * WIDTH;
   const y = (value: number) => HEIGHT - (value / top) * (HEIGHT - 4);
 
-  function path({ points }: Line) {
+  function path({ points }: Line, area = false) {
     let previous = Number.NEGATIVE_INFINITY;
     let out = "";
+    const close = () =>
+      area && out ? `L${x(previous).toFixed(1)} ${HEIGHT}Z` : "";
     for (const [at, value] of points) {
       if (at < start) continue;
       // No line across the time the router was away.
       const pen = at - previous > step * 2.5 ? "M" : "L";
       // Makes a single point visible.
-      const dot = pen === "M" ? "h0.01" : "";
-      out += `${pen}${x(at).toFixed(1)} ${y(value).toFixed(1)}${dot}`;
+      const dot = pen === "M" && !area ? "h0.01" : "";
+      const point = `${x(at).toFixed(1)} ${y(value).toFixed(1)}${dot}`;
+      if (pen === "M" && area)
+        out += `${close()}M${x(at).toFixed(1)} ${HEIGHT}L${point}`;
+      else out += pen + point;
       previous = at;
     }
-    return out;
+    return out + close();
   }
 
   function hover(event: PointerEvent<SVGSVGElement>) {
@@ -224,54 +238,69 @@ function Chart({
   const at = hovered ?? last;
   return (
     <figure className="chart">
-      <figcaption>
-        <h3>{title}</h3>
+      <Group justify="space-between" h={30}>
+        <Title order={3} size="sm">
+          {title}
+        </Title>
         {children}
-      </figcaption>
+      </Group>
       {lines.length === 0 ? (
-        <p className="muted">No data</p>
+        <Text c="dimmed" size="sm">
+          No data
+        </Text>
       ) : (
         <>
-          <p className="chart-values">
-            {lines.map(({ label, points }) => {
+          <Group gap="md" mb={6}>
+            {lines.map(({ label, points }, i) => {
               const value = points.get(at);
               return (
-                <span key={label}>
+                <Text
+                  key={label}
+                  size="sm"
+                  className="chart-key"
+                  style={color(i)}
+                >
                   {label}{" "}
                   <strong>{value === undefined ? "–" : format(value)}</strong>
-                </span>
+                </Text>
               );
             })}
-            <span className="muted">
+            <Text size="xs" c="dimmed" ml="auto">
               {new Date(at * 1000).toLocaleString(
                 [],
                 hours > 24
                   ? { dateStyle: "short", timeStyle: "short" }
                   : { timeStyle: "short" },
               )}
-            </span>
-          </p>
-          <div className="chart-plot">
-            <span className="muted">{format(top)}</span>
-            <svg
-              viewBox={`0 0 ${WIDTH} ${HEIGHT}`}
-              preserveAspectRatio="none"
-              role="img"
-              aria-label={`${title}, last ${hours} hours, at most ${format(Math.max(...values))}`}
-              onPointerMove={hover}
-              onPointerDown={hover}
-              onPointerLeave={() => setHovered(undefined)}
-            >
-              {lines.map((l) => (
-                <path key={l.label} d={path(l)} />
-              ))}
-              {hovered !== undefined && hovered >= start && (
-                <line x1={x(at)} x2={x(at)} y1={0} y2={HEIGHT} />
-              )}
-            </svg>
-          </div>
+            </Text>
+          </Group>
+          <svg
+            viewBox={`0 0 ${WIDTH} ${HEIGHT}`}
+            preserveAspectRatio="none"
+            role="img"
+            aria-label={`${title}, last ${hours} hours, at most ${format(Math.max(...values))}`}
+            onPointerMove={hover}
+            onPointerDown={hover}
+            onPointerLeave={() => setHovered(undefined)}
+          >
+            {lines.map((l, i) => (
+              <g key={l.label} style={color(i)}>
+                <path className="area" d={path(l, true)} />
+                <path d={path(l)} />
+              </g>
+            ))}
+            {hovered !== undefined && hovered >= start && (
+              <line x1={x(at)} x2={x(at)} y1={0} y2={HEIGHT} />
+            )}
+          </svg>
+          <Text size="xs" c="dimmed">
+            The top is {format(top)}
+          </Text>
         </>
       )}
     </figure>
   );
 }
+
+const color = (index: number) =>
+  ({ "--color": COLORS[index % COLORS.length] }) as CSSProperties;

@@ -2,7 +2,8 @@
 
 Self-hosted portal for managing a fleet of OpenWrt routers. The rule above all others: a config push must never strand a remote router.
 
-Status: the portal shows how routers are doing, with 30 days of history, and keeps their agents up to date. It sets up Wi-Fi, extra networks with their own VLAN, and fixed addresses for the routers of a site. It shows what
+Status: the portal shows how routers are doing, with 30 days of history, and keeps their agents up to date. It sets up Wi-Fi, extra networks with their own VLAN, and fixed addresses for the routers of a site, and can take these over
+from a router that has them already. On each router, it shows and changes interfaces, firewall, DHCP and DNS, and sets up Tailscale. It shows what
 would change, applies it to one router first, and every router reverts by itself if it loses contact. It has been tested on OpenWrt in
 a VM, but not on real hardware yet: start with a router you can reach. See [the plan](docs/plan.md) for what is missing.
 
@@ -67,15 +68,24 @@ camelCase, and 64-bit numbers as strings.
 
 The server needs `ENCRYPTION_KEY` for this, from `openssl rand -hex 32`. It protects the settings, which contain Wi-Fi passwords.
 **Keep a copy: without it, the stored settings are lost.** Routers keep working either way.
-To start over without it: `UPDATE site SET settings = NULL; DELETE FROM revision;`
+To start over without it: `UPDATE site SET settings = NULL; UPDATE device SET sealed_settings = NULL; DELETE FROM revision;`
 
 1. Open a site, set its country, and add Wi-Fi networks, networks and fixed addresses.
 2. If the site has several routers, make all but one of them access points, on the page of each router.
 3. Choose "Review changes" and apply them. Saving alone changes no router.
 
-The LAN and WAN of a router are never touched, and neither is anything set up in LuCI, with two exceptions: the radios that
+The settings of a site never touch the LAN and WAN of a router, or anything set up in LuCI, with two exceptions: the radios that
 carry a site's Wi-Fi, and open Wi-Fi networks that would come on air when such a radio is turned on. Those are turned off.
 Extra networks travel between routers as tagged VLANs on the LAN.
+
+A router that was set up before can bring its Wi-Fi, networks and fixed addresses to the site: choose "Import to the site" on its page.
+Its own version is turned off in the same step.
+
+The page of a router shows all of its config, and changes it one option at a time. What you do not touch stays as it is on the router.
+Undoing a change that was applied already does not bring back the old value; "History" does.
+
+Tailscale is installed from OpenWrt's repositories and needs 24 MB of free storage. Use an auth key, or log in with the link that shows up
+after applying. If the router loses this server because of it, it turns Tailscale off again.
 
 Set `METRICS_LISTEN` to get Prometheus metrics, for example to be alerted when `openwrt_mgmt_router_online` is 0 or
 `openwrt_mgmt_router_config_failed` is 1. They need no login, so do not expose that address.

@@ -1,3 +1,5 @@
+import { Badge, Button, Checkbox, Group, Stack, Text } from "@mantine/core";
+import { IconAlertTriangle } from "@tabler/icons-react";
 import { useState } from "react";
 import {
   ConfigState,
@@ -6,21 +8,20 @@ import {
 } from "../gen/openwrt_mgmt/portal/v1/portal_pb";
 import type { Act } from "./App";
 import * as api from "./api";
-import "./Review.css";
-import { Dialog, ErrorNotice, Icon, Key, useAction, useLoad } from "./ui";
+import { Actions, Dialog, ErrorNotice, Key, useAction, useLoad } from "./ui";
 
 const BADGES = {
   [ConfigState.UNSPECIFIED]: undefined,
-  [ConfigState.CHANGED]: ["warn", "Changes to apply"],
-  [ConfigState.QUEUED]: ["", "Waiting to apply"],
-  [ConfigState.SENT]: ["", "Applying…"],
-  [ConfigState.FAILED]: ["bad", "Apply failed"],
-  [ConfigState.BLOCKED]: ["bad", "Cannot configure"],
+  [ConfigState.CHANGED]: ["orange", "Changes to apply"],
+  [ConfigState.QUEUED]: ["gray", "Waiting to apply"],
+  [ConfigState.SENT]: ["blue", "Applying…"],
+  [ConfigState.FAILED]: ["red", "Apply failed"],
+  [ConfigState.BLOCKED]: ["red", "Cannot configure"],
 };
 
 export function ConfigBadge({ device }: { device: Device }) {
   const badge = BADGES[device.config];
-  return badge && <span className={`badge ${badge[0]}`}>{badge[1]}</span>;
+  return badge && <Badge color={badge[0]}>{badge[1]}</Badge>;
 }
 
 /** Whether there is something for an admin to review. */
@@ -31,9 +32,12 @@ export const needsReview = ({ config, localChanges }: Device) =>
   );
 
 export function Diff({ lines }: { lines: DiffLine[] }) {
-  if (lines.length === 0) return <p className="muted">No differences.</p>;
+  if (lines.length === 0) return <Text c="dimmed">No differences.</Text>;
   return (
-    <pre className="diff">
+    <pre
+      className="code diff"
+      style={{ background: "var(--soft)", borderRadius: 8 }}
+    >
       {lines.map(({ added, text }) => (
         <span key={`${added}${text}`} className={added ? "added" : "removed"}>
           {added ? "+ " : "- "}
@@ -80,88 +84,80 @@ export function Review({
   return (
     <Dialog title="Review changes" wide onClose={close}>
       {error && <ErrorNotice>{error}</ErrorNotice>}
-      {!changes && !error && <p className="muted">Loading…</p>}
+      {!changes && !error && <Text c="dimmed">Loading…</Text>}
       {changes?.length === 0 && (
-        <p>Every router has what the settings ask for.</p>
+        <Text>Every router has what the settings ask for.</Text>
       )}
       {changes?.map((change) => (
-        <section key={change.deviceId} className="review-router">
-          <label className="check">
-            <input
-              type="checkbox"
-              disabled={change.problem !== ""}
-              checked={!change.problem && !skipped.has(change.deviceId)}
-              onChange={(e) => {
-                const next = new Set(skipped);
-                if (e.target.checked) next.delete(change.deviceId);
-                else next.add(change.deviceId);
-                setSkipped(next);
-              }}
-            />
-            <strong>{change.name || "Unnamed router"}</strong>
-            <span className="muted">
-              <Key value={change.fingerprint} />
-            </span>
-            {!change.online && (
-              <span className="muted">offline, gets it once it is back</span>
-            )}
-          </label>
+        <Stack key={change.deviceId} component="section" gap="xs">
+          <Checkbox
+            disabled={change.problem !== ""}
+            checked={!change.problem && !skipped.has(change.deviceId)}
+            onChange={(e) => {
+              const next = new Set(skipped);
+              if (e.target.checked) next.delete(change.deviceId);
+              else next.add(change.deviceId);
+              setSkipped(next);
+            }}
+            label={
+              <Group component="span" gap="xs">
+                <strong>{change.name || "Unnamed router"}</strong>
+                <Key value={change.fingerprint} />
+                {!change.online && (
+                  <Text span size="sm" c="dimmed">
+                    offline, gets it once it is back
+                  </Text>
+                )}
+              </Group>
+            }
+          />
           {change.problem ? (
             <ErrorNotice>{change.problem}</ErrorNotice>
           ) : (
             <Diff lines={change.diff} />
           )}
           {change.localChanges.length > 0 && (
-            <p className="review-edited">
-              <Icon name="alert" />
-              <span>
+            <Group gap="xs" wrap="nowrap" c="orange">
+              <IconAlertTriangle size={18} style={{ flexShrink: 0 }} />
+              <Text size="sm">
                 Edited on the router: {change.localChanges.join(", ")}
-              </span>
-            </p>
+              </Text>
+            </Group>
           )}
-        </section>
+        </Stack>
       ))}
       {edited && (
-        <label className="check">
-          <input
-            type="checkbox"
-            checked={overwrite}
-            onChange={(e) => setOverwrite(e.target.checked)}
-          />
-          Overwrite what was edited on the routers
-        </label>
+        <Checkbox
+          checked={overwrite}
+          onChange={(e) => setOverwrite(e.target.checked)}
+          label="Overwrite what was edited on the routers"
+        />
       )}
       {possible.length > 0 && (
-        <p className="muted">
+        <Text size="sm" c="dimmed">
           {chosen.length > 1 &&
             "One router goes first. The others follow once it works, and stay as they are if it does not. "}
           A router that loses contact goes back to its old config by itself.
           Wi-Fi and networks can be interrupted for a moment.
-        </p>
+        </Text>
       )}
       {failed && <ErrorNotice>{failed}</ErrorNotice>}
-      <div className="dialog-actions">
-        <button
-          type="button"
-          className="button"
-          aria-disabled={busy}
-          onClick={close}
-        >
+      <Actions>
+        <Button variant="default" disabled={busy} onClick={close}>
           {possible.length > 0 ? "Cancel" : "Close"}
-        </button>
+        </Button>
         {possible.length > 0 && (
-          <button
-            type="button"
-            className="button primary"
-            aria-disabled={busy || chosen.length === 0}
-            onClick={() => chosen.length > 0 && apply()}
+          <Button
+            loading={busy}
+            disabled={chosen.length === 0}
+            onClick={apply}
+            className="edits"
           >
-            {busy
-              ? "Applying…"
-              : `Apply to ${chosen.length} ${chosen.length === 1 ? "router" : "routers"}`}
-          </button>
+            Apply to {chosen.length}{" "}
+            {chosen.length === 1 ? "router" : "routers"}
+          </Button>
         )}
-      </div>
+      </Actions>
     </Dialog>
   );
 }

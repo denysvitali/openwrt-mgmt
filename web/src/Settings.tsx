@@ -1,4 +1,14 @@
-import { type ReactNode, type SubmitEvent, useState } from "react";
+import {
+  Badge,
+  Button,
+  NativeSelect,
+  Radio,
+  Stack,
+  Text,
+  TextInput,
+} from "@mantine/core";
+import { IconPlus } from "@tabler/icons-react";
+import { useState } from "react";
 import {
   type ApiKey,
   type Invitation,
@@ -10,20 +20,34 @@ import {
 } from "../gen/openwrt_mgmt/portal/v1/portal_pb";
 import type { Act } from "./App";
 import * as api from "./api";
-import "./Settings.css";
-import { Code, Dialog, ErrorNotice, Icon, useAction, useLoad } from "./ui";
+import {
+  Actions,
+  Code,
+  Dialog,
+  ErrorNotice,
+  FormDialog,
+  Header,
+  Row,
+  Section,
+  useLoad,
+} from "./ui";
 
 const ROLES = [
   [Role.VIEWER, "Viewer", "Can look at everything"],
   [Role.EDITOR, "Editor", "Can also change sites and routers"],
   [Role.ADMIN, "Admin", "Can also decide who has access"],
 ] as const;
-const roleName = (role: Role) => ROLES.find(([r]) => r === role)?.[1] ?? "";
 const EXPIRY = [
-  [90, "In 90 days"],
-  [365, "In a year"],
-  [0, "Never"],
-] as const;
+  { value: "90", label: "In 90 days" },
+  { value: "365", label: "In a year" },
+  { value: "0", label: "Never" },
+];
+
+const RoleBadge = ({ role }: { role: Role }) => (
+  <Badge color={role === Role.ADMIN ? "brand" : "gray"}>
+    {ROLES.find(([r]) => r === role)?.[1]}
+  </Badge>
+);
 
 const day = (seconds: bigint) =>
   new Date(Number(seconds) * 1000).toLocaleDateString([], {
@@ -58,155 +82,130 @@ export function Settings({
     close();
     reload();
   };
+  const add = (label: string, what: Editing) => (
+    <Button
+      variant="light"
+      style={{ flexShrink: 0 }}
+      leftSection={<IconPlus size={18} />}
+      onClick={() => setEditing(what)}
+    >
+      {label}
+    </Button>
+  );
+  const button = (label: string, name: string, what: Editing) => (
+    <Button
+      variant="default"
+      size="xs"
+      aria-label={`${label} ${name}`}
+      onClick={() => setEditing(what)}
+    >
+      {label}
+    </Button>
+  );
 
   return (
-    <div className="detail">
-      <header className="detail-header">
-        <h1>Settings</h1>
-      </header>
+    <>
+      <Header title="Settings" about={`Access to ${org.name}`} />
 
-      <section className="card detail-section">
-        <header>
-          <h2>People in {org.name}</h2>
-          <button
-            type="button"
-            className="button"
-            onClick={() => setEditing({ kind: "invite" })}
-          >
-            <Icon name="plus" />
-            Allow someone
-          </button>
-        </header>
-        <p className="muted">
-          {session.method === LoginMethod.GOOGLE
+      <Section
+        title="People"
+        about={
+          session.method === LoginMethod.GOOGLE
             ? "They log in with the Google account of that address. Nobody gets an email, so tell them. Who is logged in already sees the invitation after logging in again."
-            : "Everyone uses the one password now. This list counts once logging in with Google is set up on the server."}
-        </p>
+            : "Everyone uses the one password now. This list counts once logging in with Google is set up on the server."
+        }
+        action={add("Allow someone", { kind: "invite" })}
+      >
         {members.error && <ErrorNotice>{members.error}</ErrorNotice>}
-        <ul>
+        <ul className="rows">
           {members.data?.members.map((member) => (
-            <li key={member.id}>
-              <strong>{member.email || member.name}</strong>
-              <div className="site-facts">
-                <span>
+            <Row
+              key={member.id}
+              title={member.email || member.name}
+              facts={
+                <>
+                  <RoleBadge role={member.role} />
                   {member.lastLogin === undefined
                     ? "Never logged in"
                     : `Last login ${day(member.lastLogin)}`}
-                </span>
-                <span className="badge">{roleName(member.role)}</span>
-              </div>
-              <button
-                type="button"
-                className="button"
-                aria-label={`Edit ${member.email || member.name}`}
-                onClick={() => setEditing({ kind: "member", member })}
-              >
-                Edit
-              </button>
-            </li>
+                </>
+              }
+            >
+              {button("Edit", member.email || member.name, {
+                kind: "member",
+                member,
+              })}
+            </Row>
           ))}
           {members.data?.invitations.map((invitation) => (
-            <li key={`invited-${invitation.id}`}>
-              <strong>{invitation.email}</strong>
-              <div className="site-facts">
-                <span>Has not joined yet</span>
-                <span className="badge">{roleName(invitation.role)}</span>
-              </div>
-              <button
-                type="button"
-                className="button"
-                aria-label={`Withdraw the invitation of ${invitation.email}`}
-                onClick={() => setEditing({ kind: "withdraw", invitation })}
-              >
-                Withdraw
-              </button>
-            </li>
+            <Row
+              key={`invited-${invitation.id}`}
+              title={invitation.email}
+              facts={
+                <>
+                  <RoleBadge role={invitation.role} />
+                  Has not joined yet
+                </>
+              }
+            >
+              {button("Withdraw", invitation.email, {
+                kind: "withdraw",
+                invitation,
+              })}
+            </Row>
           ))}
         </ul>
-      </section>
+      </Section>
 
-      <section className="card detail-section">
-        <header>
-          <h2>API keys</h2>
-          <button
-            type="button"
-            className="button"
-            onClick={() => setEditing({ kind: "key" })}
-          >
-            <Icon name="plus" />
-            Add key
-          </button>
-        </header>
-        <p className="muted">
-          For scripts and other programs. A key works for {org.name} only, and
-          cannot change who has access.
-        </p>
+      <Section
+        title="API keys"
+        about={`For scripts and other programs. A key works for ${org.name} only, and cannot change who has access.`}
+        action={add("Add key", { kind: "key" })}
+      >
         {keys.error && <ErrorNotice>{keys.error}</ErrorNotice>}
-        <ul>
+        <ul className="rows">
           {keys.data?.keys.map((key) => (
-            <li key={key.id}>
-              <strong>{key.name}</strong>
-              <div className="site-facts">
-                <span>By {key.createdBy}</span>
-                <span>
-                  {key.lastUsed === undefined
-                    ? "Never used"
-                    : `Last used ${day(key.lastUsed)}`}
-                </span>
-                {key.expiresAt !== undefined &&
-                  (Number(key.expiresAt) * 1000 < Date.now() ? (
-                    <span className="badge bad">Expired</span>
-                  ) : (
-                    <span>Expires {day(key.expiresAt)}</span>
-                  ))}
-                <span className="badge">{roleName(key.role)}</span>
-              </div>
-              <button
-                type="button"
-                className="button"
-                aria-label={`Remove ${key.name}`}
-                onClick={() => setEditing({ kind: "remove-key", apiKey: key })}
-              >
-                Remove
-              </button>
-            </li>
+            <Row
+              key={key.id}
+              title={key.name}
+              facts={
+                <>
+                  <RoleBadge role={key.role} />
+                  <span>By {key.createdBy}</span>
+                  <span>
+                    {key.lastUsed === undefined
+                      ? "Never used"
+                      : `Last used ${day(key.lastUsed)}`}
+                  </span>
+                  {key.expiresAt !== undefined &&
+                    (Number(key.expiresAt) * 1000 < Date.now() ? (
+                      <Badge color="red">Expired</Badge>
+                    ) : (
+                      <span>Expires {day(key.expiresAt)}</span>
+                    ))}
+                </>
+              }
+            >
+              {button("Remove", key.name, { kind: "remove-key", apiKey: key })}
+            </Row>
           ))}
         </ul>
-      </section>
+      </Section>
 
       {session.operator && (
-        <section className="card detail-section">
-          <header>
-            <h2>Organizations</h2>
-            <button
-              type="button"
-              className="button"
-              onClick={() => setEditing({ kind: "org" })}
-            >
-              <Icon name="plus" />
-              Add organization
-            </button>
-          </header>
-          <p className="muted">
-            Each has its own sites, routers, people and keys. Only admins of the
-            server see this list.
-          </p>
-          <ul>
+        <Section
+          title="Organizations"
+          about="Each has its own sites, routers, people and keys. Only admins of the server see this list."
+          action={add("Add", { kind: "org" })}
+        >
+          <ul className="rows">
             {session.orgs.map((other) => (
-              <li key={other.id}>
-                <strong>{other.name}</strong>
-                <button
-                  type="button"
-                  className="button"
-                  aria-label={`Edit ${other.name}`}
-                  onClick={() => setEditing({ kind: "org", org: other })}
-                >
-                  Edit
-                </button>
-              </li>
+              <Row key={other.id} title={other.name}>
+                {button("Edit", other.name, { kind: "org", org: other })}
+              </Row>
             ))}
           </ul>
-        </section>
+        </Section>
       )}
 
       {editing?.kind === "invite" && (
@@ -221,7 +220,7 @@ export function Settings({
         />
       )}
       {editing?.kind === "withdraw" && (
-        <Form
+        <FormDialog
           title="Withdraw invitation?"
           save="Withdraw"
           danger
@@ -230,17 +229,17 @@ export function Settings({
           onClose={close}
           onSaved={saved(members.reload)}
         >
-          <p>
+          <Text>
             <strong>{editing.invitation.email}</strong> can no longer join{" "}
             {org.name}.
-          </p>
-        </Form>
+          </Text>
+        </FormDialog>
       )}
       {editing?.kind === "key" && (
         <KeyForm act={act} onClose={saved(keys.reload)} />
       )}
       {editing?.kind === "remove-key" && (
-        <Form
+        <FormDialog
           title="Remove API key?"
           save="Remove key"
           danger
@@ -249,11 +248,11 @@ export function Settings({
           onClose={close}
           onSaved={saved(keys.reload)}
         >
-          <p>
+          <Text>
             Programs that use <strong>{editing.apiKey.name}</strong> lose access
             at once.
-          </p>
-        </Form>
+          </Text>
+        </FormDialog>
       )}
       {editing?.kind === "org" && (
         <OrgForm
@@ -263,77 +262,7 @@ export function Settings({
           onSaved={saved(onOrgsChanged)}
         />
       )}
-    </div>
-  );
-}
-
-function Form({
-  title,
-  save,
-  danger,
-  act,
-  action,
-  onClose,
-  onSaved,
-  remove,
-  children,
-}: {
-  title: string;
-  save: string;
-  danger?: boolean;
-  act: Act;
-  action: () => Promise<unknown>;
-  onClose: () => void;
-  onSaved: () => void;
-  remove?: () => Promise<unknown>;
-  children: ReactNode;
-}) {
-  const { busy, error, run } = useAction();
-  const close = () => busy || onClose();
-  const perform = async (what: () => Promise<unknown>) => {
-    if (await run(() => act(what))) onSaved();
-  };
-  return (
-    <Dialog title={title} onClose={close}>
-      <form
-        className="form"
-        onSubmit={(event: SubmitEvent) => {
-          event.preventDefault();
-          perform(action);
-        }}
-      >
-        {children}
-        {error && <ErrorNotice>{error}</ErrorNotice>}
-        <div className="dialog-actions">
-          {remove && (
-            <button
-              type="button"
-              className="button ghost form-remove"
-              aria-disabled={busy}
-              onClick={() => perform(remove)}
-            >
-              <Icon name="trash" />
-              Remove
-            </button>
-          )}
-          <button
-            type="button"
-            className="button"
-            aria-disabled={busy}
-            onClick={close}
-          >
-            Cancel
-          </button>
-          <button
-            type="submit"
-            className={danger ? "button danger" : "button primary"}
-            aria-disabled={busy}
-          >
-            {save}
-          </button>
-        </div>
-      </form>
-    </Dialog>
+    </>
   );
 }
 
@@ -347,23 +276,22 @@ function RoleField({
   onChange: (role: Role) => void;
 }) {
   return (
-    <fieldset className="settings-roles">
-      <legend>Role</legend>
-      {roles.map(([value, name, explanation]) => (
-        <label key={value}>
-          <input
-            type="radio"
-            name="role"
-            checked={role === value}
-            onChange={() => onChange(value)}
+    <Radio.Group
+      label="Role"
+      value={String(role)}
+      onChange={(value) => onChange(Number(value))}
+    >
+      <Stack gap="sm" mt="xs">
+        {roles.map(([value, name, explanation]) => (
+          <Radio
+            key={value}
+            value={String(value)}
+            label={name}
+            description={explanation}
           />
-          <span>
-            {name}
-            <small>{explanation}</small>
-          </span>
-        </label>
-      ))}
-    </fieldset>
+        ))}
+      </Stack>
+    </Radio.Group>
   );
 }
 
@@ -381,99 +309,83 @@ function MemberForm({
   const [email, setEmail] = useState(member?.email ?? "");
   const [role, setRole] = useState(member?.role ?? Role.EDITOR);
   return (
-    <Form
+    <FormDialog
       title={member ? member.email || member.name : "Allow someone"}
       save={member ? "Save" : "Allow"}
       act={act}
       action={() => api.saveMember(email, role)}
       onClose={onClose}
       onSaved={onSaved}
-      remove={member && (() => api.removeMember(member.id))}
+      remove={member && { action: () => api.removeMember(member.id) }}
     >
       {!member && (
-        <label className="field">
-          Email address of the Google account
-          <input
-            className="input"
-            type="email"
-            required
-            autoComplete="off"
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-          />
-        </label>
+        <TextInput
+          label="Email address of the Google account"
+          type="email"
+          required
+          autoComplete="off"
+          value={email}
+          onChange={(e) => setEmail(e.target.value)}
+        />
       )}
       <RoleField role={role} roles={ROLES} onChange={setRole} />
       {member && (
-        <p className="muted">
+        <Text size="sm" c="dimmed">
           If you remove them, API keys they created keep working. Remove those
           separately.
-        </p>
+        </Text>
       )}
-    </Form>
+    </FormDialog>
   );
 }
 
 function KeyForm({ act, onClose }: { act: Act; onClose: () => void }) {
   const [name, setName] = useState("");
   const [role, setRole] = useState(Role.VIEWER);
-  const [expires, setExpires] = useState<number>(365);
+  const [expires, setExpires] = useState("365");
   const [key, setKey] = useState("");
   if (key)
     return (
       <Dialog title={`Key ${name}`} wide onClose={onClose}>
-        <p>Copy the key now, it is shown only once.</p>
+        <Text>Copy the key now, it is shown only once.</Text>
         <Code label="API key" text={key} />
-        <p>To try it out:</p>
+        <Text>To try it out:</Text>
         <Code
           label="Example"
           text={`curl -H "Authorization: Bearer ${key}" -H "Accept: application/json" ${location.origin}/api/overview`}
         />
-        <div className="dialog-actions">
-          <button type="button" className="button primary" onClick={onClose}>
-            Done
-          </button>
-        </div>
+        <Actions>
+          <Button onClick={onClose}>Done</Button>
+        </Actions>
       </Dialog>
     );
   return (
-    <Form
+    <FormDialog
       title="Add API key"
       save="Create key"
       act={act}
       action={async () => {
-        setKey((await api.addKey(name, role, expires)).key);
+        setKey((await api.addKey(name, role, Number(expires))).key);
       }}
       onClose={onClose}
       onSaved={() => {}}
     >
-      <label className="field">
-        Name
-        <input
-          className="input"
-          required
-          maxLength={64}
-          placeholder="Backup script"
-          value={name}
-          onChange={(e) => setName(e.target.value)}
-        />
-      </label>
+      <TextInput
+        label="Name"
+        required
+        maxLength={64}
+        placeholder="Backup script"
+        value={name}
+        onChange={(e) => setName(e.target.value)}
+      />
       <RoleField role={role} roles={ROLES.slice(0, 2)} onChange={setRole} />
-      <label className="field">
-        Expires
-        <select
-          className="input"
-          value={expires}
-          onChange={(e) => setExpires(Number(e.target.value))}
-        >
-          {EXPIRY.map(([days, label]) => (
-            <option key={days} value={days}>
-              {label}
-            </option>
-          ))}
-        </select>
-      </label>
-    </Form>
+      <NativeSelect
+        label="Expires"
+        value={expires}
+        onChange={(e) => setExpires(e.target.value)}
+        data={EXPIRY}
+      />
+    </FormDialog>
   );
 }
 
@@ -490,25 +402,22 @@ function OrgForm({
 }) {
   const [name, setName] = useState(org?.name ?? "");
   return (
-    <Form
+    <FormDialog
       title={org ? org.name : "Add organization"}
       save={org ? "Save" : "Add"}
       act={act}
       action={() => (org ? api.renameOrg(org.id, name) : api.addOrg(name))}
       onClose={onClose}
       onSaved={onSaved}
-      remove={org && (() => api.removeOrg(org.id))}
+      remove={org && { action: () => api.removeOrg(org.id) }}
     >
-      <label className="field">
-        Name
-        <input
-          className="input"
-          required
-          maxLength={64}
-          value={name}
-          onChange={(e) => setName(e.target.value)}
-        />
-      </label>
-    </Form>
+      <TextInput
+        label="Name"
+        required
+        maxLength={64}
+        value={name}
+        onChange={(e) => setName(e.target.value)}
+      />
+    </FormDialog>
   );
 }

@@ -1,4 +1,36 @@
 import {
+  ActionIcon,
+  Alert,
+  AppShell,
+  Badge,
+  Button,
+  Card,
+  EmptyState,
+  Group,
+  Indicator,
+  Menu,
+  NavLink,
+  SegmentedControl,
+  Skeleton,
+  Stack,
+  Text,
+  UnstyledButton,
+  useMantineColorScheme,
+  VisuallyHidden,
+} from "@mantine/core";
+import {
+  IconCheck,
+  IconCloudOff,
+  IconLock,
+  IconLogout,
+  IconMapPin,
+  IconRouter,
+  IconSelector,
+  IconSettings,
+  IconUserCircle,
+} from "@tabler/icons-react";
+import {
+  type ReactElement,
   useCallback,
   useEffect,
   useRef,
@@ -12,21 +44,25 @@ import {
   Role,
   type Session,
 } from "../gen/openwrt_mgmt/portal/v1/portal_pb";
-import "./App.css";
 import { type Adding, AddRouter } from "./AddRouter";
 import * as api from "./api";
 import { Devices } from "./Devices";
 import { Login } from "./Login";
-import { Router } from "./Router";
+import { Router } from "./router/Router";
 import { Settings } from "./Settings";
 import { Site as SitePage } from "./Site";
 import { Sites } from "./Sites";
-import { ErrorNotice, Icon, useAction, useFocusRescue } from "./ui";
+import { ErrorNotice, useAction } from "./ui";
 
 const NAME = "openwrt-mgmt";
 const POLL_MS = 5000;
 const SKELETON_DELAY_MS = 300;
-const TITLES = { routers: "Routers", sites: "Sites", settings: "Settings" };
+const PAGES = [
+  { page: "routers", title: "Routers", icon: IconRouter },
+  { page: "sites", title: "Sites", icon: IconMapPin },
+  { page: "settings", title: "Settings", icon: IconSettings },
+] as const;
+type Page = (typeof PAGES)[number]["page"];
 
 /** Makes a change, then loads its result. Throws if the change failed. */
 export type Act = (change: () => Promise<unknown>) => Promise<void>;
@@ -37,7 +73,6 @@ export function App() {
   const [orgId, setOrgId] = useState(() => localStorage.getItem("org") ?? "");
   // Kept here so that a new token outlives the session it was made in.
   const [adding, setAdding] = useState<Adding>();
-  useFocusRescue();
 
   const load = useCallback(async () => {
     try {
@@ -56,9 +91,9 @@ export function App() {
 
   if (!session)
     return (
-      <main className="shell-main">
-        {error ? <LoadFailed reason={error} retry={load} /> : <Skeleton />}
-      </main>
+      <Stack p="md" maw={1200} mx="auto">
+        {error ? <LoadFailed reason={error} retry={load} /> : <Loading />}
+      </Stack>
     );
   if (!session.user) return <Login method={session.method} onDone={load} />;
 
@@ -66,22 +101,19 @@ export function App() {
     session.orgs.find((o) => String(o.id) === orgId) ?? session.orgs[0];
   if (!org)
     return (
-      <main className="shell-main">
-        <div className="card empty">
-          <h1>No access</h1>
-          <p>
-            {session.user} does not belong to an organization anymore. Ask an
-            admin to add you again.
-          </p>
-          <button
-            type="button"
-            className="button"
-            onClick={() => api.logout().then(load)}
+      <Stack p="md" maw={600} mx="auto" pt="10vh">
+        <Card>
+          <EmptyState
+            icon={<IconLock />}
+            title="No access"
+            description={`${session.user} does not belong to an organization anymore. Ask an admin to add you again.`}
           >
-            Log out
-          </button>
-        </div>
-      </main>
+            <EmptyState.Actions>
+              <Button onClick={() => api.logout().then(load)}>Log out</Button>
+            </EmptyState.Actions>
+          </EmptyState>
+        </Card>
+      </Stack>
     );
   // Before anything below asks for data.
   api.chooseOrg(org.id);
@@ -172,13 +204,22 @@ function Portal({
 
   const pending = overview?.devices.filter((d) => !d.approved).length ?? 0;
   const count = pending ? `(${pending}) ` : "";
-  const title = `${count}${TITLES[view.page]} · ${NAME}`;
+  const pages = PAGES.filter(
+    ({ page }) => page !== "settings" || org.role === Role.ADMIN,
+  );
+  const title = `${count}${PAGES.find((p) => p.page === view.page)?.title} · ${NAME}`;
   useEffect(() => {
     document.title = title;
     return () => {
       document.title = NAME;
     };
   }, [title]);
+
+  // Dialogs are outside of the page's own elements.
+  const readOnly = org.role === Role.VIEWER;
+  useEffect(() => {
+    document.body.classList.toggle("read-only", readOnly);
+  }, [readOnly]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new view starts at its top
   useEffect(() => {
@@ -213,6 +254,7 @@ function Portal({
           <Router
             key={device.id}
             device={device}
+            tab={view.tab}
             loadedAt={loadedAt}
             latest={latestAgent}
             act={act}
@@ -246,83 +288,121 @@ function Portal({
     );
   }
 
-  const stale = loadedAt && loadError && (
-    <ErrorNotice>
-      <strong>Cannot refresh, showing old data</strong> from{" "}
-      {loadedAt.toLocaleString([], {
-        dateStyle: "medium",
-        timeStyle: "short",
-      })}
-      . {loadError}
-    </ErrorNotice>
-  );
-
+  const account = { session, org, onOrg, onLogOut };
   return (
-    <>
-      <header className="shell-header">
-        <div className="shell-bar">
-          <div className="shell-brand">
-            <img src="/icon.svg" alt="" width="24" height="24" />
-            <span>{NAME}</span>
-          </div>
-          <nav className="shell-nav" aria-label="Main">
-            <a
-              href="#routers"
-              aria-current={view.page === "routers" ? "page" : undefined}
-            >
-              Routers
-              {pending > 0 && (
-                <span className="badge warn">
-                  {pending}
-                  <span className="visually-hidden"> waiting for approval</span>
-                </span>
-              )}
-            </a>
-            <a
-              href="#sites"
-              aria-current={view.page === "sites" ? "page" : undefined}
-            >
-              Sites
-            </a>
-            {org.role === Role.ADMIN && (
-              <a
-                href="#settings"
-                aria-current={view.page === "settings" ? "page" : undefined}
-              >
-                Settings
-              </a>
-            )}
-          </nav>
-          {stale && <span className="badge bad shell-old">Old data</span>}
-          <Account
-            session={session}
-            org={org}
-            onOrg={onOrg}
-            onLogOut={onLogOut}
-          />
-        </div>
-      </header>
-      <main
-        // The server refuses changes too. This only hides the buttons.
-        className={`shell-main ${org.role === Role.VIEWER ? "read-only" : ""}`}
-        tabIndex={-1}
-      >
-        {stale}
-        {session.invitations.map((invitation) => (
-          <Invited
-            key={invitation.id}
-            invitation={invitation}
-            onAnswered={onSessionChanged}
-          />
-        ))}
-        {!overview &&
-          (loadError ? (
-            <LoadFailed reason={loadError} retry={refresh} />
-          ) : (
-            <Skeleton />
+    <AppShell
+      padding={{ base: "md", sm: "xl" }}
+      header={{ height: { base: 56, sm: 0 } }}
+      navbar={{ width: 240, breakpoint: "sm", collapsed: { mobile: true } }}
+      footer={{
+        height: {
+          base: "calc(3.75rem + env(safe-area-inset-bottom))",
+          sm: "0rem",
+        },
+      }}
+    >
+      <AppShell.Header className="shell-top" hiddenFrom="sm">
+        <Group h="100%" px="md" justify="space-between">
+          <Brand />
+          <Account {...account}>
+            <ActionIcon variant="subtle" size="xl" aria-label="Account">
+              <IconUserCircle size={26} />
+            </ActionIcon>
+          </Account>
+        </Group>
+      </AppShell.Header>
+
+      <AppShell.Navbar className="shell-side" p="md" visibleFrom="sm">
+        <Brand />
+        <Stack component="nav" aria-label="Main" gap={4} mt="xl" flex={1}>
+          {pages.map(({ page, title, icon: Icon }) => (
+            <NavLink
+              key={page}
+              className="shell-link"
+              href={`#${page}`}
+              label={title}
+              leftSection={<Icon size={20} />}
+              rightSection={
+                page === "routers" && pending > 0 ? (
+                  <Waiting count={pending} />
+                ) : undefined
+              }
+              active={view.page === page}
+              aria-current={view.page === page ? "page" : undefined}
+            />
           ))}
-        {overview && content(overview)}
-      </main>
+        </Stack>
+        <Account {...account}>
+          <UnstyledButton aria-label={`Account, ${org.name}`}>
+            <Group wrap="nowrap" gap="sm">
+              <IconUserCircle size={28} stroke={1.5} />
+              <div style={{ minWidth: 0, flex: 1 }}>
+                <Text size="sm" fw={550} truncate>
+                  {org.name}
+                </Text>
+                <Text size="xs" c="dimmed" truncate>
+                  {session.user}
+                </Text>
+              </div>
+              <IconSelector size={16} />
+            </Group>
+          </UnstyledButton>
+        </Account>
+      </AppShell.Navbar>
+
+      <AppShell.Footer className="shell-tabs" hiddenFrom="sm">
+        {pages.map(({ page, title, icon: Icon }) => (
+          <a
+            key={page}
+            href={`#${page}`}
+            aria-current={view.page === page ? "page" : undefined}
+          >
+            <Indicator
+              label={pending}
+              size={16}
+              color="orange"
+              disabled={page !== "routers" || pending === 0}
+            >
+              <Icon size={24} stroke={1.75} />
+            </Indicator>
+            {title}
+          </a>
+        ))}
+      </AppShell.Footer>
+
+      <AppShell.Main>
+        <Stack gap="lg" maw={1200} mx="auto">
+          {loadedAt && loadError && (
+            <Alert
+              color="orange"
+              icon={<IconCloudOff size={20} />}
+              title="Cannot refresh, showing old data"
+            >
+              From{" "}
+              {loadedAt.toLocaleString([], {
+                dateStyle: "medium",
+                timeStyle: "short",
+              })}
+              . {loadError}
+            </Alert>
+          )}
+          {session.invitations.map((invitation) => (
+            <Invited
+              key={invitation.id}
+              invitation={invitation}
+              onAnswered={onSessionChanged}
+            />
+          ))}
+          {!overview &&
+            (loadError ? (
+              <LoadFailed reason={loadError} retry={refresh} />
+            ) : (
+              <Loading />
+            ))}
+          {overview && content(overview)}
+        </Stack>
+      </AppShell.Main>
+
       {overview && adding && (
         <AddRouter
           adding={adding}
@@ -333,9 +413,25 @@ function Portal({
           act={act}
         />
       )}
-    </>
+    </AppShell>
   );
 }
+
+const Brand = () => (
+  <Group gap="xs">
+    <img src="/icon.svg" alt="" width="28" height="28" />
+    <Text fw={700} size="lg" lts="-0.01em">
+      {NAME}
+    </Text>
+  </Group>
+);
+
+const Waiting = ({ count }: { count: number }) => (
+  <Badge color="orange" variant="filled" size="sm" circle>
+    {count}
+    <VisuallyHidden> waiting for approval</VisuallyHidden>
+  </Badge>
+);
 
 function Invited({
   invitation,
@@ -350,31 +446,27 @@ function Invited({
       onAnswered();
   };
   return (
-    <section className="card shell-invitation">
-      <p>
-        You are invited to the organization <strong>{invitation.org}</strong>.
-        Its admins see your name and address if you join.
-      </p>
-      {error && <ErrorNotice>{error}</ErrorNotice>}
-      <div className="dialog-actions">
-        <button
-          type="button"
-          className="button"
-          aria-disabled={busy}
-          onClick={() => answer(false)}
-        >
-          Decline
-        </button>
-        <button
-          type="button"
-          className="button primary"
-          aria-disabled={busy}
-          onClick={() => answer(true)}
-        >
-          Join
-        </button>
-      </div>
-    </section>
+    <Card component="section">
+      <Stack>
+        <Text>
+          You are invited to the organization <strong>{invitation.org}</strong>.
+          Its admins see your name and address if you join.
+        </Text>
+        {error && <ErrorNotice>{error}</ErrorNotice>}
+        <Group justify="flex-end">
+          <Button
+            variant="default"
+            disabled={busy}
+            onClick={() => answer(false)}
+          >
+            Decline
+          </Button>
+          <Button loading={busy} onClick={() => answer(true)}>
+            Join
+          </Button>
+        </Group>
+      </Stack>
+    </Card>
   );
 }
 
@@ -384,46 +476,50 @@ function Account({
   org,
   onOrg,
   onLogOut,
+  children,
 }: {
   session: Session;
   org: Membership;
   onOrg: (id: bigint) => void;
   onLogOut: () => void;
+  /** Opens the menu. */
+  children: ReactElement;
 }) {
+  const { colorScheme, setColorScheme } = useMantineColorScheme();
   return (
-    <div className="shell-account">
-      <button
-        type="button"
-        className="button ghost"
-        popoverTarget="account"
-        aria-label={`Account, ${org.name}`}
-      >
-        <Icon name="person" />
-        <span>{org.name}</span>
-      </button>
-      <div id="account" popover="auto" className="card shell-menu">
-        <p className="muted">{session.user}</p>
-        {session.orgs.length > 1 && (
-          <label className="field">
-            Organization
-            <select
-              className="input"
-              value={String(org.id)}
-              onChange={(e) => onOrg(BigInt(e.target.value))}
+    <Menu width={260} shadow="md" position="bottom-end">
+      <Menu.Target>{children}</Menu.Target>
+      <Menu.Dropdown>
+        <Menu.Label>{session.user}</Menu.Label>
+        {session.orgs.length > 1 &&
+          session.orgs.map((o) => (
+            <Menu.Item
+              key={o.id}
+              rightSection={o.id === org.id && <IconCheck size={16} />}
+              onClick={() => o.id !== org.id && onOrg(o.id)}
             >
-              {session.orgs.map((o) => (
-                <option key={o.id} value={String(o.id)}>
-                  {o.name}
-                </option>
-              ))}
-            </select>
-          </label>
-        )}
-        <button type="button" className="button" onClick={onLogOut}>
+              {o.name}
+            </Menu.Item>
+          ))}
+        <Menu.Divider />
+        <SegmentedControl
+          fullWidth
+          size="xs"
+          aria-label="Colors"
+          value={colorScheme}
+          onChange={(value) => setColorScheme(value as typeof colorScheme)}
+          data={[
+            { value: "auto", label: "Automatic" },
+            { value: "light", label: "Light" },
+            { value: "dark", label: "Dark" },
+          ]}
+        />
+        <Menu.Divider />
+        <Menu.Item leftSection={<IconLogout size={16} />} onClick={onLogOut}>
           Log out
-        </button>
-      </div>
-    </div>
+        </Menu.Item>
+      </Menu.Dropdown>
+    </Menu>
   );
 }
 
@@ -436,26 +532,25 @@ function LoadFailed({
 }) {
   const { busy, run } = useAction();
   return (
-    <div className="card empty">
-      <Icon name="alert" />
-      <div role="alert">
-        <h1>Cannot load your routers</h1>
-        <p className="muted">{reason}</p>
-      </div>
-      <button
-        type="button"
-        className="button primary shell-retry"
-        aria-disabled={busy}
-        onClick={() => run(retry)}
+    <Card role="alert">
+      <EmptyState
+        color="red"
+        icon={<IconCloudOff />}
+        title="Cannot load your routers"
+        description={reason}
       >
-        {busy ? "Trying…" : "Retry"}
-      </button>
-    </div>
+        <EmptyState.Actions>
+          <Button loading={busy} onClick={() => run(retry)}>
+            Retry
+          </Button>
+        </EmptyState.Actions>
+      </EmptyState>
+    </Card>
   );
 }
 
 /** Stays away at first, so that a fast load does not flash. */
-function Skeleton() {
+export function Loading() {
   const [visible, setVisible] = useState(false);
   useEffect(() => {
     const timer = setTimeout(() => setVisible(true), SKELETON_DELAY_MS);
@@ -464,19 +559,12 @@ function Skeleton() {
   return (
     <div role="status">
       {visible && (
-        <div className="shell-skeleton">
-          <span className="visually-hidden">Loading</span>
-          <i className="shell-skeleton-title" />
-          <div className="card">
-            {[1, 2, 3, 4, 5].map((row) => (
-              <div key={row}>
-                <i />
-                <i />
-                <i />
-              </div>
-            ))}
-          </div>
-        </div>
+        <Stack>
+          <VisuallyHidden>Loading</VisuallyHidden>
+          <Skeleton h={32} w={180} />
+          <Skeleton h={140} radius="lg" />
+          <Skeleton h={220} radius="lg" />
+        </Stack>
       )}
     </div>
   );
@@ -491,10 +579,11 @@ function useView() {
     },
     () => location.hash,
   );
-  const [, page, id] =
-    /^#(sites|routers|settings)(?:\/(\d+))?$/.exec(hash) ?? [];
+  const [, page, id, tab] =
+    /^#(sites|routers|settings)(?:\/(\d+)(?:\/([a-z]+))?)?$/.exec(hash) ?? [];
   return {
-    page: (page ?? "routers") as keyof typeof TITLES,
+    page: (page ?? "routers") as Page,
     id: id ? BigInt(id) : undefined,
+    tab: tab ?? "",
   };
 }
