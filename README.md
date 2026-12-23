@@ -7,7 +7,7 @@ extra networks with their own VLAN, and fixed addresses for the routers of a sit
 already. On each router, it shows and changes interfaces, firewall, DHCP and DNS, and sets up Tailscale. It says what would change, applies it
 to one router first, and every router reverts by itself if it loses contact. All of that has been tested on OpenWrt in a VM. On real
 hardware, the agent runs and updates itself on ARMv7 and big-endian MIPS, but has not changed a config yet: start with a router you
-can reach. See [the plan](docs/plan.md) for what is missing.
+can reach. See [the list](TODO.md) for what is missing.
 
 ## Development
 

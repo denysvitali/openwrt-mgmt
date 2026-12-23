@@ -1,6 +1,6 @@
 # openwrt-mgmt
 
-Design and phases: `docs/plan.md`. Keep it current when a decision changes. Commands: `README.md`.
+Design and phases: `docs/plan.md`. Keep it current when a decision changes. What is next: `TODO.md`. Remove what is done. Commands: `README.md`.
 
 - Never strand a router. Changes to `crates/agent/src/store.rs`, `agent.rs` or the init scripts need the e2e job to pass.
 - MIPS big- and little-endian are release-blocking. No `AtomicU64`, and check new agent dependencies for it.
