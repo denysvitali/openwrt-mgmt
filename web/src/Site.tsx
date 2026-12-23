@@ -21,7 +21,6 @@ import {
 } from "@tabler/icons-react";
 import { type ReactNode, useContext, useState } from "react";
 import type {
-  Device,
   SiteDetail,
   Site as SiteInfo,
 } from "../gen/openwrt_mgmt/portal/v1/portal_pb";
@@ -39,10 +38,8 @@ import {
 } from "../gen/openwrt_mgmt/settings/v1/settings_pb";
 import { type Act, Loading } from "./App";
 import * as api from "./api";
-import { needsReview, Review } from "./Review";
 import {
   CanEdit,
-  ChangeBar,
   type Column,
   ErrorNotice,
   FormDialog,
@@ -85,25 +82,21 @@ type Editing =
 export function Site({
   site,
   rollingAgent,
-  devices,
   act,
 }: {
   site: SiteInfo;
   /** Empty if the server only offers releases. */
   rollingAgent: string;
-  devices: Device[];
   act: Act;
 }) {
   const { id } = site;
   const { data: detail, error, reload } = useLoad(() => api.site(id), [id]);
   // With what it was opened on, so that saving notices changes by others.
   const [editing, setEditing] = useState<Editing & { detail: SiteDetail }>();
-  const [reviewing, setReviewing] = useState(false);
 
   if (!detail) return error ? <ErrorNotice>{error}</ErrorNotice> : <Loading />;
 
   const settings = settingsOf(detail);
-  const waiting = devices.filter((d) => d.approved && needsReview(d)).length;
   const edit = (what: Editing) => setEditing({ ...what, detail });
   const networkName = (network: number) =>
     network === 0
@@ -252,19 +245,6 @@ export function Site({
 
       <Updates site={site} rollingAgent={rollingAgent} act={act} />
 
-      {waiting > 0 && (
-        <ChangeBar
-          text={
-            waiting === 1
-              ? "1 router differs from these settings"
-              : `${waiting} routers differ from these settings`
-          }
-          onReview={() => setReviewing(true)}
-        />
-      )}
-      {reviewing && (
-        <Review site={id} act={act} onClose={() => setReviewing(false)} />
-      )}
       {dialog && editing.kind === "site" && <SiteForm {...dialog} />}
       {dialog && editing.kind === "wifi" && (
         <WifiForm {...dialog} item={editing.item} />

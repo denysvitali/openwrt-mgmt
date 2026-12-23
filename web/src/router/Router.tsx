@@ -45,8 +45,8 @@ import {
   RouterIcon,
   Vulnerable,
 } from "../Devices";
-import { configText, needsReview, Review } from "../Review";
-import { ChangeBar, ErrorNotice, nameOf, useAction, useLoad } from "../ui";
+import { configText } from "../Review";
+import { ErrorNotice, nameOf, useAction, useLoad } from "../ui";
 import { Clients } from "./Clients";
 import { Dhcp } from "./Dhcp";
 import { Firewall } from "./Firewall";
@@ -232,7 +232,6 @@ export function Router({
             ) : (
               !error && <Loading />
             )}
-            <Unapplied device={device} act={act} />
           </Stack>
         </Tabs.Panel>
       </Tabs>
@@ -268,34 +267,6 @@ const COLORS: Partial<Record<ConfigState, string>> = {
   [ConfigState.QUEUED]: "blue",
   [ConfigState.SENT]: "blue",
 };
-
-/** What was not applied yet, or did not work. */
-function Unapplied({ device, act }: { device: Device; act: Act }) {
-  const [reviewing, setReviewing] = useState(false);
-  if (device.agentUpdate === AgentUpdate.MANUAL) return null;
-  return (
-    <>
-      {needsReview(device) && device.config !== ConfigState.BLOCKED && (
-        <ChangeBar
-          text={
-            device.localChanges > 0
-              ? "Managed settings were edited on the router"
-              : "There are changes to apply"
-          }
-          onReview={() => setReviewing(true)}
-        />
-      )}
-      {reviewing && (
-        <Review
-          site={device.siteId}
-          only={device.id}
-          act={act}
-          onClose={() => setReviewing(false)}
-        />
-      )}
-    </>
-  );
-}
 
 function Progress({
   device,

@@ -83,7 +83,6 @@ What would make people choose this, in the order to build it. The first one make
 ## 7. The portal
 
 - [ ] **Routers and the rollout on the page of a site** (M). After "Apply" the dialog closes and nothing shows what happens. "1 of 6 done, X goes first", or why it failed.
-- [ ] **Say everywhere that changes wait** (S). A fixed address from the Clients page looks done, but no router has it. The bar belongs on every page.
 - [ ] **Do not lose filters and forms** (M). Back should return to the filtered list and close dialogs. Escape or a tap outside should not throw away a form.
 - [ ] **Search from anywhere** (M). Routers, clients, sites and pages, with Ctrl+K. Find MAC addresses however they are written.
 - [ ] **Guide new admins** (M). Add a router, choose its role, import or add Wi-Fi, review. Only the README explains this order.

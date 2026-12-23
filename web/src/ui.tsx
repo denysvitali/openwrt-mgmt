@@ -589,20 +589,6 @@ export const Share = ({ label, value }: { label: string; value: number }) => (
   />
 );
 
-/** Stays in view while there is something to apply. */
-export const ChangeBar = ({
-  text,
-  onReview,
-}: {
-  text: string;
-  onReview: () => void;
-}) => (
-  <div className="change-bar edits" role="status">
-    <Status color="orange">{text}</Status>
-    <Button onClick={onReview}>Review changes</Button>
-  </div>
-);
-
 /** An icon that says what it does to a screen reader and on hover. */
 export function IconButton({
   label,

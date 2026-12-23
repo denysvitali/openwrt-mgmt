@@ -48,6 +48,7 @@ import * as api from "./api";
 import { Clients } from "./Clients";
 import { Devices } from "./Devices";
 import { Login } from "./Login";
+import { Waiting } from "./Review";
 import { Router } from "./router/Router";
 import { Settings } from "./Settings";
 import { Site as SitePage } from "./Site";
@@ -286,7 +287,6 @@ function Portal({
             key={site.id}
             site={site}
             rollingAgent={rollingAgent}
-            devices={devices.filter((d) => d.siteId === site.id)}
             act={act}
           />
         );
@@ -423,6 +423,14 @@ function Portal({
                 <Loading />
               ))}
             {overview && content(overview)}
+            {overview && (
+              <Waiting
+                devices={overview.devices}
+                router={view.page === "routers" ? view.id : undefined}
+                site={view.page === "sites" ? view.id : undefined}
+                act={act}
+              />
+            )}
           </Stack>
         </AppShell.Main>
 

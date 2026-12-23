@@ -6,6 +6,7 @@ import {
   Button,
   Checkbox,
   Group,
+  Menu,
   Stack,
   Text,
 } from "@mantine/core";
@@ -16,6 +17,7 @@ import {
 } from "@tabler/icons-react";
 import { type ReactNode, useState } from "react";
 import {
+  AgentUpdate,
   ConfigState,
   type Device,
   type DiffLine,
@@ -23,7 +25,15 @@ import {
 } from "../gen/openwrt_mgmt/portal/v1/portal_pb";
 import type { Act } from "./App";
 import * as api from "./api";
-import { Actions, Dialog, ErrorNotice, Key, useAction, useLoad } from "./ui";
+import {
+  Actions,
+  Dialog,
+  ErrorNotice,
+  Key,
+  Status,
+  useAction,
+  useLoad,
+} from "./ui";
 
 const BADGES = {
   [ConfigState.UNSPECIFIED]: undefined,
@@ -157,8 +167,93 @@ function Warnings({
   );
 }
 
+/**
+ * Stays in view on every page while changes wait. On the page of a router or a
+ * site, its own come first.
+ */
+export function Waiting({
+  devices,
+  router,
+  site,
+  act,
+}: {
+  devices: Device[];
+  /** The one on this page. */
+  router?: bigint;
+  site?: bigint;
+  act: Act;
+}) {
+  const [reviewing, setReviewing] = useState<{ site: bigint; only?: bigint }>();
+  const waiting = devices.filter(
+    (d) =>
+      d.approved &&
+      needsReview(d) &&
+      // First, these need something else than a review.
+      d.config !== ConfigState.BLOCKED &&
+      d.agentUpdate !== AgentUpdate.MANUAL,
+  );
+  const own = waiting.find((d) => d.id === router);
+  const here = waiting.filter((d) => d.siteId === site);
+  const shown = own ? [own] : here.length > 0 ? here : waiting;
+  const sites = new Map(shown.map((d) => [d.siteId, d.site]));
+  const [first, ...others] = sites;
+  const routers = (site?: bigint) => {
+    const count = shown.filter((d) => !site || d.siteId === site).length;
+    return `${count} ${count === 1 ? "router" : "routers"}`;
+  };
+  let text = `Changes wait for ${routers()}`;
+  if (own)
+    text =
+      own.localChanges > 0
+        ? "Managed settings were edited on the router"
+        : "There are changes to apply";
+  else if (first && others.length === 0 && here.length === 0)
+    text += ` in ${first[1]}`;
+  return (
+    <>
+      {first && (
+        <div className="change-bar edits" role="status">
+          <Status color="orange">{text}</Status>
+          {others.length === 0 ? (
+            <Button
+              onClick={() => setReviewing({ site: first[0], only: own?.id })}
+            >
+              Review changes
+            </Button>
+          ) : (
+            <Menu position="top-end" shadow="md">
+              <Menu.Target>
+                <Button rightSection={<IconChevronDown size={16} />}>
+                  Review changes
+                </Button>
+              </Menu.Target>
+              <Menu.Dropdown>
+                {[...sites].map(([id, name]) => (
+                  <Menu.Item
+                    key={id}
+                    onClick={() => setReviewing({ site: id })}
+                  >
+                    {name}: {routers(id)}
+                  </Menu.Item>
+                ))}
+              </Menu.Dropdown>
+            </Menu>
+          )}
+        </div>
+      )}
+      {reviewing && (
+        <Review
+          {...reviewing}
+          act={act}
+          onClose={() => setReviewing(undefined)}
+        />
+      )}
+    </>
+  );
+}
+
 /** Shows what would change on the routers of a site, and applies it. */
-export function Review({
+function Review({
   site,
   only,
   act,
