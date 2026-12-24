@@ -23,21 +23,29 @@ fn uplink(report: &Report) -> Option<&str> {
         .and_then(place)
 }
 
+/// The cable or Wi-Fi below a VLAN such as `eth0.20`.
+fn line(port: &str) -> &str {
+    let vlan = port.rsplit_once('.');
+    vlan.filter(|(_, id)| id.parse::<u16>().is_ok())
+        .map_or(port, |(below, _)| below)
+}
+
 /// How the routers of a site hang together. Those without an upstream router
 /// are at the top, or nobody knows where they are.
 pub fn links(routers: &[Seen]) -> Vec<RouterLink> {
     let owners: HashMap<&str, i64> = (routers.iter())
         .flat_map(|r| r.report.devices.iter().map(|d| (d.mac.as_str(), r.id)))
-        .filter(|(mac, _)| !mac.is_empty())
+        // Tunnels have no address, or only zeros.
+        .filter(|(mac, _)| !["", "00:00:00:00:00:00"].contains(mac))
         .collect();
     // Everyone behind a router, however far away, and on which port.
     let behind: HashMap<(i64, i64), &str> = (routers.iter())
         .flat_map(|r| {
-            let up = uplink(&r.report).filter(|_| r.access_point);
+            let up = uplink(&r.report).filter(|_| r.access_point).map(line);
             // Without it, an access point cannot tell up from down.
             let can_tell = !r.access_point || up.is_some();
             let below = r.neighbors().filter(move |_| can_tell);
-            below.filter_map(move |n| Some((r.id, n, place(n).filter(|p| Some(*p) != up)?)))
+            below.filter_map(move |n| Some((r.id, n, place(n).filter(|p| Some(line(p)) != up)?)))
         })
         .filter_map(|(id, n, port)| {
             let other = *owners.get(n.mac.as_str())?;
@@ -47,12 +55,17 @@ pub fn links(routers: &[Seen]) -> Vec<RouterLink> {
     let is_behind = |upper, lower| {
         behind.contains_key(&(upper, lower)) && !behind.contains_key(&(lower, upper))
     };
-    let depth = |id| routers.iter().filter(|r| is_behind(r.id, id)).count();
+    let depth: HashMap<i64, usize> = (routers.iter())
+        .map(|router| {
+            let above = routers.iter().filter(|r| is_behind(r.id, router.id));
+            (router.id, above.count())
+        })
+        .collect();
     // The closest one is itself behind all others.
     let parents: HashMap<i64, &Seen> = (routers.iter())
         .filter_map(|router| {
             let above = routers.iter().filter(|r| is_behind(r.id, router.id));
-            Some((router.id, above.max_by_key(|r| depth(r.id))?))
+            Some((router.id, above.max_by_key(|r| depth[&r.id])?))
         })
         .collect();
     // Old addresses can contradict each other.
@@ -195,6 +208,36 @@ mod tests {
             (5, false, report(5, &[(4, "lan1")], (99, "wan"))),
         ];
         assert_eq!(tree(&routers), ["2 0  0", "3 0  0", "4 0  0", "5 0  0"]);
+    }
+
+    #[test]
+    fn takes_no_tunnel_for_a_router() {
+        let mut upper = report(1, &[(0, "lan1")], (99, "wan"));
+        upper.neighbors[0].mac = "00:00:00:00:00:00".into();
+        let mut other = report(2, &[], (1, "eth0"));
+        other.devices.push(NetworkDevice {
+            name: "tunnel".into(),
+            mac: "00:00:00:00:00:00".into(),
+            ..Default::default()
+        });
+        let routers = [(1, false, upper), (2, true, other)];
+        assert_eq!(tree(&routers), ["1 0  0", "2 0  0"]);
+    }
+
+    #[test]
+    fn a_vlan_does_not_lead_elsewhere() {
+        // The LAN of 2 is no bridge, but that of the guests is.
+        let guests = report(2, &[(1, "eth0.20"), (3, "eth0.20")], (1, "eth0"));
+        let routers = [
+            (
+                1,
+                false,
+                report(1, &[(2, "lan1"), (3, "lan1")], (99, "wan")),
+            ),
+            (2, true, guests),
+            (3, true, report(3, &[], (1, "eth0"))),
+        ];
+        assert_eq!(tree(&routers), ["1 0  0", "2 1 lan1 1000", "3 1 lan1 1000"]);
     }
 
     #[test]
