@@ -360,6 +360,7 @@ async fn store_report(app: &App, device: i64, agent: &str, report: Report) -> Re
         config: report.config.clone(),
         packages: report.packages.clone(),
         https: report.https,
+        radio_channels: report.radio_channels.clone(),
         ..Default::default()
     };
     sqlx::query(
@@ -406,6 +407,13 @@ fn sanitize(mut report: Report) -> Report {
     sections(&mut report.radios, "wifi-device");
     sanitize_state(&mut report);
     sections(&mut report.other_wifi, "wifi-iface");
+    report.radio_channels.truncate(32);
+    for radio in &mut report.radio_channels {
+        radio.radio = clean(&radio.radio);
+        radio.country = clean(&radio.country);
+        radio.channels.truncate(200);
+        radio.radar.truncate(200);
+    }
     report.lan_device = clean(&report.lan_device);
     report.uplink_device = clean(&report.uplink_device);
     report.lan_address = clean(&report.lan_address);

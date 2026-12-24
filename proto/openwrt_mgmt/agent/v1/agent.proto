@@ -130,6 +130,19 @@ message Report {
   Https https = 18;
   // Since protocol version 7.
   FirmwareStatus firmware = 19;
+  // Of the radios above that have hardware. Since protocol version 7.
+  repeated RadioChannels radio_channels = 20;
+}
+
+// The channels a radio may use.
+message RadioChannels {
+  // Its section, for example radio0.
+  string radio = 1;
+  // They are only good for this one. 00 if the router does not know where it is.
+  string country = 2;
+  repeated uint32 channels = 3;
+  // Those of them where it has to listen for radar first, for one to ten minutes.
+  repeated uint32 radar = 4;
 }
 
 enum Https {

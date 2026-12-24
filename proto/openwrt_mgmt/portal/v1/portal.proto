@@ -461,6 +461,8 @@ message DeviceDetail {
   string tailscale_problem = 8;
   // The Wi-Fi networks of the site, for DeviceSettings.left_out_wifi.
   repeated SiteWifi wifi = 9;
+  // Of the radios whose channels are known for the country they are to have.
+  repeated openwrt_mgmt.agent.v1.RadioChannels radio_channels = 10;
 }
 
 message SiteWifi {

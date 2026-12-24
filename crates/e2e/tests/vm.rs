@@ -718,6 +718,16 @@ fn measures_wifi() {
             .all(|a| a.transmit_power_dbm > 0.0)
     );
 
+    let channels = |radio: &str| {
+        let mut all = report.radio_channels.iter();
+        all.find(|c| c.radio == radio).expect("its channels")
+    };
+    for radio in ["radio0", "radio1"] {
+        let found = channels(radio);
+        assert_eq!((found.country.as_str(), &found.radar), ("CH", &vec![]));
+        assert_eq!(found.channels, (1..=13).collect::<Vec<_>>());
+    }
+
     // Each hears the other one.
     let found = server.scan(COMMAND);
     assert!(found.failed.is_empty(), "{found:?}");

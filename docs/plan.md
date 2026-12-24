@@ -168,6 +168,13 @@ the site only learns about them, so that access points can offer them. What the 
 imported, or its devices could not join anymore. Nor is one with a MAC filter or passwords per device, as a site cannot have these. Other options
 that get lost are listed. The router sends its Wi-Fi passwords only when asked during an import, never in reports.
 
+### Channels
+
+Which channels a radio may use depends on its hardware and the country, so each router reports them, and which of them need a check for radar. The
+portal only offers those, saving another one is refused, and the review warns, also if only a part of a wide channel is not allowed: hostapd would
+leave the Wi-Fi off without a word. What a router reports is about the country it has now. If its site has another one, nobody knows until that is
+applied, so the portal offers all and says so.
+
 ### Tailscale
 
 Part of a revision, but set up after the revision is confirmed, because installing it takes longer than a rollback may wait. It has a

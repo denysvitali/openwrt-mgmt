@@ -1,6 +1,7 @@
 //! Says in plain words what a config does to a router and to those who use it,
 //! for people who do not know UCI.
 
+use crate::channels::{self, Verdict};
 use crate::exposure::Firewall;
 use crate::import;
 use crate::own::{Own, from_site, is_from_site};
@@ -518,6 +519,10 @@ impl<'a> Reviewer<'a> {
                     power => format!("a power of {power} dBm"),
                 });
             }
+            let starts = is_off(old) || differs("country").0 || !parts.is_empty();
+            if starts && !is_off(new) {
+                self.channel(new, &radio);
+            }
             if !parts.is_empty() {
                 let parts: Vec<_> = parts.iter().map(String::as_str).collect();
                 self.say(format!("Sets the {radio} to {}", and(&parts)));
@@ -539,6 +544,34 @@ impl<'a> Reviewer<'a> {
             }
         }
         self.out.summary.extend(country);
+    }
+
+    /// Whether a radio can have the channel and width it gets.
+    fn channel(&mut self, new: &Section, name: &str) {
+        let Some(radio) = self.router.radios.iter().find(|r| r.name == new.name) else {
+            return;
+        };
+        let will_have = |option| match is_set(new, option) || !new.patch {
+            true => scalar(new, option),
+            false => scalar(radio, option),
+        };
+        let country = will_have("country");
+        let (channel, width) = (will_have("channel"), channels::width(will_have("htmode")));
+        let verdict = channels::known(self.router, &radio.name, country)
+            .zip(band_of(radio))
+            .and_then(|(known, band)| channels::judge(known, band, channel, width));
+        match verdict {
+            Some(Verdict::Forbidden(bad)) => {
+                let name = format!("The {name}");
+                let why = channels::forbidden(&name, country, channel, width, bad);
+                self.warn(format!("{why}."));
+            }
+            Some(Verdict::Radar) => self.warn(format!(
+                "The {name} has to listen for radar first, so its Wi-Fi is off for one to ten \
+                 minutes. If it hears any later, it moves to another channel."
+            )),
+            Some(Verdict::Fine) | None => {}
+        }
     }
 
     /// What an admin changed on this router only.
@@ -824,7 +857,7 @@ mod tests {
     use openwrt_mgmt_proto::settings::{
         Action, Edit, Network, OwnNetwork, Radio, Reservation, Security, Wifi,
     };
-    use openwrt_mgmt_proto::v1::{Package, System, TailscaleStatus};
+    use openwrt_mgmt_proto::v1::{Package, RadioChannels, System, TailscaleStatus};
 
     fn site() -> SiteSettings {
         let wifi = |id, ssid: &str, bands: &[Band], network| Wifi {
@@ -1394,5 +1427,51 @@ mod tests {
         site.networks[0].address = "10.1.51.1/24".into();
         let later = of(&site, &device, &router, &now);
         assert!(later.warnings.is_empty(), "{:?}", later.warnings);
+    }
+
+    #[test]
+    fn warns_about_channels() {
+        let mut site = site();
+        site.country = "CH".into();
+        site.wifi[0].ssid = "Other".into();
+        let mut router = access_point();
+        router.radio_channels = vec![RadioChannels {
+            radio: "radio0".into(),
+            country: "CH".into(),
+            channels: (36..=64).step_by(4).chain((100..=140).step_by(4)).collect(),
+            radar: (52..=64).step_by(4).chain((100..=140).step_by(4)).collect(),
+        }];
+        let warnings = |router: &Report, channel: &str, disabled| {
+            let radio = Radio {
+                name: "radio0".into(),
+                channel: channel.into(),
+                disabled,
+                ..Default::default()
+            };
+            let device = DeviceSettings {
+                radios: vec![radio],
+                access_point: true,
+                ..Default::default()
+            };
+            let before = DeviceSettings {
+                radios: vec![],
+                ..device.clone()
+            };
+            let now = wanted(&site, &before, router, &NEW);
+            of(&site, &device, router, &now).warnings
+        };
+        assert!(warnings(&router, "40", false).is_empty());
+        assert!(warnings(&router, "auto", false).is_empty());
+        let radar = warnings(&router, "52", false);
+        assert!(radar[0].contains("has to listen for radar"), "{radar:?}");
+        let forbidden = warnings(&router, "149", false);
+        assert_eq!(
+            forbidden,
+            ["The 5 GHz radio may not use channel 149 in CH, so its Wi-Fi would stay off."]
+        );
+        assert!(warnings(&router, "149", true).is_empty());
+        // As it is still set up for another country.
+        router.radio_channels[0].country = "00".into();
+        assert!(warnings(&router, "149", false).is_empty());
     }
 }

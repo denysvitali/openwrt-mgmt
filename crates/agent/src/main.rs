@@ -1,4 +1,5 @@
 mod agent;
+mod channels;
 mod conn;
 mod firmware;
 mod fsops;

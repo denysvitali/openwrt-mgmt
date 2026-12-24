@@ -4,6 +4,7 @@
 
 mod auth;
 mod awaited;
+mod channels;
 mod clients;
 mod config;
 mod device;

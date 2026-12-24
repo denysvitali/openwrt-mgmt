@@ -1,6 +1,7 @@
 //! What the router looks like right now: radios, clients, leases and the rest of
 //! the system.
 
+use crate::channels;
 use crate::store::Store;
 use crate::uci::{Document, Section, Value};
 use openwrt_mgmt_proto::v1::{
@@ -37,6 +38,8 @@ pub fn collect(store: &Store) -> Report {
             .filter(|(name, _)| !name.is_empty())
             .map(|(name, section)| to_pb(name, section))
             .collect();
+        let radios = wireless.of_kind("wifi-device");
+        report.radio_channels = channels::collect(radios.filter(|(name, _)| !name.is_empty()));
         report.other_wifi = other_wifi(store, &wireless);
     }
     if let Ok(network) = store.read("network")
@@ -125,7 +128,7 @@ fn uplink(routes: &str) -> String {
 }
 
 /// The first value, if it is a list.
-fn scalar(section: &Section, option: &str) -> Option<String> {
+pub fn scalar(section: &Section, option: &str) -> Option<String> {
     match section.options.get(option)? {
         Value::Scalar(value) => Some(value.clone()),
         Value::List(values) => values.first().cloned(),

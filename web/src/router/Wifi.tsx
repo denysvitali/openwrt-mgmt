@@ -12,7 +12,10 @@ import {
 } from "@mantine/core";
 import { IconWifi } from "@tabler/icons-react";
 import { type SubmitEvent, useContext, useState } from "react";
-import type { Section as UciSection } from "../../gen/openwrt_mgmt/agent/v1/agent_pb";
+import type {
+  RadioChannels,
+  Section as UciSection,
+} from "../../gen/openwrt_mgmt/agent/v1/agent_pb";
 import {
   type DeviceSettings,
   DeviceSettingsSchema,
@@ -174,6 +177,21 @@ export function Wifi(props: TabProps & { loadedAt?: Date }) {
   );
 }
 
+/** Only what the router may use, as far as it knows, and what was chosen before. */
+function channelChoices(
+  all: number[],
+  chosen: string,
+  allowed?: RadioChannels,
+) {
+  const radar = allowed?.radar ?? [];
+  const known = (allowed?.channels ?? all).map((c) => ({
+    value: String(c),
+    label: radar.includes(c) ? `${c} (radar)` : String(c),
+  }));
+  if (["", "auto", ...known.map((c) => c.value)].includes(chosen)) return known;
+  return [{ value: chosen, label: `${chosen} (not allowed)` }, ...known];
+}
+
 function Radios({
   device,
   detail,
@@ -262,6 +280,8 @@ function Radios({
             } = BANDS[scalar(section, "band")] ?? {};
             const power = scalar(section, "txpower");
             const radio = radios.find((r) => r.name === name);
+            const allowed = detail.radioChannels.find((c) => c.radio === name);
+            const channel = radio?.channel ?? "";
             return (
               <Card key={name} padding="md" radius="md">
                 <Stack gap="sm">
@@ -281,11 +301,18 @@ function Radios({
                       }
                     />
                   </Group>
-                  <Group grow>
+                  <Group grow align="flex-start">
                     <NativeSelect
                       label="Channel"
+                      description={
+                        allowed
+                          ? allowed.radar.length > 0 &&
+                            "With radar, the Wi-Fi starts one to ten minutes later."
+                          : "Not all of these may be allowed here."
+                      }
+                      inputWrapperOrder={["label", "input", "description"]}
                       disabled={disabled}
-                      value={radio?.channel ?? ""}
+                      value={channel}
                       onChange={(e) => set(name, { channel: e.target.value })}
                       data={[
                         {
@@ -293,7 +320,7 @@ function Radios({
                           label: `Keep (${scalar(section, "channel") || "auto"})`,
                         },
                         { value: "auto", label: "Automatic" },
-                        ...(channels ?? []).map(String),
+                        ...channelChoices(channels ?? [], channel, allowed),
                       ]}
                     />
                     <NativeSelect

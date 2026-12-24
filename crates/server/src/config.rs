@@ -10,7 +10,7 @@ use crate::own::Own;
 use crate::review::{review, room_for_tailscale};
 use crate::telemetry::Subject;
 use crate::vault::Vault;
-use crate::{App, edits, firmware, history, import, render, rollout, telemetry, updates};
+use crate::{App, channels, edits, firmware, history, import, render, rollout, telemetry, updates};
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post, put};
@@ -408,6 +408,7 @@ async fn device(
     let device = load_device(&app, id).await?;
     // Without the key, there are none.
     let site = open_site(&app, device.site).await.unwrap_or_default();
+    let radio_channels = channels::all_known(&device.report, &site);
     let own = Own::new(&device.settings, &device.report);
     let networks = networks(&site, &own);
     let lan_zone = own.lan_zone().unwrap_or_default().into();
@@ -459,6 +460,7 @@ async fn device(
         lan_zone,
         internet_zone,
         tailscale_problem: tailscale_problem.unwrap_or_default(),
+        radio_channels,
         wifi: (site.wifi.into_iter())
             .map(|w| SiteWifi {
                 id: w.id,
@@ -496,6 +498,8 @@ async fn save_device(
     let device = load_device(&app, id).await?;
     let site = open_site(&app, device.site).await?;
     render::check_device(&mut settings, &device.settings, &site).map_err(refuse)?;
+    let old = &device.settings.radios;
+    channels::check(&device.report, &site, old, &settings.radios).map_err(refuse)?;
     let mut tx = app.0.db.begin().await?;
     store_device(vault, &mut *tx, id, &settings).await?;
     let kind = EventKind::SettingsSaved;

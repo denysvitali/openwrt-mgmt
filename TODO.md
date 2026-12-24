@@ -22,8 +22,8 @@ What would make people choose this, in the order to build it.
       fit. The same for moving a router to another site. Archive the old one instead of deleting its history.
 - [ ] **Connect sites with one switch** (M, agent). Tailscale is there, but each router is set up by hand, and overlapping subnets are found by
       failing. Choose sites and networks, check for overlaps, fill in the settings, review. Then show which pairs work and which routes wait for approval.
-- [ ] **A channel plan for the site** (L, agent). First, routers report which channels they may use (M): today the portal offers channel 149 in
-      Europe, and the Wi-Fi stays off without a word. Then scan one router after the other and propose channels, which an admin accepts and reviews.
+- [ ] **A channel plan for the site** (L, agent). Routers report which channels they may use. Scan one router after the other and propose
+      channels, which an admin accepts and reviews.
 
 ## 3. Wi-Fi
 
