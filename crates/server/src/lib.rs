@@ -2,6 +2,7 @@
 //!
 //! Runs as a single instance: which routers are online is kept in memory.
 
+mod alerts;
 mod auth;
 mod awaited;
 mod channels;
@@ -31,6 +32,7 @@ mod silent;
 mod telemetry;
 mod updates;
 mod vault;
+mod webhook;
 
 use axum::Router;
 use axum::http::Uri;
@@ -78,6 +80,7 @@ struct Inner {
     /// How many requests to Google may run at once.
     google_requests: Semaphore,
     charts: telemetry::Limits,
+    webhooks: webhook::Limits,
     /// Replaces the password.
     google: Option<Google>,
     /// Google accounts that may manage all orgs, in lower case.
@@ -136,6 +139,7 @@ impl App {
             session_salt: password.map(|p| hex(&auth::hash(p))),
             google_requests: Semaphore::new(8),
             charts: Default::default(),
+            webhooks: Default::default(),
             key,
             google: config.google,
             admin_emails: admin_emails.map(|e| e.trim().to_lowercase()).collect(),
@@ -171,6 +175,7 @@ pub fn router(app: App) -> Router {
         .with_state(app)
 }
 
+pub use alerts::watch as watch_alerts;
 pub use google::Google;
 pub use metrics::routes as metrics;
 pub use outages::watch as watch_outages;

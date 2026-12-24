@@ -140,6 +140,13 @@ pub async fn returned(
     Ok(rows.into_iter().map(clients).collect())
 }
 
+/// How many are gone, once they should be back and none is.
+pub fn gone(clients: Option<&ReturnedClients>) -> u32 {
+    let late = |c: &&ReturnedClients| u64::from(c.seconds) > BACK_AFTER.as_secs();
+    let gone = clients.filter(|c| c.back == 0).filter(late);
+    gone.map_or(0, |c| c.before)
+}
+
 /// The MAC addresses that should be back on the Wi-Fi of a site by now, and the
 /// router each was on.
 pub async fn missing(db: &PgPool, site: i64) -> Result<Vec<(String, i64)>, Error> {

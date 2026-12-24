@@ -49,7 +49,8 @@ there is one password for everyone. To set it up:
 1. Create an OAuth client of the type "Web application" in the [Google Cloud console](https://console.cloud.google.com/apis/credentials),
    with the redirect URI `https://<your host>/api/login/google/callback`.
 2. Put your own address in `ADMIN_EMAILS`. These accounts are in charge of the whole server.
-3. The server has to reach `oauth2.googleapis.com` on port 443. It is the only connection it makes besides the database.
+3. The server has to reach `oauth2.googleapis.com` on port 443. Besides that and the database, it only connects to the
+   addresses that admins choose for [notifications](#notifications).
 
 Only list addresses you control for good: whoever can log in to Google with them is in charge.
 
@@ -107,9 +108,22 @@ takes 4 MB of flash and about 15 MB of memory. With less than 6.3 MB of free sto
 after each restart. Use an auth key, or log in with the link that shows up after applying. If the router loses this server because of it, it turns
 Tailscale off again.
 
+## Notifications
+
+Under Settings, an admin of an organization can choose where to send messages: a topic of ntfy, a channel in Slack or Discord, or any program that
+takes JSON. There is one when a router is offline for 10 minutes, hot or losing packets, or when a change or an agent update failed or needs
+a decision, and another one when that is over. If several routers of a site have the same problem, it is one message.
+Nobody can tell you like this that the server itself is down.
+
+- The address has to be on the internet and use `https://`. The server connects to it directly, not through a proxy, and refuses private addresses.
+  If something in your network trusts the public address of the server, keep in mind that admins of organizations can make it send a `POST` there.
+- A protected topic of ntfy needs the token [in the address](https://docs.ntfy.sh/publish/#query-param), as `?auth=...`.
+- JSON has the fields `event` (`problem`, `over` or `test`), `problem`, `org`, `site`, `routers`, `since`, `until`, `title`, `text`, `url` and `sentAt`.
+  The header `X-Hub-Signature-256` is `sha256=` and the HMAC of the body, as with GitHub. The key is shown once, when you save the address.
+
 ## Alerts
 
-Set `METRICS_LISTEN` to get Prometheus metrics. They need no login, so do not expose that address. If you use the Prometheus Operator, the Helm
+For Prometheus, set `METRICS_LISTEN` to get metrics. They need no login, so do not expose that address. If you use the Prometheus Operator, the Helm
 chart brings alerts for routers that are offline, hot or losing packets, changes and updates that failed, changes that wait for a
 decision, routers that did not come back after an update, and Wi-Fi that nobody came back to after a change.
 `openwrt_mgmt_router_open_to_internet` counts what a router's firewall lets in, if you want to notice new port forwards:

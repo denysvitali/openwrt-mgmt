@@ -118,6 +118,14 @@ pub async fn open(app: &App, org: Option<i64>) -> sqlx::Result<HashMap<i64, Roll
     Ok(rows.into_iter().filter_map(rollout).collect())
 }
 
+/// Whether an admin has to decide about the last change of a router.
+pub fn needs_decision(open: Option<&Rollout>, device: i64) -> bool {
+    open.is_some_and(|r| match r.state() {
+        RolloutState::Paused => r.first == device,
+        state => state == RolloutState::Stuck,
+    })
+}
+
 /// Refuses another change for routers that may still go back. What they would go
 /// back to is not clear anymore after that.
 pub async fn check_decided(app: &App, org: i64, devices: &[i64]) -> Result<()> {

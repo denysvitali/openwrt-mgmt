@@ -8,7 +8,7 @@ use crate::fleet::{self, Plan};
 use crate::http::{self, Body, Proto, Result, refuse};
 use crate::{
     App, awaited, clients, config, firmware, hex, metrics, orgs, outages, random, rollout, silent,
-    updates,
+    updates, webhook,
 };
 use axum::Extension;
 use axum::Router;
@@ -63,6 +63,7 @@ pub fn routes(app: App) -> Router<App> {
         .merge(firmware::routes())
         .merge(orgs::org_routes())
         .merge(outages::routes())
+        .merge(webhook::routes())
         .layer(middleware::from_fn_with_state(
             app.clone(),
             auth::require_org,

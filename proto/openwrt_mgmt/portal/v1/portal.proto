@@ -122,6 +122,27 @@ message CreatedApiKey {
   string key = 1;
 }
 
+// GET /api/webhook, where notifications go. DELETE removes it. POST
+// /api/webhook/test sends one. Only for admins.
+message Webhook {
+  // Unspecified if there is none.
+  openwrt_mgmt.settings.v1.WebhookFormat format = 1;
+  // Why the last message did not get through, if so.
+  string problem = 2;
+}
+
+// PUT /api/webhook
+message SaveWebhookRequest {
+  openwrt_mgmt.settings.v1.WebhookFormat format = 1;
+  // Starts with https://
+  string url = 2;
+}
+
+message SavedWebhook {
+  // Signs the messages, for WEBHOOK_FORMAT_JSON. Shown only this once.
+  string secret = 1;
+}
+
 // GET /api/overview
 message Overview {
   repeated Device devices = 1;
@@ -706,6 +727,10 @@ enum EventKind {
   EVENT_KIND_INVITATION_REMOVED = 66;
   EVENT_KIND_KEY_ADDED = 67;
   EVENT_KIND_KEY_REMOVED = 68;
+
+  // About where notifications go.
+  EVENT_KIND_WEBHOOK_SAVED = 80;
+  EVENT_KIND_WEBHOOK_REMOVED = 81;
 }
 
 // Named as in OpenTelemetry. Counters are rates per second.

@@ -20,6 +20,7 @@ import {
 } from "../gen/openwrt_mgmt/portal/v1/portal_pb";
 import type { Act } from "./App";
 import * as api from "./api";
+import { Notifications } from "./Notifications";
 import {
   Actions,
   Code,
@@ -64,7 +65,7 @@ type Editing =
   | { kind: "remove-key"; apiKey: ApiKey }
   | { kind: "org"; org?: Membership };
 
-/** Who has access. For admins of the org, and of the server. */
+/** Who has access, and where notifications go. For admins of the org, and of the server. */
 export function Settings({
   session,
   org,
@@ -115,7 +116,10 @@ export function Settings({
 
   return (
     <>
-      <Header title="Settings" about={`Access to ${org.name}`} />
+      <Header
+        title="Settings"
+        about={`Access to ${org.name}, and its notifications`}
+      />
 
       <Section
         title="People"
@@ -181,6 +185,8 @@ export function Settings({
           )}
         />
       </Section>
+
+      <Notifications act={act} />
 
       {session.operator && (
         <Section

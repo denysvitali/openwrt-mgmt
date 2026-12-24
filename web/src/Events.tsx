@@ -46,6 +46,8 @@ export const WHAT: Record<EventKind, string> = {
   [EventKind.INVITATION_REMOVED]: "Invitation withdrawn",
   [EventKind.KEY_ADDED]: "API key added",
   [EventKind.KEY_REMOVED]: "API key removed",
+  [EventKind.WEBHOOK_SAVED]: "Notifications set up",
+  [EventKind.WEBHOOK_REMOVED]: "Notifications turned off",
 };
 
 /** What happened, also to things that are gone, and who did it. */

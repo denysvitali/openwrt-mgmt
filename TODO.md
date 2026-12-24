@@ -12,9 +12,6 @@ the transaction, `agent.rs` or the init scripts need the e2e job.
 What would make people choose this, in the order to build it.
 
 - [ ] **Try OpenWrt upgrades on real routers** (S). The VM only has a fake build service. First by hand, on one with little flash, then from the portal.
-- [ ] **Notifications without Prometheus** (M). Orgs on a shared server cannot get any alert today. One webhook per org, with formats for ntfy, Slack
-      and Discord, for what the Helm chart alerts about. One message when it starts and one when it ends, one per site if the power fails, also
-      across a restart of the server. *Decision A below.*
 - [ ] **Blueprints** (L). Ten sites with the same Wi-Fi mean typing a new password ten times. Shared settings per org, with single parts changed per
       site, and one review of what changes on every router, which others do not show. Start with "Copy settings from another site" (S).
       Section names must not change, or networks are torn down.

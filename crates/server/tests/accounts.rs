@@ -497,9 +497,9 @@ async fn orgs_cannot_reach_each_other(db: PgPool) {
 async fn every_change_leaves_an_event_in_its_org(db: PgPool) {
     use openwrt_mgmt_proto::portal::{
         AddSiteRequest, ApplyRequest, CreateApiKeyRequest, ImportRequest, Preview, RestoreRequest,
-        SaveOrgRequest, SaveSiteRequest, apply_request::Item,
+        SaveOrgRequest, SaveSiteRequest, SaveWebhookRequest, apply_request::Item,
     };
-    use openwrt_mgmt_proto::settings::{DeviceSettings, SiteSettings};
+    use openwrt_mgmt_proto::settings::{DeviceSettings, SiteSettings, WebhookFormat};
     use openwrt_mgmt_proto::v1::{Option as UciOption, Report, Section, option::Value};
 
     let server = Server::start(db.clone(), false).await;
@@ -655,6 +655,15 @@ async fn every_change_leaves_an_event_in_its_org(db: PgPool) {
     )
     .await;
     assert_eq!(org, id_of("SELECT max(id) FROM org").await);
+
+    let hook = SaveWebhookRequest {
+        format: WebhookFormat::Slack.into(),
+        url: "https://hooks.example/secret".into(),
+    };
+    let hook = hook.encode_to_vec();
+    let path = "/api/webhook";
+    ann(put(), path, hook, EventKind::WebhookSaved).await;
+    ann(delete(), path, none(), EventKind::WebhookRemoved).await;
 
     // Sites and routers.
     let add = AddSiteRequest {
@@ -892,6 +901,10 @@ async fn api_keys_do_what_they_may(db: PgPool) {
         (Method::PUT, "/api/members", member),
         (Method::GET, "/api/keys", json!(null)),
         (Method::POST, "/api/keys", key),
+        (Method::GET, "/api/webhook", json!(null)),
+        (Method::PUT, "/api/webhook", json!(null)),
+        (Method::DELETE, "/api/webhook", json!(null)),
+        (Method::POST, "/api/webhook/test", json!(null)),
         (Method::POST, "/api/orgs", site.clone()),
     ] {
         let (status, _) = server.program(&editor, method, path, body).await;
@@ -926,6 +939,62 @@ async fn api_keys_do_what_they_may(db: PgPool) {
         .program(&editor, Method::GET, "/api/overview", json!(null))
         .await;
     assert_eq!(expired.0, StatusCode::UNAUTHORIZED);
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn webhooks_belong_to_an_org_and_stay_secret(db: PgPool) {
+    use openwrt_mgmt_proto::portal::{SaveWebhookRequest, SavedWebhook, Webhook};
+    use openwrt_mgmt_proto::settings::WebhookFormat;
+
+    let server = Server::start(db.clone(), false).await;
+    let boss = server.log_in_as(BOSS, "1").await.unwrap();
+    let (ours, theirs) = (server.add_org("Ours").await, server.add_org("Theirs").await);
+    let path = "/api/webhook";
+    let save = async |format: WebhookFormat, url: &str| {
+        let request = SaveWebhookRequest {
+            format: format.into(),
+            url: url.into(),
+        };
+        server.send(Method::PUT, path, &boss, ours, request).await
+    };
+    let show = async |org| {
+        let shown = server.send(Method::GET, path, &boss, org, ()).await;
+        shown.into_body().collect().await.unwrap().to_bytes()
+    };
+    let test = async |org| {
+        let test = server.send(Method::POST, "/api/webhook/test", &boss, org, ());
+        let test = test.await;
+        let status = test.status();
+        let why = test.into_body().collect().await.unwrap().to_bytes();
+        (status, String::from_utf8(why.to_vec()).unwrap())
+    };
+    let bad = StatusCode::BAD_REQUEST;
+    for url in ["http://hooks.example/", "https://me@hooks.example/", ""] {
+        assert_eq!(save(WebhookFormat::Ntfy, url).await.status(), bad, "{url}");
+    }
+    let url = "https://localhost:5432/hidden-token";
+    assert_eq!(save(WebhookFormat::Unspecified, url).await.status(), bad);
+    assert_eq!(test(ours).await.1, "Set up notifications first");
+
+    let saved: SavedWebhook = decode(save(WebhookFormat::Json, url).await).await;
+    assert_eq!(saved.secret.len(), 64);
+    let shown = show(ours).await;
+    let hook = Webhook::decode(shown.clone()).unwrap();
+    assert_eq!(hook.format(), WebhookFormat::Json);
+    assert!(!String::from_utf8_lossy(&shown).contains("hidden"));
+    let sealed = "SELECT sealed FROM webhook";
+    let sealed: Vec<u8> = sqlx::query_scalar(sealed).fetch_one(&db).await.unwrap();
+    assert!(!String::from_utf8_lossy(&sealed).contains("hidden"));
+    // Not into the network of the server, and without a word about what is there.
+    let own = test(ours).await;
+    save(WebhookFormat::Json, "https://name.invalid/").await;
+    let none = test(ours).await;
+    assert_eq!((own.0, &own), (bad, &none));
+
+    assert_eq!(show(theirs).await.len(), 0);
+    let remove = server.send(Method::DELETE, path, &boss, theirs, ()).await;
+    assert_eq!(remove.status(), StatusCode::NO_CONTENT);
+    assert_ne!(show(ours).await.len(), 0);
 }
 
 #[sqlx::test(migrator = "MIGRATOR")]

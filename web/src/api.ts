@@ -29,13 +29,19 @@ import {
   RestoreRequestSchema,
   RevisionDetailSchema,
   type Role,
+  SavedWebhookSchema,
   SaveMemberRequestSchema,
   SaveOrgRequestSchema,
   SaveSiteRequestSchema,
+  SaveWebhookRequestSchema,
   SessionSchema,
   SiteDetailSchema,
+  WebhookSchema,
 } from "../gen/openwrt_mgmt/portal/v1/portal_pb";
-import { DeviceSettingsSchema } from "../gen/openwrt_mgmt/settings/v1/settings_pb";
+import {
+  DeviceSettingsSchema,
+  type WebhookFormat,
+} from "../gen/openwrt_mgmt/settings/v1/settings_pb";
 
 export class LoggedOut extends Error {}
 
@@ -294,6 +300,21 @@ export const addKey = async (
 };
 
 export const removeKey = (id: bigint) => send("DELETE", `keys/${id}`);
+
+export const webhook = async () =>
+  read(WebhookSchema, await send("GET", "webhook"));
+
+export const saveWebhook = async (format: WebhookFormat, url: string) => {
+  const request = create(SaveWebhookRequestSchema, { format, url });
+  const body = toBinary(SaveWebhookRequestSchema, request);
+  return read(SavedWebhookSchema, await send("PUT", "webhook", body));
+};
+
+export const removeWebhook = () => send("DELETE", "webhook");
+
+export const testWebhook = () =>
+  // The other server may take its time.
+  send("POST", "webhook/test", undefined, 25);
 
 const orgBody = (name: string) =>
   toBinary(SaveOrgRequestSchema, create(SaveOrgRequestSchema, { name }));

@@ -137,3 +137,21 @@ message Radio {
   // router has.
   string transmit_power = 5;
 }
+
+// Where an organization gets its notifications.
+message Webhook {
+  WebhookFormat format = 1;
+  // Often a secret by itself, so it is never sent to the portal.
+  string url = 2;
+  // Signs messages in WEBHOOK_FORMAT_JSON.
+  string secret = 3;
+}
+
+enum WebhookFormat {
+  WEBHOOK_FORMAT_UNSPECIFIED = 0;
+  // Signed like the webhooks of GitHub, in X-Hub-Signature-256.
+  WEBHOOK_FORMAT_JSON = 1;
+  WEBHOOK_FORMAT_NTFY = 2;
+  WEBHOOK_FORMAT_SLACK = 3;
+  WEBHOOK_FORMAT_DISCORD = 4;
+}

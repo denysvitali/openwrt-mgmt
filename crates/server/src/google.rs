@@ -1,8 +1,7 @@
 //! Sign in with Google: OpenID Connect with the authorization code flow and PKCE.
 //!
 //! The server asks Google for the token itself, so it does not need to check
-//! its signature (OpenID Connect Core, 3.1.3.7). This is the only connection
-//! the server makes besides the one to its database.
+//! its signature (OpenID Connect Core, 3.1.3.7).
 
 use crate::auth::{cookie, hash, set_cookie, start_session};
 use crate::events::{self, About};

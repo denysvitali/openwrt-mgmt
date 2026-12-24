@@ -292,6 +292,7 @@ the thing belongs to it. Queries for lists filter by org themselves. Updates of 
 - `device`: applied and failed revision, last seen, model, OpenWrt version, and its radios and LAN as last reported.
 - Clients and leases are kept in memory for connected routers only, and put together when someone looks: the gateway knows names and addresses, an access point who is on its Wi-Fi.
 - `outage`: when a router was away for more than three minutes, for a year. `ended_at IS NULL` while it is. `server_run` says when the server was there to notice.
+- `webhook`, `alert`: where an org gets its messages, and which problems there are to tell.
 - `event`: what happened and who did it, for a year. Outlives the router or site it is about.
 - `sample`: one row per router and minute with all its measurements, kept for 30 days, about 20 MB per router. `series` says what they are.
 - `client_sample`: the same for its Wi-Fi clients, about 70 MB for 30 of them. Apart, so that the charts of a router need not read through them.
@@ -312,7 +313,7 @@ log itself, this is in memory, so after a power cut there is nothing to see.
 The agent sends OpenTelemetry metrics (OTLP) over its connection, so they need no second login or port. The server uses its own
 clock, as routers may start in the past. Counters are stored as they are and turned into rates when read. Charts show averages,
 and the highest value of some as a band, as a minute without internet would not be seen in a month otherwise. Prometheus gets the
-current values, and the Helm chart has rules for alerts, so that the server does not have to send messages itself. An access point has
+current values, and the Helm chart has rules for alerts. An access point has
 no internet traffic of its own, so it shows what goes over its Wi-Fi, and only gateways count towards a total.
 
 - **Radios:** noise, signal of the clients, packets sent again and lost, and what the channel is used for. Interference is the time it is busy
@@ -329,6 +330,23 @@ no internet traffic of its own, so it shows what goes over its Wi-Fi, and only g
 A router says since when it is running once it is back. If it started in the meantime, it had no power. Otherwise its line did not work, or, if the server
 was not running for most of that time, nobody can tell, and it does not count against the router's availability. After a start of the server, an outage
 only opens after five minutes, as all routers have to come back first.
+
+### Notifications
+
+Orgs on a shared server have no Prometheus, so the server sends messages itself, about the same things as the alerts of the Helm chart. Each
+org has one webhook. `alerts.rs` compares every minute what is wrong with what is in `alert`, which also says who knows of it. So a restart
+neither repeats nor loses a message, except that one is sent twice if the server stops in the second between sending it and noting that.
+
+- A problem has to last for a while. Its message waits two more minutes for other routers of the site with the same one, as they rarely fail in the same second.
+- What does not get through is tried again after a minute, and then up to an hour. If the problem is over by then, there is only the message that says so.
+- What was wrong before the webhook was set up is never mentioned, not even when it ends. A new address for it changes nothing about that.
+- What the server cannot tell, such as the temperature of a router that is offline, neither starts nor ends anything.
+
+Tenants could use the webhook to reach what only the server can (`webhook.rs`). So it takes `https://` only, looks up the name once, refuses it if
+any of its addresses is not a public one, connects to exactly those it checked, and follows neither redirects nor proxy settings. It does not read what comes back, and
+the portal only says that it did not work, in the same words for a private name as for one that does not exist. An org gets at most
+60 messages an hour, and one with a slow server only holds up itself. The address is often a secret, so it is encrypted and never shown again.
+Names from routers lose all characters that a hostname cannot have, and what is left is escaped for Slack and Discord.
 
 ### Events
 
@@ -368,7 +386,7 @@ A compromised server can reconfigure every router, so limit what it can ask for:
 - No remote shell and no arbitrary exec in the protocol. It can only have Tailscale installed, from OpenWrt's own repositories or this one's releases, and a newer OpenWrt of the same release line, from its build service.
 - It could still open the firewall, ask for Wi-Fi passwords, or bring routers into a tailnet of its own. That is the price of managing these.
 - The agent has its own allowlist of UCI packages **and options**. Some UCI options run scripts (firewall includes, for example), so a package allowlist alone is not enough.
-- Settings and revisions contain passwords and keys. They are encrypted, with `ENCRYPTION_KEY` held outside the database, and the portal never gets the keys back, not even in diffs.
+- Settings and revisions contain passwords and keys. They are encrypted like webhooks, with `ENCRYPTION_KEY` held outside the database, and the portal never gets the keys back, not even in diffs.
 - Actions and images in CI are pinned by commit and digest, so nobody can change a build by moving a tag. Dependabot proposes new ones every month.
 - Agents get new versions from this repository's releases, not from the server. Signing the packages would also protect against someone with access to the releases.
 
@@ -393,7 +411,7 @@ Status: works on the VM, with a wrong release and a power cut, and on real MIPS 
 Done when: a deliberately broken agent release stops at the first device and that device recovers.
 
 **4. Visibility.** Clients, leases, radio stats, alerts for offline and failed applies.
-Status: done, with charts of the last 30 days, a list of all clients, and alerts through Prometheus. Signal and scans work with simulated radios on the VM. Left: what real Wi-Fi drivers report about them.
+Status: done, with charts of the last 30 days, a list of all clients, and alerts through Prometheus or a webhook. Signal and scans work with simulated radios on the VM. Left: what real Wi-Fi drivers report about them.
 
 **5. More users.** OIDC, roles per org/site, org UI, backup/restore drill, threat-model review.
 Status: Google login, orgs, roles and API keys work. Left: roles per site, the restore drill.
