@@ -1,7 +1,7 @@
 # The portal server. Keep the versions in step with mise.toml.
 FROM bufbuild/buf:1.76.0@sha256:d81ef436d89faaffda2f5241ebccc9e4a5a9c3aed626a2dab1a54086b01487ed AS buf
 
-FROM node:24.24.0-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f AS web
+FROM node:26.15.1-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33 AS web
 COPY --from=buf /usr/local/bin/buf /usr/local/bin/buf
 WORKDIR /src/web
 COPY web/package.json web/package-lock.json ./
@@ -19,7 +19,7 @@ COPY crates crates
 COPY --from=web /src/web/dist web/dist
 RUN cargo build --release --locked -p openwrt-mgmt-server
 
-FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
 # Links the package to the repository, whose CI may then push to it.
 LABEL org.opencontainers.image.source=https://github.com/denysvitali/openwrt-mgmt
 COPY --from=server /src/target/release/openwrt-mgmt-server /usr/local/bin/
