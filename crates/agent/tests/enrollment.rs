@@ -903,6 +903,18 @@ async fn a_router_brings_its_config_to_the_site(db: PgPool) {
             "'psk2'\n\toption key 'from the router'\n\toption network 'home'",
         )
         .replace("OpenWrt", "Home");
+    // Two that need more than a site offers.
+    let more = |name: &str, extra: &str| {
+        format!(
+            "\nconfig wifi-iface '{name}'\n\toption device 'radio0'\n\toption ssid '{name}'\n\toption encryption 'psk2'\n\toption network 'home'\n{extra}"
+        )
+    };
+    let wireless = wireless
+        + &more("Filtered", "\toption macfilter 'allow'\n")
+        + &more(
+            "Family",
+            "\nconfig wifi-station\n\tlist iface 'Other'\n\tlist iface 'Family'\n\toption key 'only for the tv'\n",
+        );
     let dir = router_dir(&ca, &wireless);
     let host = "config host\n\toption name 'tv'\n\toption mac '02:00:00:aa:bb:cc'\n\toption ip '192.168.1.20'\n";
     fs::write(dir.path().join("config/dhcp"), host).unwrap();
@@ -914,7 +926,12 @@ async fn a_router_brings_its_config_to_the_site(db: PgPool) {
 
     let path = format!("/api/devices/{id}/import");
     let found: Import = decode(server.send(Method::GET, &path, ()).await).await;
-    let keys: Vec<String> = found.items.into_iter().map(|i| i.key).collect();
+    let mut items = found.items;
+    let reasons: Vec<_> = (items.extract_if(.., |i| ["Family", "Filtered"].contains(&&*i.name)))
+        .map(|i| i.problem)
+        .collect();
+    assert!(reasons[0].contains("passwords per device") && reasons[1].contains("MAC filter"));
+    let keys: Vec<String> = items.into_iter().map(|i| i.key).collect();
     assert_eq!(keys.len(), 2, "{keys:?}");
     let request = ImportRequest { keys };
     // First, it has to be clear where the site's Wi-Fi goes.
@@ -934,7 +951,7 @@ async fn a_router_brings_its_config_to_the_site(db: PgPool) {
     assert_eq!(server.detail(id).await.networks[0].problem, "");
     server.change(Method::POST, &path, request).await;
     let found: Import = decode(server.send(Method::GET, &path, ()).await).await;
-    assert!(found.items.is_empty());
+    assert_eq!(found.items.len(), reasons.len());
     assert_eq!(
         server.preview().await.changes[0].summary,
         [

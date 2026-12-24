@@ -19,8 +19,6 @@ Found by reading and checked in the code, but not reproduced. Each starts with a
 - [ ] **The review does not say what a firewall change opens** (S). It shows "Adds the port forward X", without port or target, and never warns.
       Going back does not help, as the router still reaches us. Say "Lets the internet reach 192.168.1.20 on TCP 443", and warn about access
       to the router itself, a WAN zone that accepts everything, and guests who reach the LAN.
-- [ ] **Importing a Wi-Fi drops its protections silently** (S, agent). A MAC filter, passwords per device or a client limit are not even
-      reported. Refuse the first two, and list the rest as not taken over.
 - [ ] **"Devices cannot reach each other" promises too much** (S, agent). It only holds on one band of one router. Correct the text now, then
       add `bridge_isolate` for the other band.
 - [ ] **Links from alerts get lost** (S). The Google login ends on the router list, and a router of another org shows the list without a word.

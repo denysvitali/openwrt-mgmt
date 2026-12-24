@@ -2,12 +2,12 @@
 //! the system.
 
 use crate::store::Store;
-use crate::uci::{Section, Value};
-use openwrt_mgmt_proto::Message;
+use crate::uci::{Document, Section, Value};
 use openwrt_mgmt_proto::v1::{
     AccessPoint, Lease, Option as PbOption, Report, Section as PbSection, Station, StringList,
     Survey, WifiSecrets, option,
 };
+use openwrt_mgmt_proto::{Message, policy};
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::Read;
@@ -37,27 +37,7 @@ pub fn collect(store: &Store) -> Report {
             .filter(|(name, _)| !name.is_empty())
             .map(|(name, section)| to_pb(name, section))
             .collect();
-        report.other_wifi = (wireless.of_kind("wifi-iface"))
-            .filter(|(name, _)| !store.owns("wireless", name))
-            .map(|(name, section)| {
-                let mut section = to_pb(name, section);
-                // Only what tells an admin which network this is. No secrets.
-                section.options.retain(|o| {
-                    [
-                        "device",
-                        "mode",
-                        "network",
-                        "ssid",
-                        "encryption",
-                        "hidden",
-                        "isolate",
-                        "disabled",
-                    ]
-                    .contains(&o.name.as_str())
-                });
-                section
-            })
-            .collect();
+        report.other_wifi = other_wifi(store, &wireless);
     }
     if let Ok(network) = store.read("network")
         && let Ok(Some(lan)) = network.get("lan")
@@ -75,6 +55,37 @@ pub fn collect(store: &Store) -> Report {
         report.config.clear();
     }
     report
+}
+
+/// The Wi-Fi networks the server did not create, without what is secret.
+fn other_wifi(store: &Store, wireless: &Document) -> Vec<PbSection> {
+    // Passwords per device are sections of their own, for some networks or all.
+    let stations: Vec<_> = (wireless.of_kind("wifi-station"))
+        .map(|(_, station)| match station.options.get("iface") {
+            Some(Value::Scalar(names)) => names.split_whitespace().map(String::from).collect(),
+            Some(Value::List(names)) => names.clone(),
+            None => Vec::new(),
+        })
+        .collect();
+    // They call a section without a name something else, so that may be any.
+    let is_for = |ifaces: &Vec<String>, name: &str| {
+        ifaces.is_empty() || name.is_empty() || ifaces.iter().any(|i| i == name)
+    };
+    (wireless.of_kind("wifi-iface"))
+        .filter(|(name, _)| !store.owns("wireless", name))
+        .map(|(name, section)| {
+            let mut section = to_pb(name, section);
+            policy::redact("wireless", &mut section);
+            if stations.iter().any(|ifaces| is_for(ifaces, name)) {
+                section.options.push(PbOption {
+                    name: "wifi_station".into(),
+                    hidden: true,
+                    ..Default::default()
+                });
+            }
+            section
+        })
+        .collect()
 }
 
 /// The Wi-Fi networks the server did not create, with their passwords.

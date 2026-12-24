@@ -85,7 +85,9 @@ message Report {
   // The complete wifi-device sections, also with options the server may not set.
   repeated Section radios = 1;
   // Wi-Fi networks the server did not create, without their passwords. The name
-  // is empty for sections without one, which cannot be adopted.
+  // is empty for sections without one, which cannot be adopted. Since protocol
+  // version 5 with all options, those that the server may not set only by name.
+  // "wifi_station" then stands for passwords per device.
   repeated Section other_wifi = 2;
   // The device of the interface "lan", for example br-lan.
   string lan_device = 3;

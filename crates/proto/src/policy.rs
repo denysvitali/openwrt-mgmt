@@ -256,6 +256,7 @@ const ALLOWED: &[(&str, &str, &[&str])] = &[
             "key",
             "hidden",
             "isolate",
+            "bridge_isolate",
             "wds",
             "disabled",
             "maxassoc",

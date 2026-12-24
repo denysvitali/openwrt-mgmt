@@ -143,7 +143,8 @@ such as passwords, stays as it is, and the review says so. Settings do not chang
 A new router often has a config that should become the site's. Importing moves its Wi-Fi and fixed addresses to the site, and adds edits that
 turn off the router's own ones. Both arrive in one revision, so the Wi-Fi is never there twice or not at all. Networks stay on the router, and
 the site only learns about them, so that access points can offer them. What the site has already wins, but a Wi-Fi with another password is not
-imported, or its devices could not join anymore. The router sends its Wi-Fi passwords only when asked during an import, never in reports.
+imported, or its devices could not join anymore. Nor is one with a MAC filter or passwords per device, as a site cannot have these. Other options
+that get lost are listed. The router sends its Wi-Fi passwords only when asked during an import, never in reports.
 
 ### Tailscale
 

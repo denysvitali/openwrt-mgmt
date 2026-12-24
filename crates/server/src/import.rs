@@ -24,6 +24,20 @@ use openwrt_mgmt_proto::v1::{Option as UciOption, Report, Section, WifiSecrets, 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
+/// Which options of Wi-Fi are moved, or do not matter for the site.
+const MOVED: [&str; 9] = [
+    "device",
+    "mode",
+    "network",
+    "ssid",
+    "encryption",
+    "key",
+    "hidden",
+    "isolate",
+    "disabled",
+];
+const OLD_AGENT: &str = "Update the agent on this router first, because it does not report \
+                         everything about its Wi-Fi, such as a MAC filter";
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Something the router has, and what becomes of it. Without an id, the site
@@ -229,6 +243,34 @@ fn wifi_network<'a>(
         problem = "It is in different networks on its bands".into();
     } else if own.id(network).is_none() && !importable.contains(&network) {
         problem = "Its network is not one of the site and cannot be imported".into();
+    }
+    let has = |names: &[&str]| {
+        let mut options = sections.iter().flat_map(|s| &s.options);
+        options.any(|o| names.contains(&&*o.name))
+    };
+    // Without these, more devices could join than before, or fewer.
+    let protection = if has(&["macfilter"]) {
+        Some("a MAC filter")
+    } else if has(&["wifi_station", "wpa_psk_file", "sae_password_file", "ppsk"]) {
+        Some("passwords per device")
+    } else {
+        None
+    };
+    if let Some(protection) = protection {
+        problem = format!("It has {protection}, which the Wi-Fi of a site cannot have");
+    }
+    let options = sections.iter().flat_map(|s| &s.options);
+    let left: BTreeSet<&str> = options
+        .map(|o| o.name.as_str())
+        .filter(|name| !MOVED.contains(name))
+        .map(|name| match name {
+            "maxassoc" => "the client limit",
+            name => name,
+        })
+        .collect();
+    if protection.is_none() && !left.is_empty() {
+        let left: Vec<_> = left.into_iter().collect();
+        detail.push(format!("not taken over: {}", left.join(", ")));
     }
     let on = |option: &str| sections.iter().any(|s| scalar(s, option) == "1");
     let wanted = known.cloned().unwrap_or(Wifi {
@@ -444,7 +486,12 @@ pub async fn list(State(app): State<App>, DeviceId(id): DeviceId) -> Result<Prot
     let items = match device.full_control {
         true => find(&site, &Own::new(&device.settings, &device.report))
             .into_iter()
-            .map(|f| f.item)
+            .map(|mut f| {
+                if matches!(f.what, What::Wifi(..)) && !device.all_wifi_options {
+                    f.item.problem = OLD_AGENT.into();
+                }
+                f.item
+            })
             .collect(),
         false => Vec::new(),
     };
@@ -464,7 +511,11 @@ pub async fn import(
         return Err(refuse("Update the agent on this router first"));
     }
     let wifi = |key: &String| key.starts_with(ImportKind::Wifi.as_str_name());
-    let secrets = match request.keys.iter().any(wifi) {
+    let has_wifi = request.keys.iter().any(wifi);
+    if has_wifi && !device.all_wifi_options {
+        return Err(refuse(OLD_AGENT));
+    }
+    let secrets = match has_wifi {
         true => {
             let (sender, answer) = tokio::sync::oneshot::channel();
             app.0.online.send(id, Event::ReadWifi(sender));
@@ -752,6 +803,48 @@ mod tests {
             found.iter().filter(|i| i.problem.contains(text)).count()
         };
         assert_eq!((problems("My-TV"), problems("VLAN 20 in the site")), (1, 1));
+    }
+
+    #[test]
+    fn protections_do_not_get_lost() {
+        let mut router = router();
+        let mut set = |i: usize, name: &str| {
+            router.other_wifi[i].options.push(UciOption {
+                name: name.into(),
+                hidden: true,
+                ..Default::default()
+            });
+        };
+        set(0, "maxassoc");
+        set(1, "wmm");
+        set(1, "key");
+        set(2, "macfilter");
+        let (site, device) = Default::default();
+        let found = items(&site, &device, &router);
+        let find = |name: &str| found.iter().find(|i| i.name == name).unwrap();
+        assert_eq!(find("Home").problem, "");
+        let left = "not taken over: the client limit, wmm";
+        assert!(find("Home").detail.ends_with(left), "{found:?}");
+        assert!(find("Visitors").problem.contains("a MAC filter"));
+
+        router.other_wifi[2].options.pop();
+        let passwords = section("", "", &[("wifi_station", "")]).options;
+        router.other_wifi[2].options.extend(passwords);
+        let found = items(&site, &device, &router);
+        let visitors = found.iter().find(|i| i.name == "Visitors").unwrap();
+        assert!(visitors.problem.contains("passwords per device"));
+
+        // Also if the site has it, as that would let in everyone with the password.
+        let site = SiteSettings {
+            wifi: vec![Wifi {
+                ssid: "Visitors".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let found = items(&site, &device, &router);
+        let visitors = found.iter().find(|i| i.name == "Visitors").unwrap();
+        assert!(visitors.in_site && !visitors.problem.is_empty());
     }
 
     #[test]

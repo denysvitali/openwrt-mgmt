@@ -22,6 +22,9 @@ const MIN_PROTOCOL: i64 = 2;
 /// Agents before this version cannot change the router's own config, such as its
 /// radios, set up Tailscale or hand over Wi-Fi.
 pub const FULL_CONTROL: i64 = 3;
+/// Agents before this version leave out most options of the router's own Wi-Fi,
+/// and refuse `bridge_isolate`.
+pub const ALL_WIFI_OPTIONS: i64 = 5;
 const TOO_OLD: &str = "Update the agent on this router to configure it";
 const KEEP_REVISIONS: i64 = 50;
 

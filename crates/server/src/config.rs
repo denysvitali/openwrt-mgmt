@@ -308,6 +308,7 @@ pub struct LoadedDevice {
     /// The last one that is known.
     pub report: Report,
     pub full_control: bool,
+    pub all_wifi_options: bool,
 }
 
 type DeviceRow = (i64, i64, Vec<u8>, Option<Vec<u8>>, Option<Vec<u8>>);
@@ -329,6 +330,7 @@ pub async fn load_device(app: &App, id: i64) -> Result<LoadedDevice> {
         settings,
         report: app.0.online.report(id).or_else(stored).unwrap_or_default(),
         full_control: protocol >= fleet::FULL_CONTROL,
+        all_wifi_options: protocol >= fleet::ALL_WIFI_OPTIONS,
     })
 }
 
