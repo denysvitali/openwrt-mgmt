@@ -17,9 +17,10 @@ export ZIG_CC_TARGET=$arch-linux-musl ZIG_CC_CPU=
 linker=rust-lld flags=
 args=()
 if [[ $arch == armv7 ]]; then
-  # Needs an FPU. A static binary does not care which float ABI OpenWrt itself uses.
+  # Needs an FPU, but not NEON, which some do not have. ring looks for that itself.
+  # A static binary does not care which float ABI OpenWrt itself uses.
   target=$arch-unknown-linux-musleabihf key=${target//-/_}
-  export ZIG_CC_TARGET=arm-linux-musleabihf ZIG_CC_CPU=generic+v7a+vfp3d16
+  export ZIG_CC_TARGET=arm-linux-musleabihf ZIG_CC_CPU=generic+v7a+vfp3d16-neon
 fi
 if [[ $arch == mips* ]]; then
   # Tier 3 target: no prebuilt std, so build it. RUSTC_BOOTSTRAP only unlocks -Zbuild-std.
@@ -30,6 +31,8 @@ fi
 
 export "CC_$key=$root/tools/zig-cc" "AR_$key=$root/tools/zig-ar"
 export "CARGO_TARGET_${key^^}_LINKER=$linker" "CARGO_TARGET_${key^^}_RUSTFLAGS=$flags"
+# So that cargo notices another CPU, and builds the C code again.
+export "CFLAGS_$key=${ZIG_CC_CPU:+-mcpu=$ZIG_CC_CPU}"
 # A target directory per arch lets the builds run in parallel.
 args+=(--locked -p openwrt-mgmt-agent --target "$target" --target-dir "$root/target/$arch")
 
@@ -41,10 +44,14 @@ echo "$arch: $size bytes"
 
 if [[ $action == package ]]; then
   # OpenWrt's names. One static binary runs on all of them, but apk only installs an exact match.
+  # Without an FPU, as arm_cortex-a7 and arm_cortex-a9 are, or with an older instruction set,
+  # as mips_mips32 is, it does not run at all.
   case $arch in
-    mips*) packages=("${arch}_24kc") ;;
+    mips) packages=(mips_24kc) ;;
+    mipsel) packages=(mipsel_24kc mipsel_24kc_24kf mipsel_74kc) ;;
     aarch64) packages=(aarch64_generic aarch64_cortex-a53 aarch64_cortex-a72 aarch64_cortex-a76) ;;
-    armv7) packages=(arm_cortex-a15_neon-vfpv4) ;;
+    armv7) packages=(arm_cortex-a5_vfpv4 arm_cortex-a7_neon-vfpv4 arm_cortex-a7_vfpv4 arm_cortex-a8_vfpv3
+      arm_cortex-a9_neon arm_cortex-a9_vfpv3-d16 arm_cortex-a15_neon-vfpv4) ;;
     *) packages=("$arch") ;;
   esac
   version=$AGENT_VERSION-r$usage_release

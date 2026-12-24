@@ -33,6 +33,9 @@ Checked 2026-12-22 under QEMU's 24Kc CPU: Ed25519 signing and a TLS 1.3 connecti
 - No 64-bit atomics on 32-bit MIPS: no `AtomicU64` in the agent, and check new dependencies for it.
 - Devices with 8 MB flash or 64 MB RAM are out of scope until measured.
 
+A binary is published under each name OpenWrt has for CPUs that can run it, as `apk` wants an exact match. Left out are ARM chips before ARMv7 or without
+an FPU (`arm_cortex-a7`, `arm_cortex-a9`), and MIPS before release 2 (`mips_mips32`, `mipsel_mips32`).
+
 ## Supported OpenWrt
 
 **25.12 only, apk only.** 24.10 was announced as unsupported after September 2026, so an ipk pipeline would be new work for a dead branch.

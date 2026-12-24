@@ -86,7 +86,6 @@ What would make people choose this, in the order to build it. The first one make
 
 ## 6. Running a fleet
 
-- [ ] **More ARM and MIPS package names** (S). ARMv7 is only published as `arm_cortex-a15_neon-vfpv4`, so routers with a Cortex-A7 or A9 find no package. The binary is generic. Check each name in OpenWrt's index, and leave out chips without FPU.
 - [ ] **Apply later, and a window per site** (M). Also for agent updates. Only together with notifications and changes that undo themselves, as nobody watches at night.
 - [ ] **Restart a router** (S, agent). One fixed message, refused while something is being applied, limited in the agent too.
 - [ ] **An API for scripts** (M). Adding a site returns nothing and ignores duplicates silently. Then tokens for several routers that can be revoked, and a file for prepared images. Approval stays.

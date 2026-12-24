@@ -172,6 +172,11 @@ export function AddRouter({
               this in a shell on it:
             </Text>
             <Code label="Install command" text={installCommand(latest)} />
+            <Text size="sm" c="dimmed">
+              If the download fails with error 404, the architecture of the
+              router is not supported. There are packages for 64-bit x86 and
+              ARM, ARMv7 with an FPU, and MIPS 24Kc and 74Kc.
+            </Text>
           </Stack>
         </Timeline.Item>
         <Timeline.Item bullet="2" title="Connect it">
