@@ -46,6 +46,8 @@ pub struct Row {
     live_config: Option<Vec<u8>>,
     done_number: Option<i64>,
     done_config: Option<Vec<u8>>,
+    /// The router just said that the last one works.
+    confirming: bool,
 }
 
 /// What a router should have, compared to what it has.
@@ -56,6 +58,9 @@ pub struct Plan {
     pub wanted: Result<Apply, String>,
     /// What the router has from the server, as far as it knows.
     pub current: Apply,
+    /// The router has another revision than that, such as after restoring a
+    /// backup of the database.
+    pub unknown: bool,
     /// What the router said last.
     pub report: Report,
     /// Applying would change something that is not on its way already.
@@ -142,7 +147,9 @@ pub async fn plans(
          left(encode(sha256(public_key), 'hex'), 16) AS fingerprint, protocol_version, applied_revision,
          device.settings, sealed_settings, inventory, last.state AS last_state, last.reason AS last_reason,
          live.number AS live_number, live.config AS live_config,
-         done.number AS done_number, done.config AS done_config
+         done.number AS done_number, done.config AS done_config,
+         EXISTS (SELECT FROM revision WHERE device_id = device.id AND number = applied_revision
+             AND state = 'sent') AS confirming
          FROM device JOIN org ON org.id = device.org_id JOIN site ON site.id = site_id
          LEFT JOIN LATERAL (SELECT state, reason FROM revision
              WHERE device_id = device.id ORDER BY number DESC LIMIT 1) last ON true
@@ -204,7 +211,11 @@ fn plan(
     let live = open(device.live_number, &device.live_config);
     let done = open(device.done_number, &device.done_config);
 
-    let unknown_leftovers = matches!(live, Ok(None)) && device.applied_revision > 0;
+    let applied = device.applied_revision;
+    // Or a new one is on its way and replaces whatever it has.
+    let replacing = device.live_number != device.done_number
+        && device.live_number.is_some_and(|number| number > applied);
+    let unknown = applied != device.done_number.unwrap_or(0) && !device.confirming && !replacing;
     let current = done.clone().ok().flatten().unwrap_or_default();
     let wanted = (|| {
         let site = site.as_ref().map_err(Clone::clone)?;
@@ -212,7 +223,7 @@ fn plan(
         live.clone()?;
         done?;
         let untouched = site == &SiteSettings::default() && settings == DeviceSettings::default();
-        if untouched && !unknown_leftovers && current == Apply::default() {
+        if untouched && !unknown && current == Apply::default() {
             return Ok(Apply::default());
         }
         if device.protocol_version < MIN_PROTOCOL {
@@ -231,7 +242,7 @@ fn plan(
         })
     })();
     let live = live.ok().flatten().unwrap_or_default();
-    let changed = unknown_leftovers
+    let changed = unknown
         || wanted
             .as_ref()
             .is_ok_and(|w| !render::diff(&live, w).is_empty());
@@ -239,6 +250,7 @@ fn plan(
         settings: settings.unwrap_or_default(),
         wanted,
         current,
+        unknown,
         report: inventory.unwrap_or_default(),
         changed,
         device,
@@ -398,6 +410,19 @@ pub async fn react(app: &App, device: i64, status: &Status) -> Result<Option<Bod
         .bind(rollout)
         .execute(&mut *tx)
         .await?;
+    }
+    // The router refuses numbers it has seen, so it never gets these. They are
+    // from a backup, and what it has under that number may be something else.
+    let stuck = sqlx::query(
+        "UPDATE revision SET state = 'superseded' WHERE device_id = $1
+         AND (state = 'queued' AND number <= $2 OR state = 'sent' AND number < $2)",
+    )
+    .bind(device)
+    .bind(applied.max(failed))
+    .execute(&mut *tx)
+    .await?;
+    if stuck.rows_affected() > 0 {
+        drop_orphans(&mut *tx).await?;
     }
     tx.commit().await?;
 

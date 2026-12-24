@@ -234,6 +234,11 @@ async fn preview(State(app): State<App>, SiteId(id): SiteId) -> Result<Proto<Pre
                     let review = review(&site, &plan.settings, &plan.report, &before, wanted);
                     change.summary = review.summary;
                     change.warnings = review.warnings;
+                    if plan.unknown {
+                        let note = "This router has a config that the server does not know, maybe because \
+                                    a backup was restored. More may change than what is shown here.";
+                        change.warnings.push(note.into());
+                    }
                     if wanted.tailscale.is_some() {
                         let note = room_for_tailscale(&now);
                         change

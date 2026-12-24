@@ -1109,6 +1109,43 @@ async fn a_queued_config_does_not_undo_later_edits(db: PgPool) {
 }
 
 #[sqlx::test(migrator = "MIGRATOR")]
+async fn a_restored_backup_does_not_hide_what_a_router_has(db: PgPool) {
+    let (server, ca) = setup(db.clone()).await;
+    let (agent, id) = server.enroll(router_dir(&ca, WIRELESS)).await;
+    let run = async |query: &'static str| sqlx::query(query).execute(&db).await.unwrap();
+    server.save_wifi("Home", "first password").await;
+    server.wait_for_config(id, ConfigState::Changed).await;
+    server.apply(false).await;
+    server.wait_for_config(id, ConfigState::Unspecified).await;
+    run("CREATE TABLE backup AS SELECT settings FROM site").await;
+    server.save_wifi("New", "first password").await;
+    server.apply(false).await;
+    server.wait_for_config(id, ConfigState::Unspecified).await;
+    assert!(server.preview().await.changes.is_empty());
+
+    // The router has just said that it works, and that is not stored yet.
+    run("UPDATE revision SET state = 'sent' WHERE number = 2").await;
+    server.wait_for_config(id, ConfigState::Sent).await;
+    assert!(server.preview().await.changes.is_empty());
+
+    // The backup is from before that, and another change was about to be sent.
+    run("UPDATE site SET settings = (SELECT settings FROM backup)").await;
+    run("UPDATE revision SET state = 'queued', config = 'another one' WHERE number = 2").await;
+    let server = server.restart().await;
+    server.wait_for_config(id, ConfigState::Changed).await;
+    assert_eq!(server.preview().await.changes[0].warnings.len(), 1);
+    // Also if the backup knows nothing of it.
+    run("DELETE FROM revision WHERE number = 2").await;
+    server.wait_for_config(id, ConfigState::Changed).await;
+    assert!(agent.config("wireless").contains("New"));
+    server.apply(false).await;
+    server.wait_for_config(id, ConfigState::Unspecified).await;
+    assert!(!agent.config("wireless").contains("New"));
+    assert!(server.preview().await.changes.is_empty());
+    agent.stop();
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
 async fn a_stopped_rollout_reaches_nobody(db: PgPool) {
     let (server, ca) = setup(db.clone()).await;
     let (first, first_id) = server.enroll(router_dir(&ca, WIRELESS)).await;

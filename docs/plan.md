@@ -171,6 +171,9 @@ join anymore, and applies it. The config itself is one click away. The request c
 That creates one revision per router. The first one goes alone, preferably an online one. The others follow once it is confirmed, and
 are cancelled if it fails. The server confirms a revision only if it has sent it and not replaced it since.
 
+A router may have another revision than the database knows, such as after restoring a backup. Then there is always something to apply, with a
+warning, and queued revisions with a number that the router has seen are dropped: it would refuse them, and has something else under that number.
+
 ### Agent updates
 
 The server asks for a version, by number only. The agent downloads it from GitHub, or from a mirror set on the
