@@ -17,7 +17,7 @@ message LoginRequest {
   string password = 1;
 }
 
-// GET /api/login/google starts a login with Google.
+// GET /api/login/oidc starts a login with the provider.
 
 // POST /api/logout
 message LogoutRequest {
@@ -36,12 +36,16 @@ message Session {
   repeated Membership orgs = 4;
   // POST /api/session/invitations/{id} accepts one, DELETE declines it.
   repeated Invitation invitations = 5;
+  // The name of whom people log in with, empty for the password.
+  string provider = 6;
 }
 
 enum LoginMethod {
   LOGIN_METHOD_UNSPECIFIED = 0;
   LOGIN_METHOD_PASSWORD = 1;
   LOGIN_METHOD_GOOGLE = 2;
+  // Another one that speaks OpenID Connect.
+  LOGIN_METHOD_PROVIDER = 3;
 }
 
 // An organization and what the user may do in it.

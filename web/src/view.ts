@@ -69,7 +69,7 @@ export function setParams(changes: Record<string, string>) {
 
 const TARGET = "target";
 
-/** Google sends the browser back without the hash, so it waits here. */
+/** The login provider sends the browser back without the hash, so it waits here. */
 export const keepTarget = () => sessionStorage.setItem(TARGET, location.hash);
 
 /** Goes on to where someone wanted to go before they had to log in. */

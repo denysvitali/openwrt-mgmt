@@ -4,7 +4,7 @@
 use axum::body::Body;
 use axum::extract::{Form, State};
 use axum::http::{Method, Request, Response, StatusCode, header};
-use axum::routing::post;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use base64::Engine;
 use base64::prelude::BASE64_URL_SAFE_NO_PAD as BASE64;
@@ -13,7 +13,7 @@ use openwrt_mgmt_proto::Message;
 use openwrt_mgmt_proto::portal::{
     EventKind, Events, Members, Overview, Role, SaveMemberRequest, Session,
 };
-use openwrt_mgmt_server::{App, Config, Google, MIGRATOR, router};
+use openwrt_mgmt_server::{App, Config, MIGRATOR, Provider, router};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use std::collections::HashMap;
@@ -58,13 +58,12 @@ impl Server {
             .route("/token", post(token))
             .with_state(google.clone());
         tokio::spawn(async move { axum::serve(listener, fake).await.unwrap() });
+        let mut provider = Provider::google("client".into(), "secret".into());
+        provider.endpoints.as_mut().unwrap().token_endpoint = format!("http://{address}/token");
         let config = Config {
             public_url: ORIGIN.into(),
             admin_password: Some("correct horse battery".into()),
-            google: Some(Google {
-                token_url: format!("http://{address}/token"),
-                ..Google::new("client".into(), "secret".into())
-            }),
+            provider: Some(provider),
             admin_emails: vec!["Boss@Example.com".into()],
             sign_ups,
             encryption_key: Some("5a".repeat(32)),
@@ -84,6 +83,7 @@ impl Server {
         let start = self.request(start.unwrap()).await;
         let location = start.headers()[header::LOCATION].to_str().unwrap();
         let query = location.split_once('?').unwrap().1;
+        assert_eq!(query.matches('?').count(), 0);
         let query: HashMap<String, String> = form_urlencoded::parse(query.as_bytes())
             .into_owned()
             .collect();
@@ -1413,4 +1413,135 @@ async fn every_file_of_the_portal_is_served(db: PgPool) {
         assert_eq!(response.status(), StatusCode::OK, "{name}");
         assert!(response.headers().contains_key("portal-build"));
     }
+}
+
+/// Stands in for a provider such as Authentik, which wants its login as the
+/// specification says, and only tells the address when asked for it.
+async fn start_provider(db: PgPool, trust_emails: bool) -> (Server, String) {
+    async fn token(headers: header::HeaderMap, state: State<FakeGoogle>) -> Json<Value> {
+        // client:se+cret
+        let basic = "Basic Y2xpZW50OnNlJTJCY3JldA==";
+        assert_eq!(headers[header::AUTHORIZATION], basic);
+        let (mut claims, _) = state.0.0.lock().unwrap().clone().unwrap();
+        for hidden in ["email", "email_verified", "name"] {
+            claims.as_object_mut().unwrap().remove(hidden);
+        }
+        claims["aud"] = json!(["client"]);
+        let payload = BASE64.encode(claims.to_string());
+        let id_token = format!("header.{payload}.signature");
+        Json(json!({ "id_token": id_token, "access_token": "access" }))
+    }
+    async fn userinfo(headers: header::HeaderMap, state: State<FakeGoogle>) -> Json<Value> {
+        assert_eq!(headers[header::AUTHORIZATION], "Bearer access");
+        let (claims, _) = state.0.0.lock().unwrap().take().unwrap();
+        let sub = claims.get("other_sub").unwrap_or(&claims["sub"]);
+        Json(json!({
+            "sub": sub,
+            "email": claims["email"],
+            "email_verified": claims["email_verified"],
+        }))
+    }
+    let google = FakeGoogle::default();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let issuer = format!("{base}/app/");
+    let about = json!({
+        "issuer": issuer,
+        "authorization_endpoint": format!("{base}/authorize?kind=code"),
+        "token_endpoint": format!("{base}/token"),
+        "userinfo_endpoint": format!("{base}/userinfo"),
+    });
+    let fake = Router::new()
+        .route(
+            "/app/.well-known/openid-configuration",
+            get(|| async { Json(about) }),
+        )
+        .route("/token", post(token))
+        .route("/userinfo", get(userinfo))
+        .with_state(google.clone());
+    tokio::spawn(async move { axum::serve(listener, fake).await.unwrap() });
+    let new = |issuer: &str| Provider::new(issuer.into(), "client".into(), "se+cret".into());
+    assert!(new("http://sso.example/").is_err());
+    let mut provider = new("https://sso.example/").unwrap();
+    assert_eq!(provider.name, "sso.example");
+    // Without the slash, as people do.
+    provider.issuer = format!("{base}/app");
+    provider.trust_emails = trust_emails;
+    let config = Config {
+        public_url: ORIGIN.into(),
+        provider: Some(provider),
+        admin_emails: vec![BOSS.into()],
+        ..Default::default()
+    };
+    let router = router(App::new(db.clone(), config).unwrap());
+    (Server { router, google, db }, issuer)
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn any_provider_can_say_who_someone_is(db: PgPool) {
+    let google = Server::start(db.clone(), false).await;
+    let boss = google.log_in_as(BOSS, "1").await.unwrap();
+    let org = google.session(&boss).await.orgs[0].id;
+    google
+        .invite(&boss, org, "ann@example.com", Role::Admin)
+        .await;
+    let ann = google.log_in_as("ann@example.com", "2").await.unwrap();
+
+    let (server, issuer) = start_provider(db.clone(), false).await;
+    let log_in = async |email: &str, id: &str, change: fn(&mut Value)| {
+        let iss = issuer.clone();
+        let logged_in = server.log_in(|claims| {
+            claims["iss"] = iss.into();
+            claims["email"] = email.into();
+            claims["sub"] = id.into();
+            change(claims);
+        });
+        logged_in.await
+    };
+    // Whom Google vouched for has to log in again.
+    assert_eq!(server.session(&ann).await.user, "");
+    let session = server.session("").await;
+    assert_eq!(session.provider, "sso.example");
+
+    let failed = || Err("failed".to_string());
+    let tampered: [fn(&mut Value); 4] = [
+        |c| c["iss"] = "https://accounts.google.com".into(),
+        |c| c["email_verified"] = false.into(),
+        |c| c["email_verified"] = Value::Null,
+        |c| c["other_sub"] = "7".into(),
+    ];
+    for change in tampered {
+        assert_eq!(log_in(BOSS, "1", change).await, failed());
+    }
+
+    // The same id from someone else is another person, even with the address.
+    let refused = log_in("ann@example.com", "2", |_| {}).await;
+    assert_eq!(refused, Err("refused".into()));
+    let boss = log_in(BOSS, "2", |c| c["email_verified"] = "true".into()).await;
+    let boss = boss.unwrap();
+    assert!(server.session(&boss).await.operator);
+    server
+        .invite(&boss, org, "bob@example.com", Role::Viewer)
+        .await;
+    let bob = log_in("bob@example.com", "3", |_| {}).await.unwrap();
+    let orgs = server.session(&bob).await.orgs;
+    assert_eq!((orgs[0].id, orgs[0].role()), (org, Role::Viewer));
+    // Known by the id from now on.
+    let bob = log_in("bobby@example.com", "3", |_| {}).await.unwrap();
+    assert_eq!(server.session(&bob).await.orgs, orgs);
+
+    // Those who logged in with Google are still known there.
+    let ann = google.log_in_as("ann@example.com", "2").await.unwrap();
+    assert_eq!(google.session(&ann).await.orgs[0].role(), Role::Admin);
+    assert_eq!(google.session(&bob).await.user, "");
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn addresses_count_unchecked_if_the_settings_say_so(db: PgPool) {
+    let (server, issuer) = start_provider(db, true).await;
+    let logged_in = server.log_in(|claims| {
+        claims["iss"] = issuer.into();
+        claims["email_verified"] = false.into();
+    });
+    assert!(logged_in.await.is_ok());
 }

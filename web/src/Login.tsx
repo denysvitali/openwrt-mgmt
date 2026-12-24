@@ -9,22 +9,25 @@ import {
 } from "@mantine/core";
 import { IconBrandGoogle } from "@tabler/icons-react";
 import { type SubmitEvent, useEffect, useRef, useState } from "react";
-import { LoginMethod } from "../gen/openwrt_mgmt/portal/v1/portal_pb";
+import {
+  LoginMethod,
+  type Session,
+} from "../gen/openwrt_mgmt/portal/v1/portal_pb";
 import * as api from "./api";
 import { ErrorNotice } from "./ui";
 import { keepTarget } from "./view";
 
 const REASONS: Record<string, string> = {
   refused:
-    "This Google account has no access. Ask an admin to allow its address.",
-  failed: "Logging in with Google did not work. Try again.",
+    "This account has no access. Ask an admin to allow its email address.",
+  failed: "Logging in did not work. Try again.",
 };
 
 export function Login({
-  method,
+  session,
   onDone,
 }: {
-  method: LoginMethod;
+  session: Session;
   onDone: () => void;
 }) {
   return (
@@ -40,10 +43,10 @@ export function Login({
               Log in to manage your routers
             </Text>
           </Stack>
-          {method === LoginMethod.GOOGLE ? (
-            <GoogleLogin />
-          ) : (
+          {session.method === LoginMethod.PASSWORD ? (
             <PasswordLogin onDone={onDone} />
+          ) : (
+            <ProviderLogin name={session.provider} />
           )}
         </Stack>
       </Card>
@@ -51,7 +54,7 @@ export function Login({
   );
 }
 
-function GoogleLogin() {
+function ProviderLogin({ name }: { name: string }) {
   // Set by the server when it sends the browser back here.
   const [reason] = useState(
     () => new URLSearchParams(location.search).get("login") ?? "",
@@ -65,11 +68,11 @@ function GoogleLogin() {
       <Button
         component="a"
         size="md"
-        href="/api/login/google"
+        href="/api/login/oidc"
         onClick={keepTarget}
         leftSection={<IconBrandGoogle size={18} />}
       >
-        Sign in with Google
+        Sign in with {name}
       </Button>
     </>
   );

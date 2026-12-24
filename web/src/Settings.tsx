@@ -116,9 +116,9 @@ export function Settings({
       <Section
         title="People"
         about={
-          session.method === LoginMethod.GOOGLE
-            ? "They log in with the Google account of that address. Nobody gets an email, so tell them. Who is logged in already sees the invitation after logging in again."
-            : "Everyone uses the one password now. This list counts once logging in with Google is set up on the server."
+          session.method === LoginMethod.PASSWORD
+            ? "Everyone uses the one password now. This list counts once logging in with Google or another provider is set up on the server."
+            : `They log in with the ${session.provider} account of that address. Nobody gets an email, so tell them. Who is logged in already sees the invitation after logging in again.`
         }
         action={add("Allow someone", { kind: "invite" })}
       >
@@ -320,7 +320,7 @@ function MemberForm({
     >
       {!member && (
         <TextInput
-          label="Email address of the Google account"
+          label="Email address of the account"
           type="email"
           required
           autoComplete="off"

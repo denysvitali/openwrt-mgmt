@@ -3,8 +3,8 @@
 use crate::App;
 use crate::auth::{self, Actor, Operator, OrgAdmin};
 use crate::events::{self, About};
-use crate::google::lock_accounts;
 use crate::http::{Body, Proto, Result, missing, refuse};
+use crate::oidc::lock_accounts;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::routing::{delete, get, post, put};

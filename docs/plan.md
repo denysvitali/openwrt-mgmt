@@ -392,9 +392,9 @@ did. Only admins see events about who has access. Removing an organization remov
 A React app in TypeScript, built with Vite and included in the server binary, so there is still one thing to deploy.
 Its API is protobuf over plain HTTP: one schema gives both sides their types. The page polls every few seconds.
 For that, a site is only planned again once something it depends on is different in the database (`glance.rs`). Reviews and applying always plan anew.
-Mantine draws it, with charts of our own and no other library for routes or state. It is dense and calm like UniFi: a narrow rail of icons, tables, a panel at the side to edit, a bar for what is waiting to be applied, gray with one blue. On phones, the navigation is at the bottom, rows show their facts below the name, and dialogs fill the screen. Routers and sites have tabs, which are in the URL. People log in with Google, or with one password if that is not set up.
+Mantine draws it, with charts of our own and no other library for routes or state. It is dense and calm like UniFi: a narrow rail of icons, tables, a panel at the side to edit, a bar for what is waiting to be applied, gray with one blue. On phones, the navigation is at the bottom, rows show their facts below the name, and dialogs fill the screen. Routers and sites have tabs, which are in the URL. People log in with Google or another provider, or with one password if none is set up.
 
-The view is in the hash of the URL, also through a login with Google, and only what `view.ts` can parse is ever opened. Links from alerts name the
+The view is in the hash of the URL, also through a login with a provider, and only what `view.ts` can parse is ever opened. Links from alerts name the
 org, as people can belong to several. What is not in the org looks the same whether it exists elsewhere or not.
 Filters and the order of a list are in the hash too. An open dialog has an entry of its own in the history (`back.ts`), so that the back button only closes it, and a form
 asks before it throws away what was typed.
@@ -404,11 +404,13 @@ server, an open page says that it is old, by the `portal-build` header.
 
 ### Access
 
-- An `invitation` is for an address, an `account` for a person, known by Google's id. Only a login with the address, after it was invited,
+- An `invitation` is for an address, an `account` for a person, known by the id at their login provider, together with its issuer. Only a login with the address, after it was invited,
   turns one into a membership. Addresses get new owners, and a stranger's org can look like one's own, so whoever has an org already is asked.
 - With sign-ups on, tenants are strangers who share a database: charts are limited per org, and there are generous limits on how much each can store.
 - Admins of the server come from its settings, not the database, so nobody can make themselves one through the portal.
-- Google's token is not checked for a signature, because the server gets it from Google itself. That avoids fetching and caching keys.
+- The provider's token is not checked for a signature, because the server gets it from the provider itself. That avoids fetching and caching keys.
+- There is one provider at a time (`oidc.rs`), as each decides who owns an address. Sessions from the one before end. An address counts if the provider
+  says that it was checked, or if the server's settings say that nobody can choose their own.
 - API keys belong to an org, not a person, and can never decide who has access. Only their hash is stored. Whoever removes a person sees which keys they created, and can remove these too.
 - Sessions are in the database, so removing someone works at once, and so does logging out everywhere.
 
@@ -447,7 +449,7 @@ Done when: a deliberately broken agent release stops at the first device and tha
 Status: done, with charts of the last 30 days, a list of all clients, and alerts through Prometheus or a webhook. Signal and scans work with simulated radios on the VM. Left: what real Wi-Fi drivers report about them.
 
 **5. More users.** OIDC, roles per org/site, org UI, backup/restore drill, threat-model review.
-Status: Google login, orgs, roles and API keys work. Left: roles per site, the restore drill.
+Status: login with Google or another provider, orgs, roles and API keys work. Left: roles per site, the restore drill.
 
 **6. The whole router.** Its state and config, changes to it, import into a site, Tailscale.
 Status: works on the VM, including the installation of Tailscale, and in tests with routers set up like a real pair without a `lan`. The small Tailscale

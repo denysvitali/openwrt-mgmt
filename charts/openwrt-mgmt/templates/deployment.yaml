@@ -52,6 +52,9 @@ spec:
             - name: INTERNAL_URL
               value: https://{{ . }}
             {{- end }}
+            {{- if and .Values.google.clientId .Values.oidc.issuer }}
+            {{- fail "use google or oidc, not both" }}
+            {{- end }}
             {{- if .Values.google.clientId }}
             - name: GOOGLE_CLIENT_ID
               value: {{ .Values.google.clientId | quote }}
@@ -64,6 +67,24 @@ spec:
               value: {{ required "google.adminEmails is required" (.Values.google.adminEmails | join ",") | quote }}
             - name: SIGN_UPS
               value: {{ .Values.google.signUps | quote }}
+            {{- else if .Values.oidc.issuer }}
+            - name: OIDC_ISSUER
+              value: {{ .Values.oidc.issuer | quote }}
+            - name: OIDC_CLIENT_ID
+              value: {{ required "oidc.clientId is required" .Values.oidc.clientId | quote }}
+            - name: OIDC_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secretName }}
+                  key: oidc-client-secret
+            - name: OIDC_NAME
+              value: {{ .Values.oidc.name | quote }}
+            - name: OIDC_TRUST_EMAILS
+              value: {{ .Values.oidc.trustEmails | quote }}
+            - name: ADMIN_EMAILS
+              value: {{ required "oidc.adminEmails is required" (.Values.oidc.adminEmails | join ",") | quote }}
+            - name: SIGN_UPS
+              value: {{ .Values.oidc.signUps | quote }}
             {{- else }}
             - name: ADMIN_PASSWORD
               valueFrom:

@@ -122,7 +122,7 @@ export function App() {
         {error ? <LoadFailed reason={error} retry={load} /> : <Loading />}
       </Stack>
     );
-  if (!session.user) return <Login method={session.method} onDone={load} />;
+  if (!session.user) return <Login session={session} onDone={load} />;
 
   if (!org)
     return (

@@ -43,22 +43,38 @@ They are in the prerelease `rolling`, and the `main` image offers its own to sit
 
 ## Logging in
 
-With `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`, people log in with Google and `ADMIN_PASSWORD` is ignored. Without them,
-there is one password for everyone. To set it up:
+People log in with Google, or with [another provider](#other-providers). `ADMIN_PASSWORD` is ignored then. Without either, there is one
+password for everyone. To set up Google:
 
 1. Create an OAuth client of the type "Web application" in the [Google Cloud console](https://console.cloud.google.com/apis/credentials),
-   with the redirect URI `https://<your host>/api/login/google/callback`.
+   with the redirect URI `https://<your host>/api/login/google/callback`. Set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`.
 2. Put your own address in `ADMIN_EMAILS`. These accounts are in charge of the whole server.
 3. The server has to reach `oauth2.googleapis.com` on port 443. Besides that and the database, it only connects to the
    addresses that admins choose for [notifications](#notifications).
 
-Only list addresses you control for good: whoever can log in to Google with them is in charge.
+Only list addresses you control for good: whoever can log in with them is in charge.
 
-Nobody else gets in until an admin allows their address under Settings. `SIGN_UPS=true` lets in anyone with a Google account,
+Nobody else gets in until an admin allows their address under Settings. `SIGN_UPS=true` lets in anyone with an account at the provider,
 each with an organization of their own.
 
 Organizations are separate: each has its own sites, routers, people and API keys. People can belong to several, as viewer,
 editor or admin.
+
+### Other providers
+
+Any provider with OpenID Connect works, such as Authentik, Keycloak or Entra ID. Two-factor authentication is up to it.
+
+1. Create a confidential client with the redirect URI `https://<your host>/api/login/oidc/callback` and the scopes `openid`, `email` and `profile`.
+2. Set `OIDC_ISSUER`, `OIDC_CLIENT_ID` and `OIDC_CLIENT_SECRET`. The issuer is what comes before `/.well-known/openid-configuration`.
+   The server has to reach it, with a certificate that browsers trust. `OIDC_NAME` is for the button.
+3. Set `ADMIN_EMAILS` as above.
+
+The provider has to say that it has checked an email address, because an address is all it takes to get in. Entra ID does not, nor does Authentik
+by default. `OIDC_TRUST_EMAILS=true` lets people in anyway. **Only use it if nobody can choose their own address there**, or they could
+take the one of an admin. For Entra ID, use the issuer of your own tenant, and add the optional claim `email` to the ID token.
+
+An account belongs to the provider it was made with. After changing to another one, those in `ADMIN_EMAILS` can log in right away. They have to remove the
+others under Settings and allow them again.
 
 ## API
 

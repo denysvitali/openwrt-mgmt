@@ -1,12 +1,12 @@
 //! Who is asking, and for which org.
 //!
-//! People log in with Google, or with one password if Google is not set up.
+//! People log in with Google or another provider, or with one password without any.
 //! Programs use API keys. Each request is about one org, and what it names has
 //! to belong to that org: handlers get ids only as [`SiteId`] and [`DeviceId`],
 //! which check it.
 
 use crate::http::{Body, Error, Proto, Result, forbid, missing, refuse};
-use crate::{App, google, hex, random};
+use crate::{App, hex, random};
 use axum::Extension;
 use axum::extract::{FromRequestParts, RawPathParams, Request, State};
 use axum::http::request::Parts;
@@ -94,28 +94,32 @@ async fn identify(app: &App, headers: &HeaderMap) -> Result<Option<Actor>> {
     let Some(token) = cookie(headers, COOKIE) else {
         return Ok(None);
     };
-    type Found = Option<(Option<i64>, Option<String>, String)>;
+    type Found = Option<(Option<i64>, String, Option<String>, String)>;
     let session: Found = sqlx::query_as(
-        "SELECT account_id, email, coalesce(email, nullif(name, ''), 'Someone') FROM session
+        "SELECT account_id, coalesce(google_id, ''), email,
+             coalesce(email, nullif(name, ''), 'Someone') FROM session
          LEFT JOIN account ON account.id = account_id WHERE sha256 = $1 AND expires_at > now()",
     )
     .bind(session_hash(app, token))
     .fetch_optional(&app.0.db)
     .await?;
+    let provider = app.0.provider.as_ref();
     Ok(match session {
-        Some((Some(account), email, name)) if app.0.google.is_some() => Some(Actor {
-            account: Some(account),
-            operator: email.is_some_and(|e| app.0.admin_emails.contains(&e)),
-            name,
-            key: None,
-        }),
-        Some((None, ..)) if app.0.google.is_none() => Some(Actor {
+        Some((Some(account), key, email, name)) if provider.is_some_and(|p| p.knows(&key)) => {
+            Some(Actor {
+                account: Some(account),
+                operator: email.is_some_and(|e| app.0.admin_emails.contains(&e)),
+                name,
+                key: None,
+            })
+        }
+        Some((None, ..)) if provider.is_none() => Some(Actor {
             account: None,
             name: "admin".into(),
             operator: true,
             key: None,
         }),
-        // From before Google was turned on or off.
+        // From before the way to log in was changed.
         _ => None,
     })
 }
@@ -296,9 +300,9 @@ async fn owned(parts: &mut Parts, app: &App, query: &'static str, what: &str) ->
     found.ok_or_else(|| missing(what))
 }
 
-/// Without Google, sessions end when the password changes.
+/// Without a provider, sessions end when the password changes.
 fn session_hash(app: &App, token: &str) -> Vec<u8> {
-    match (&app.0.google, &app.0.session_salt) {
+    match (&app.0.provider, &app.0.session_salt) {
         (None, Some(salt)) => hash(&format!("{token} {salt}")),
         _ => hash(token),
     }
@@ -329,9 +333,11 @@ pub async fn login(
     State(app): State<App>,
     Body(request): Body<LoginRequest>,
 ) -> Result<impl IntoResponse> {
-    let Some(password) = app.0.password.as_ref().filter(|_| app.0.google.is_none()) else {
-        return Err(refuse("Log in with Google"));
-    };
+    if let Some(provider) = &app.0.provider {
+        return Err(refuse(format!("Log in with {}", provider.name)));
+    }
+    let password = app.0.password.as_ref();
+    let password = password.ok_or_else(|| refuse("There is no password"))?;
     if hmac::verify(&app.0.key, request.password.as_bytes(), password.as_ref()).is_err() {
         tokio::time::sleep(Duration::from_secs(1)).await;
         return Err(Error::Refused(
@@ -370,12 +376,15 @@ pub async fn logout(
 
 /// GET /api/session, also for those who are not logged in.
 pub async fn session(State(app): State<App>, headers: HeaderMap) -> Result<Proto<Session>> {
-    let method = match app.0.google {
-        Some(_) => LoginMethod::Google,
+    let provider = app.0.provider.as_ref();
+    let method = match provider {
+        Some(provider) if provider.is_google() => LoginMethod::Google,
+        Some(_) => LoginMethod::Provider,
         None => LoginMethod::Password,
     };
     let mut session = Session {
         method: method.into(),
+        provider: provider.map(|p| p.name.clone()).unwrap_or_default(),
         ..Default::default()
     };
     if let Some(actor) = identify(&app, &headers).await? {
@@ -412,5 +421,3 @@ pub async fn session(State(app): State<App>, headers: HeaderMap) -> Result<Proto
 pub fn new_key() -> String {
     format!("{KEY_PREFIX}{}", hex(&random::<24>()))
 }
-
-pub use google::{callback as google_callback, start as google_start};

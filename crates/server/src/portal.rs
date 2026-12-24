@@ -7,8 +7,8 @@ use crate::fleet;
 use crate::glance::{self, Glance};
 use crate::http::{self, Body, Proto, Result, refuse};
 use crate::{
-    App, awaited, blueprint, clients, config, firmware, hex, metrics, orgs, outages, place, random,
-    rollout, silent, updates, webhook,
+    App, awaited, blueprint, clients, config, firmware, hex, metrics, oidc, orgs, outages, place,
+    random, rollout, silent, updates, webhook,
 };
 use axum::Extension;
 use axum::Router;
@@ -78,8 +78,11 @@ pub fn routes(app: App) -> Router<App> {
         ))
         .route("/api/session", get(auth::session))
         .route("/api/login", post(auth::login))
-        .route("/api/login/google", get(auth::google_start))
-        .route("/api/login/google/callback", get(auth::google_callback))
+        .route("/api/login/oidc", get(oidc::start))
+        .route("/api/login/oidc/callback", get(oidc::callback))
+        // From when there was only Google.
+        .route("/api/login/google", get(oidc::start))
+        .route("/api/login/google/callback", get(oidc::callback))
         .route("/api/logout", post(auth::logout))
         .route("/", asset!("text/html; charset=utf-8", "index.html"))
         .route("/app.js", asset!("text/javascript", "app.js"))

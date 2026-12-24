@@ -10,12 +10,13 @@ internalHostname: ""
 
 # Existing Secret with these keys:
 #   google-client-secret  if `google.clientId` is set
+#   oidc-client-secret    if `oidc.issuer` is set
 #   admin-password        otherwise, at least 16 characters
 #   encryption-key        from `openssl rand -hex 32`. Without it, the portal
 #                         cannot configure routers. Losing it loses all settings.
 secretName: openwrt-mgmt
 
-# Logging in with Google. Without a client ID, there is one password for
+# Logging in with Google. Without this or `oidc`, there is one password for
 # everyone who may use the portal.
 google:
   # Create an OAuth client of the type "Web application" at
@@ -26,6 +27,20 @@ google:
   # Addresses that may manage everything, required. They allow others in the portal.
   adminEmails: []
   # Lets anyone with a Google account in, with an organization of their own.
+  signUps: false
+
+# Logging in with another OpenID Connect provider instead, see the README.
+oidc:
+  # Such as https://sso.example.com/realms/home. The client may redirect to
+  # https://<hostname>/api/login/oidc/callback, and the same for `internalHostname`.
+  issuer: ""
+  clientId: ""
+  # What the portal calls it. By default, the host of the issuer.
+  name: ""
+  # Only if nobody can choose their own address there.
+  trustEmails: false
+  # As for Google.
+  adminEmails: []
   signUps: false
 
 resources:

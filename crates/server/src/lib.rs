@@ -16,11 +16,11 @@ mod exposure;
 mod firmware;
 mod fleet;
 mod glance;
-mod google;
 mod history;
 mod http;
 mod import;
 mod metrics;
+mod oidc;
 mod orgs;
 mod outages;
 mod own;
@@ -81,13 +81,13 @@ struct Inner {
     password: Option<hmac::Tag>,
     /// Made from the password.
     session_salt: Option<String>,
-    /// How many requests to Google may run at once.
-    google_requests: Semaphore,
+    /// How many requests to the provider may run at once.
+    provider_requests: Semaphore,
     charts: telemetry::Limits,
     webhooks: webhook::Limits,
     /// Replaces the password.
-    google: Option<Google>,
-    /// Google accounts that may manage all orgs, in lower case.
+    provider: Option<Provider>,
+    /// People who may manage all orgs, in lower case.
     admin_emails: Vec<String>,
     /// Whether strangers may log in and get an org of their own.
     sign_ups: bool,
@@ -105,7 +105,8 @@ pub struct Config {
     pub public_url: String,
     pub internal_url: Option<String>,
     pub admin_password: Option<String>,
-    pub google: Option<Google>,
+    /// How people log in, instead of with the password.
+    pub provider: Option<Provider>,
     pub admin_emails: Vec<String>,
     pub sign_ups: bool,
     pub encryption_key: Option<String>,
@@ -123,11 +124,13 @@ impl App {
         if (config.admin_password.as_ref()).is_some_and(|p| p.len() < 16) {
             return Err("ADMIN_PASSWORD needs at least 16 characters".into());
         }
-        if config.google.is_none() && config.admin_password.is_none() {
-            return Err("nobody could log in: set GOOGLE_CLIENT_ID or ADMIN_PASSWORD".into());
+        if config.provider.is_none() && config.admin_password.is_none() {
+            return Err(
+                "nobody could log in: set OIDC_ISSUER, GOOGLE_CLIENT_ID or ADMIN_PASSWORD".into(),
+            );
         }
-        if config.google.is_some() && config.admin_emails.is_empty() {
-            return Err("with Google, ADMIN_EMAILS says who is in charge".into());
+        if config.provider.is_some() && config.admin_emails.is_empty() {
+            return Err("without a password, ADMIN_EMAILS says who is in charge".into());
         }
         if (config.rolling_agent.as_ref()).is_some_and(|v| parse_version(v).is_none()) {
             return Err("ROLLING_AGENT must be a version such as 1.2.3.4".into());
@@ -143,11 +146,11 @@ impl App {
             internal_origin,
             password: password.map(|p| hmac::sign(&key, p.as_bytes())),
             session_salt: password.map(|p| hex(&auth::hash(p))),
-            google_requests: Semaphore::new(8),
+            provider_requests: Semaphore::new(8),
             charts: Default::default(),
             webhooks: Default::default(),
             key,
-            google: config.google,
+            provider: config.provider,
             admin_emails: admin_emails.map(|e| e.trim().to_lowercase()).collect(),
             sign_ups: config.sign_ups,
             online: Default::default(),
@@ -184,8 +187,8 @@ pub fn router(app: App) -> Router {
 }
 
 pub use alerts::watch as watch_alerts;
-pub use google::Google;
 pub use metrics::routes as metrics;
+pub use oidc::Provider;
 pub use outages::watch as watch_outages;
 pub use rollout::watch as watch_rollouts;
 pub use telemetry::clean_up;
