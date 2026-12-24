@@ -540,7 +540,7 @@ fn keeps_guests_out_over_ipv6(vm: &mut Vm) {
         // Someone who wants to get in does not wait to be told the way.
         vm.ok(&format!(
             "gate=$(ip -6 addr show dev {bridge} {of}) \
-             && ip -n {name} -6 route add default via $gate dev eth0"
+             && ip -n {name} -6 route replace default via $gate dev eth0"
         ));
     }
     vm.ok(&format!("home=$(ip -n home -6 addr show dev eth0 {of})"));
