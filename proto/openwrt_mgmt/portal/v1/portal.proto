@@ -698,8 +698,8 @@ message DeviceDetail {
   repeated SiteWifi wifi = 9;
   // Of the radios whose channels are known for the country they are to have.
   repeated openwrt_mgmt.agent.v1.RadioChannels radio_channels = 10;
-  // Its agent can install what traffic shaping needs.
-  bool can_shape = 11;
+  // Its agent can install what traffic shaping and WireGuard need.
+  bool can_install = 11;
   // Those that are in the LAN or in a network that the site creates, as they
   // will be. Without the one that leads to the internet, if that is known.
   repeated openwrt_mgmt.settings.v1.Port ports = 30;

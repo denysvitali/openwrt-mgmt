@@ -140,6 +140,22 @@ message Report {
   Limits limits = 21;
   // Since protocol version 9.
   Software software = 22;
+  // Of the tunnel that the server created. Since protocol version 9.
+  WireGuardStatus wireguard = 23;
+}
+
+message WireGuardStatus {
+  // The router keeps the private one for itself. Empty until the tunnel is there.
+  string public_key = 1;
+  repeated WireGuardPeerStatus peers = 2;
+}
+
+message WireGuardPeerStatus {
+  string public_key = 1;
+  // Unix time, as the router sees it. 0 if it never was there.
+  int64 last_handshake = 2;
+  uint64 rx_bytes = 3;
+  uint64 tx_bytes = 4;
 }
 
 // What the router installs because its config needs it, such as for traffic shaping.

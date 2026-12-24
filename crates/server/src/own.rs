@@ -30,11 +30,15 @@ pub fn from_site(name: &str) -> Option<(&str, u32)> {
     if ["tz", "ti", "to", "tw"].contains(&rest) {
         return Some(("t", 0));
     }
+    // The same for WireGuard.
+    if ["v", "vz", "vl", "vi", "vo", "vr"].contains(&rest) {
+        return Some(("v", 0));
+    }
     let id = rest.trim_start_matches(|c: char| c.is_ascii_lowercase());
     let kind = &rest[..rest.len() - id.len()];
     let id = match kind {
         "w" => id.split('_').next()?,
-        "" => id,
+        "" | "vp" => id,
         _ if KINDS.contains(&kind) => id,
         _ => return None,
     };
@@ -303,7 +307,7 @@ impl<'a> Own<'a> {
     }
 
     /// A network of the router that shares addresses with this one.
-    fn overlapping(&self, subnet: &Subnet) -> Option<&str> {
+    pub fn overlapping(&self, subnet: &Subnet) -> Option<&str> {
         let overlaps = |address: &str| Subnet::parse(address).is_some_and(|s| s.overlaps(subnet));
         if !self.is_known() {
             return overlaps(&self.router.lan_address).then_some(LAN);
@@ -414,12 +418,15 @@ mod tests {
         assert_eq!(from_site("mgtz"), Some(("t", 0)));
         // Or the portal would offer to change them, which is refused.
         let portal = include_str!("../../../web/src/router/config.ts");
-        let (_, letters) = portal.split_once("FROM_SITE = /^mg([").unwrap();
+        let (_, letters) = portal.split_once("/^mg([").unwrap();
         let (letters, _) = letters.split_once(']').unwrap();
         for kind in KINDS {
             assert!(letters.contains(kind), "{kind}");
             assert_eq!(from_site(&format!("mg{kind}7")), Some((kind, 7)));
         }
+        assert_eq!(from_site("mgv"), Some(("v", 0)));
+        assert_eq!(from_site("mgvp12"), Some(("vp", 12)));
+        assert_eq!(from_site("mgvpn"), None);
         for name in [
             "mg",
             "mgmt",

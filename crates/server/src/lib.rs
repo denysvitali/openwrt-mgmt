@@ -44,6 +44,7 @@ mod vault;
 mod webhook;
 mod window;
 mod wiring;
+mod wireguard;
 
 use axum::Router;
 use axum::http::Uri;

@@ -11,7 +11,7 @@ use openwrt_mgmt_proto::portal::{EventKind, Summary};
 use openwrt_mgmt_proto::v1::{
     AgentMessage, Challenge, DisconnectClient, Hello, ReadLog, ReadWifi, Report, Restart, ScanWifi,
     Section, ServerMessage, Status, System, SystemLog, UpgradeStep, Welcome, WifiScan, WifiSecrets,
-    agent_message, option::Value, server_message,
+    WireGuardStatus, agent_message, option::Value, server_message,
 };
 use openwrt_mgmt_proto::{Message as _, policy, signed_content};
 use ring::digest;
@@ -400,6 +400,11 @@ async fn store_report(app: &App, device: i64, agent: &str, report: Report) -> Re
         https: report.https,
         radio_channels: report.radio_channels.clone(),
         limits: report.limits,
+        wireguard: (report.wireguard.as_ref()).map(|tunnel| WireGuardStatus {
+            public_key: tunnel.public_key.clone(),
+            // They change all the time.
+            peers: Vec::new(),
+        }),
         ..Default::default()
     };
     sqlx::query(
@@ -565,6 +570,14 @@ fn sanitize_state(report: &mut Report) {
     if let Some(software) = &mut report.software {
         fix(&mut software.progress);
         fix(&mut software.problem);
+    }
+    if let Some(tunnel) = &mut report.wireguard {
+        let is_key = policy::is_wireguard_key;
+        if !is_key(&tunnel.public_key) {
+            tunnel.public_key.clear();
+        }
+        tunnel.peers.retain(|p| is_key(&p.public_key));
+        tunnel.peers.truncate(300);
     }
     if let Some(tailscale) = &mut report.tailscale {
         fix(&mut tailscale.version);

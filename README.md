@@ -173,6 +173,10 @@ Traffic shaping, under "Network" of a router, keeps calls from lagging while som
 speed test shows. The router first installs `sqm-scripts` from OpenWrt, for which it needs about 4.5 MB of free storage, as half of that stays free for
 agent updates. The package stays when you turn shaping off. To get rid of it, use `apk del sqm-scripts` on the router.
 
+WireGuard, on a page of its own, is for single phones, computers and routers, if you do not want Tailscale and the router has a public address. Set it up and
+apply that, which installs it and restarts the router once. Then add devices: the browser shows the config of each only once, as a QR code. What a tunnel
+leads to has to be a private network.
+
 ## Notifications
 
 Under Settings, an admin of an organization can choose where to send messages: a topic of ntfy, a channel in Slack or Discord, or any program that

@@ -44,6 +44,21 @@ const ALLOWED: &[(&str, &str, &[&str])] = &[
             "username",
             "password",
             "ipv6",
+            "listen_port",
+            "addresses",
+        ],
+    ),
+    (
+        "network",
+        WIREGUARD_PEER,
+        &[
+            "description",
+            "public_key",
+            "allowed_ips",
+            "route_allowed_ips",
+            "endpoint_host",
+            "endpoint_port",
+            "persistent_keepalive",
         ],
     ),
     (
@@ -302,12 +317,14 @@ pub fn allowed(package: &str, kind: &str) -> Option<&'static [&'static str]> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Feature {
     Shaping,
+    WireGuard,
 }
 
 impl Feature {
     pub fn package(self) -> &'static str {
         match self {
             Self::Shaping => "sqm-scripts",
+            Self::WireGuard => "wireguard-tools",
         }
     }
 
@@ -315,6 +332,7 @@ impl Feature {
     pub fn storage(self) -> u64 {
         match self {
             Self::Shaping => 2 * 1024 * 1024,
+            Self::WireGuard => 1024 * 1024,
         }
     }
 }
@@ -328,7 +346,73 @@ pub fn features(packages: &[Package]) -> Vec<Feature> {
         (sections.flat_map(|p| &p.sections)).any(|s| !s.remove && needs(s))
     };
     let shapes = has("sqm", |s| scalar(s, "enabled") != Some("0"));
-    shapes.then_some(Feature::Shaping).into_iter().collect()
+    let tunnels = has("network", is_wireguard);
+    let found = [(shapes, Feature::Shaping), (tunnels, Feature::WireGuard)];
+    (found.into_iter().filter(|(needed, _)| *needed))
+        .map(|(_, feature)| feature)
+        .collect()
+}
+
+/// Whether this creates an end of a tunnel. The router adds its private key itself, and
+/// never tells it.
+pub fn is_wireguard(section: &Section) -> bool {
+    section.r#type == "interface"
+        && !section.patch
+        && !section.remove
+        && scalar(section, "proto") == Some("wireguard")
+}
+
+/// The one that the server creates. The names of the others are up to the router.
+pub const WIREGUARD: &str = "mgv";
+/// The type of its other ends.
+pub const WIREGUARD_PEER: &str = "wireguard_mgv";
+
+pub fn is_wireguard_key(text: &str) -> bool {
+    let base64 = |b: u8| b.is_ascii_alphanumeric() || b"+/".contains(&b);
+    // 32 bytes leave two bits of the last character unused.
+    let last = b"AEIMQUYcgkosw048";
+    matches!(text.as_bytes(), [start @ .., end, b'=']
+        if start.len() == 42 && start.iter().all(|b| base64(*b)) && last.contains(end))
+}
+
+/// A network that nobody on the internet has. Only those go through a tunnel, or it
+/// could take the way to the server.
+pub fn is_private_network(text: &str) -> bool {
+    if !is_network(text) {
+        return false;
+    }
+    let (address, prefix) = text.split_once('/').unwrap_or_default();
+    let prefix: u8 = prefix.parse().unwrap_or_default();
+    match address.parse() {
+        Ok(IpAddr::V4(a)) => match a.octets() {
+            [10, ..] => prefix >= 8,
+            [172, 16..=31, ..] => prefix >= 12,
+            [192, 168, ..] => prefix >= 16,
+            _ => false,
+        },
+        Ok(IpAddr::V6(a)) => a.octets()[0] & 0xfe == 0xfc && prefix >= 7,
+        Err(_) => false,
+    }
+}
+
+pub fn is_host(text: &str) -> bool {
+    let good = |b: u8| b.is_ascii_alphanumeric() || b"-.:".contains(&b);
+    (1..=253).contains(&text.len()) && !text.starts_with('-') && text.bytes().all(good)
+}
+
+/// Whether an option of the other end of a tunnel may have this value. They end up in
+/// a script.
+fn is_valid_peer(option: &str, value: &str) -> bool {
+    let port = || value.bytes().all(|b| b.is_ascii_digit()) && value.parse() != Ok(0u16);
+    match option {
+        "description" => value.len() <= 128,
+        "public_key" => is_wireguard_key(value),
+        "allowed_ips" => is_private_network(value),
+        "route_allowed_ips" => value == "1",
+        "endpoint_host" => is_host(value),
+        "endpoint_port" | "persistent_keepalive" => port() && value.parse::<u16>().is_ok(),
+        _ => false,
+    }
 }
 
 fn scalar<'a>(section: &'a Section, option: &str) -> Option<&'a str> {
@@ -457,6 +541,9 @@ pub fn check(apply: &Apply) -> Result<(), String> {
                     return Err(format!("option '{p}.{name}.{option}' is missing"));
                 }
             }
+            if is_wireguard(section) && name != WIREGUARD {
+                return Err(format!("section '{p}.{name}' cannot be a tunnel"));
+            }
             let mut options = BTreeSet::new();
             for option in &section.options {
                 let path = format!("{p}.{name}.{}", option.name.escape_debug());
@@ -476,7 +563,12 @@ pub fn check(apply: &Apply) -> Result<(), String> {
                 if values.iter().any(|v| v.chars().any(char::is_control)) {
                     return Err(format!("option '{path}' contains control characters"));
                 }
-                if kind == "queue" && !values.iter().all(|v| is_valid_queue(&option.name, v)) {
+                let is_valid = match kind.as_str() {
+                    "queue" => is_valid_queue,
+                    WIREGUARD_PEER => is_valid_peer,
+                    _ => continue,
+                };
+                if !values.iter().all(|v| is_valid(&option.name, v)) {
                     return Err(format!("option '{path}' has a value that is not allowed"));
                 }
             }
@@ -570,6 +662,51 @@ mod tests {
         short.packages[0].sections[0].options.pop();
         short.packages[0].sections[0].options.pop();
         assert!(check(&short).is_err());
+    }
+
+    #[test]
+    fn tunnels_leave_the_way_to_the_server() {
+        let key = "8UoTVVI1ChP2XJ/RHhGF2DVYGMkcZeXlIeVxZ7bfr1o=";
+        assert!(is_wireguard_key(key));
+        for bad in [
+            "",
+            &key[1..],
+            &key.replace('o', "p"),
+            &key.replace('/', "\\"),
+        ] {
+            assert!(!is_wireguard_key(bad), "{bad}");
+        }
+        for good in [
+            "10.0.0.0/8",
+            "192.168.7.0/24",
+            "172.31.0.1/32",
+            "fd00:1::/64",
+        ] {
+            assert!(is_private_network(good), "{good}");
+        }
+        for bad in [
+            "0.0.0.0/0",
+            "0.0.0.0/1",
+            "::/0",
+            "10.0.0.0/7",
+            "172.32.0.0/16",
+            "192.168.0.0/15",
+            "203.0.113.7/32",
+            "10.0.0.1",
+        ] {
+            assert!(!is_private_network(bad), "{bad}");
+            let apply = apply("network", WIREGUARD_PEER, "mgvp2", "allowed_ips", bad);
+            assert!(check(&apply).is_err(), "{bad}");
+        }
+        let tunnel = |name: &str| apply("network", "interface", name, "proto", "wireguard");
+        assert_eq!(check(&tunnel(WIREGUARD)), Ok(()));
+        assert_eq!(features(&tunnel(WIREGUARD).packages), [Feature::WireGuard]);
+        assert!(check(&tunnel("vpn")).is_err());
+        // The router has its own.
+        let theirs = apply("network", "interface", WIREGUARD, "private_key", key);
+        assert!(check(&theirs).is_err());
+        let host = |value| apply("network", WIREGUARD_PEER, "mgvp2", "endpoint_host", value);
+        assert!(check(&host("a.example")).is_ok() && check(&host("a;reboot")).is_err());
     }
 
     #[test]

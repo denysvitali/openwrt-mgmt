@@ -381,6 +381,13 @@ fn take_over(old: &LoadedDevice, router: &Report) -> (DeviceSettings, NewPlace) 
                 .into(),
         );
     }
+    if settings.wireguard.is_some() {
+        place.notes.push(
+            "It gets another key for WireGuard, which every device on the other side needs in its \
+             config."
+                .into(),
+        );
+    }
     (settings, place)
 }
 
@@ -542,7 +549,7 @@ mod tests {
             report,
             full_control: true,
             all_wifi_options: true,
-            can_shape: true,
+            can_install: true,
         }
     }
 

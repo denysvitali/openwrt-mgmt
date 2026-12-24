@@ -3,7 +3,7 @@
 
 use crate::store::Store;
 use crate::uci::{Document, Section, Value};
-use crate::{channels, limits};
+use crate::{channels, limits, wireguard};
 use openwrt_mgmt_proto::v1::{
     AccessPoint, Lease, Option as PbOption, Report, Section as PbSection, Station, StringList,
     Survey, WifiSecrets, option,
@@ -50,6 +50,7 @@ pub fn collect(store: &Store) -> Report {
         report.lan_address = address(lan).unwrap_or_default();
     }
     crate::system::collect(store, &mut report);
+    report.wireguard = wireguard::status(store);
     // The least important first.
     if report.encoded_len() > MAX_REPORT {
         report.packages.clear();

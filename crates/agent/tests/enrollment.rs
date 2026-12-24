@@ -1048,7 +1048,7 @@ async fn a_router_shapes_its_traffic(db: PgPool) {
     server
         .wait(|all| all.iter().any(|d| d.summary.is_some()))
         .await;
-    assert!(server.detail(id).await.can_shape);
+    assert!(server.detail(id).await.can_install);
     let options = [
         ("interface", "wan"),
         ("download", "50000"),

@@ -5,7 +5,7 @@ Design and phases: `docs/plan.md`. Keep it current when a decision changes. What
 - Never strand a router. Changes to `crates/agent/src/store.rs`, `reload.rs`, `agent.rs` or the init scripts need the e2e job to pass.
 - MIPS big- and little-endian are release-blocking. No `AtomicU64`, and check new agent dependencies for it.
 - File operations in a transaction go through `fsops`, so the power-loss test covers them.
-- New UCI options the server may set go into `crates/proto/src/policy.rs`, which the agent enforces. Leave out anything that runs scripts or loads files. Other options and passwords are reported without a value.
+- New UCI options the server may set go into `crates/proto/src/policy.rs`, which the agent enforces. Leave out anything that runs scripts or loads files. Other options and passwords are reported without a value. Packages that config needs are only those of `policy::Feature` there.
 - Agent budget: 3 MiB stripped, 8 MB idle RSS.
 - Small routers run the Tailscale of `tailscale/go.mod`, and only get a newer one with the agent. So look for one before each release, and check its size with `mise run tailscale mips`: it has to fit on 16 MB of flash, next to an update of the agent.
 - Site settings never touch a router's own networks, only an admin's edits to one router (`edits.rs`) do, option by option. Not every router has a `lan`: ask `own.rs`.

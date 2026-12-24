@@ -32,7 +32,8 @@ pub const FULL_CONTROL: i64 = 3;
 pub const ALL_WIFI_OPTIONS: i64 = 5;
 /// Agents before this version refuse `macfilter`.
 const BLOCKING: i64 = 8;
-const NO_FEATURES: &str = "Update the agent on this router, it cannot shape traffic yet";
+const NO_FEATURES: &str = "Update the agent on this router, it does not know traffic shaping and \
+    WireGuard yet";
 const TOO_OLD: &str = "Update the agent on this router to configure it";
 const ONLY_MONITOR: &str =
     "This router only allows monitoring. Only someone on the router itself can change that.";

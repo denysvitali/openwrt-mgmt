@@ -24,6 +24,7 @@ import {
   IconGauge,
   IconGitCompare,
   IconHistory,
+  IconKey,
   IconMapPin,
   IconNetwork,
   IconReplace,
@@ -72,6 +73,7 @@ import { Move, Replace, ReplaceOffer } from "./Place";
 import { System } from "./System";
 import { Tailscale } from "./Tailscale";
 import { Wifi } from "./Wifi";
+import { WireGuard } from "./WireGuard";
 
 const TABS = [
   { id: "overview", title: "Overview", icon: IconGauge, Tab: Overview },
@@ -86,6 +88,7 @@ const TABS = [
     icon: IconTopologyStar3,
     Tab: Tailscale,
   },
+  { id: "wireguard", title: "WireGuard", icon: IconKey, Tab: WireGuard },
   { id: "system", title: "System", icon: IconServerCog, Tab: System },
   { id: "history", title: "History", icon: IconHistory, Tab: History },
 ] as const;

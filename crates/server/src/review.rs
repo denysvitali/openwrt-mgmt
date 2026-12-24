@@ -96,6 +96,7 @@ pub fn review(
     reviewer.own_config(device);
     reviewer.firewall();
     reviewer.shaping();
+    reviewer.wireguard();
     reviewer.tailscale(before.tailscale.as_ref(), wanted.tailscale.as_ref());
     if reviewer.out.summary.is_empty() && !reviewer.changed.is_empty() {
         reviewer.say("Updates some details".into());
@@ -875,6 +876,43 @@ impl<'a> Reviewer<'a> {
         }
     }
 
+    fn wireguard(&mut self) {
+        let ours = |name: &str| from_site(name).is_some_and(|(kind, _)| kind == "vp");
+        let changed: Vec<_> = (self.changed.iter())
+            .filter(|(_, name)| ours(name))
+            .map(|key| (self.old.get(key).copied(), self.new.get(key).copied()))
+            .collect();
+        let tunnel = ("network", policy::WIREGUARD);
+        let mut is_said = !changed.is_empty();
+        match (self.old.get(&tunnel), self.new.get(&tunnel)) {
+            (None, Some(new)) => {
+                let port = scalar(new, "listen_port");
+                self.say(format!("Sets up WireGuard on UDP port {port}"));
+                is_said = true;
+                let package = policy::Feature::WireGuard.package();
+                if !self.router.packages.iter().any(|p| p.name == package) {
+                    self.warn(format!(
+                        "The router first installs {package} from OpenWrt, and then restarts to know \
+                         it. Everyone is offline for a minute or two."
+                    ));
+                }
+            }
+            (Some(_), None) => return self.say("Turns off WireGuard".into()),
+            _ => {}
+        }
+        for (old, new) in changed {
+            let name = new.or(old).map_or("", |s| scalar(s, "description"));
+            self.say(match (old, new) {
+                (None, _) => format!("Lets {name} connect over WireGuard"),
+                (_, None) => format!("No longer lets {name} connect over WireGuard"),
+                _ => format!("Changes the WireGuard tunnel with {name}"),
+            });
+        }
+        if !is_said && !self.ids(&["v"]).is_empty() {
+            self.say("Changes the port or address of WireGuard, or what it reaches".into());
+        }
+    }
+
     fn tailscale(&mut self, old: Option<&Tailscale>, new: Option<&Tailscale>) {
         let routes = |t: &Tailscale| t.advertise_routes.join(" and ");
         let line = match (old, new) {
@@ -920,20 +958,23 @@ impl<'a> Reviewer<'a> {
     }
 }
 
-/// What to know before a router shapes its traffic, going by what it said last.
-pub fn about_shaping(router: &Report, wanted: &Apply) -> Vec<String> {
+/// What to know before a router installs what a config needs and shapes its traffic,
+/// going by what it said last.
+pub fn about_software(router: &Report, wanted: &Apply) -> Vec<String> {
     let mut notes = Vec::new();
-    let (Some(system), [feature, ..]) = (&router.system, &*policy::features(&wanted.packages))
-    else {
+    let Some(system) = &router.system else {
         return notes;
     };
-    let is_there = (router.packages.iter()).any(|p| p.name == feature.package());
-    if !is_there && system.storage_total > 0 && system.storage_available < feature.storage() {
-        notes.push(
-            "There is not enough storage left on this router for traffic shaping, so it will \
-             refuse this."
-                .into(),
-        );
+    let is_there = |name: &str| router.packages.iter().any(|p| p.name == name);
+    let mut missing = policy::features(&wanted.packages);
+    missing.retain(|f| !is_there(f.package()));
+    let needed: u64 = missing.iter().map(|f| f.storage()).sum();
+    if system.storage_total > 0 && system.storage_available < needed {
+        let missing: Vec<_> = missing.iter().map(|f| f.package()).collect();
+        notes.push(format!(
+            "There is not enough storage left on this router for {}, so it will refuse this.",
+            and(&missing)
+        ));
     }
     let queues = wanted.packages.iter().filter(|p| p.name == "sqm");
     let speed = |s: &Section| {
@@ -1114,6 +1155,7 @@ mod tests {
     use crate::{history, render};
     use openwrt_mgmt_proto::settings::{
         Action, BlockedDevice, Edit, Network, OwnNetwork, Port, Radio, Reservation, Security, Wifi,
+        WireGuard, WireGuardPeer,
     };
     use openwrt_mgmt_proto::v1::{
         InstalledPackage, Package, RadioChannels, System, TailscaleStatus,
@@ -1308,7 +1350,7 @@ mod tests {
                 system: Some(system.clone()),
                 ..Default::default()
             };
-            about_shaping(&router, &now)
+            about_software(&router, &now)
         };
         assert!(about(&system)[0].contains("not enough storage") && about(&system).len() == 1);
         system.storage_available = 5_000_000;
@@ -1317,7 +1359,60 @@ mod tests {
         let sqm = fast.packages.iter_mut().find(|p| p.name == "sqm").unwrap();
         sqm.sections[0].options[1] = section("", "", &[("download", "500000")]).options.remove(0);
         router.system = Some(system);
-        assert!(about_shaping(&router, &fast)[0].contains("more than about 150 Mbit/s"));
+        assert!(about_software(&router, &fast)[0].contains("more than about 150 Mbit/s"));
+    }
+
+    #[test]
+    fn says_who_can_connect_over_wireguard() {
+        let (site, router) = (SiteSettings::default(), gateway());
+        let peer = |name: &str, host: u8, key: &str| WireGuardPeer {
+            name: name.into(),
+            public_key: key.into(),
+            address: format!("10.9.0.{host}"),
+            ..Default::default()
+        };
+        let mut device = DeviceSettings {
+            own_networks: vec![OwnNetwork {
+                network: 0,
+                interface: "VLAN30".into(),
+            }],
+            wireguard: Some(WireGuard {
+                address: "10.9.0.1/24".into(),
+                port: 51820,
+                reaches_lan: true,
+                peers: vec![peer("phone", 2, "a"), peer("laptop", 3, "b")],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let first = of(&site, &device, &router, &NEW);
+        assert_eq!(
+            first.summary,
+            [
+                "Sets up WireGuard on UDP port 51820",
+                "Lets phone connect over WireGuard",
+                "Lets laptop connect over WireGuard",
+            ]
+        );
+        assert_eq!(first.warnings.len(), 2, "{first:?}");
+        assert!(first.warnings[0].contains("reach the router itself on UDP 51820"));
+        assert!(first.warnings[1].contains("then restarts"));
+        let now = wanted(&site, &device, &router, &NEW);
+        let settings = device.wireguard.as_mut().unwrap();
+        settings.peers[0].public_key = "c".into();
+        settings.peers.pop();
+        let second = of(&site, &device, &router, &now);
+        assert_eq!(
+            second.summary,
+            [
+                "Changes the WireGuard tunnel with phone",
+                "No longer lets laptop connect over WireGuard",
+            ]
+        );
+        assert!(second.warnings.is_empty(), "{second:?}");
+        device.wireguard = None;
+        let third = of(&site, &device, &router, &now).summary;
+        assert_eq!(third, ["Turns off WireGuard"]);
     }
 
     #[test]

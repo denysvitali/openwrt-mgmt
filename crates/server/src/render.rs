@@ -7,7 +7,7 @@
 //! change through `edits`, except for radios and the web interface.
 
 use crate::own::{Own, is_from_site};
-use crate::{edits, ports};
+use crate::{edits, ports, wireguard};
 use openwrt_mgmt_proto::policy;
 use openwrt_mgmt_proto::settings::{
     Band, DeviceSettings, Network, Radio, Security, SiteSettings, Wifi,
@@ -267,6 +267,9 @@ pub fn check_device(
     site: &SiteSettings,
 ) -> Result<()> {
     edits::check(settings, old)?;
+    if let Some(tunnel) = &mut settings.wireguard {
+        wireguard::check(tunnel)?;
+    }
     // Those of networks that are gone, and what counts anyway.
     settings.own_networks.retain(|o| match o.network {
         0 => o.interface != "lan",
@@ -307,7 +310,7 @@ pub fn check_device(
     Ok(())
 }
 
-fn name(name: &str, what: &str) -> Result<String> {
+pub fn name(name: &str, what: &str) -> Result<String> {
     let name = name.trim();
     if name.is_empty() || name.chars().count() > 32 || name.chars().any(char::is_control) {
         return Err(format!("{what} needs a name of 1 to 32 characters"));
@@ -365,6 +368,9 @@ pub fn render(
     if let Some(tailscale) = &device.tailscale {
         add_tailscale(&mut out, tailscale, &own)?;
     }
+    if let Some(tunnel) = &device.wireguard {
+        wireguard::render(&mut out, tunnel, site, &own)?;
+    }
     if gateways > 1
         && !device.access_point
         && !(site.networks.is_empty() && site.reservations.is_empty())
@@ -408,7 +414,7 @@ impl Output {
         sections.iter_mut().find(|s| s.name == name)
     }
 
-    fn add<'a>(
+    pub fn add<'a>(
         &mut self,
         package: &str,
         kind: &str,
@@ -458,7 +464,7 @@ impl Output {
     }
 }
 
-fn one(value: impl ToString) -> Value {
+pub fn one(value: impl ToString) -> Value {
     Value::Scalar(value.to_string())
 }
 

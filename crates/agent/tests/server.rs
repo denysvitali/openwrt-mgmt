@@ -29,14 +29,15 @@ echo "netifd: an address""#;
 /// The service runs with what it finds when it is told.
 const UBUS: &str = r#"
 case "$4" in *config.change*dhcp*) cp config/dhcp running ;; esac
-[ "$2 $3" != "system info" ] || cat storage"#;
+[ "$2 $3" != "system info" ] || cat storage
+[ "$2 $3" != "network get_proto_handlers" ] || cat protocols"#;
 /// Knows one package, which takes until there is a file called `go`.
 const APK: &str = r#"
 echo "$*" >>asked
 case "$*" in
-"info -e sqm-scripts") [ -f installed ] ;;
+"info -e "*) [ -f installed ] ;;
 *update) ;;
-*"add sqm-scripts")
+*"add sqm-scripts" | *"add wireguard-tools")
 	while [ ! -f go ]; do sleep 0.1; done
 	[ ! -f broken ] || { echo "ERROR: no such package"; exit 1; }
 	touch installed ;;
@@ -59,6 +60,7 @@ impl Agent {
             ("ubus", UBUS),
             ("logread", LOGREAD),
             ("apk", APK),
+            ("reboot", "\ntouch rebooted"),
         ] {
             let path = dir.path().join("bin").join(name);
             let script = format!("#!/bin/sh\ncd {}{script}\n", dir.path().display());
@@ -167,7 +169,7 @@ fn write_program(path: &Path, script: &str) {
 
 /// With this much left, in KiB.
 fn storage(free: u32) -> String {
-    format!(r#"{{"root":{{"total":9000,"avail":{free}}}}}"#)
+    format!(r#"{{"uptime":9000,"root":{{"total":9000,"avail":{free}}}}}"#)
 }
 
 /// Needs a package that OpenWrt does not have by default.
@@ -332,11 +334,67 @@ fn a_config_fails_without_a_trial_if_something_cannot_be_installed() {
         failure.reason
     };
     let reason = failure(1);
-    assert!(reason.contains("no such package"), "{reason}");
+    // Then comes what it said, but other tests write to the same log.
+    assert!(reason.starts_with("apk add failed: "), "{reason}");
     fs::remove_file(agent.dir.path().join("broken")).unwrap();
     // The agent could not be updated anymore.
     fs::write(agent.dir.path().join("storage"), storage(4000)).unwrap();
     let reason = failure(2);
     assert!(reason.contains("not enough storage"), "{reason}");
     assert!(!agent.has("installed"));
+}
+
+/// OpenWrt has to start again to know a new kind of network.
+#[test]
+fn a_router_restarts_once_before_it_tries_a_tunnel() {
+    let mut agent = Agent::new();
+    let file = |agent: &Agent, name: &str| agent.dir.path().join(name);
+    fs::write(file(&agent, "protocols"), r#"{"dhcp":{}}"#).unwrap();
+    agent.touch("go");
+    let tunnel = |revision| Apply {
+        revision,
+        confirm_timeout_secs: 10,
+        packages: vec![Package {
+            name: "network".into(),
+            sections: vec![section("interface", "mgv", &[("proto", "wireguard")])],
+        }],
+        ..Default::default()
+    };
+    agent.server.desire(tunnel(1), true);
+    agent.wait_until(|a| a.has("rebooted"));
+    assert!(agent.has("installed") && !agent.has("config/network"));
+
+    // It does not help, so it does not go on like that.
+    agent.kill();
+    fs::remove_file(file(&agent, "rebooted")).unwrap();
+    agent.start();
+    let status = agent.server.wait_for(WAIT, |s| s.last_failure.is_some());
+    assert!(
+        status
+            .last_failure
+            .unwrap()
+            .reason
+            .contains("does not know WireGuard")
+    );
+    assert!(!agent.has("rebooted"));
+
+    fs::write(file(&agent, "protocols"), r#"{"wireguard":{}}"#).unwrap();
+    agent.server.desire(tunnel(2), true);
+    agent.server.wait_for(WAIT, |s| s.applied_revision == 2);
+    let network = fs::read_to_string(file(&agent, "config/network")).unwrap();
+    let key = fs::read_to_string(file(&agent, "state/wireguard.key")).unwrap();
+    assert!(
+        network.contains(&format!("option private_key '{key}'")),
+        "{network}"
+    );
+    // Going back and forth keeps the key, which others know.
+    let mut without = tunnel(3);
+    without.packages.clear();
+    agent.server.desire(without, true);
+    agent.server.wait_for(WAIT, |s| s.applied_revision == 3);
+    agent.server.desire(tunnel(4), true);
+    agent.server.wait_for(WAIT, |s| s.applied_revision == 4);
+    let again = fs::read_to_string(file(&agent, "config/network")).unwrap();
+    assert!(again.contains(&key), "{again}");
+    assert!(!agent.has("rebooted"));
 }

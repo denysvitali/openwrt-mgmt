@@ -412,8 +412,8 @@ impl<'a> Firewall<'a> {
         let mut networks = BTreeSet::new();
         for zone in self.of_kind("zone") {
             let name = scalar(zone, "name");
-            // Tailscale has words of its own.
-            if Some(name) == internet || zone.name == "mgtz" {
+            // Tailscale and WireGuard have words of their own.
+            if Some(name) == internet || ["mgtz", "mgvz"].contains(&&*zone.name) {
                 continue;
             }
             let mut ways = self.of_kind("forwarding").chain(self.of_kind("rule"));

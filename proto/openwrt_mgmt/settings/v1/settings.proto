@@ -118,8 +118,38 @@ message DeviceSettings {
   // Ids of the site's Wi-Fi networks that this router does not have. New ones
   // go everywhere.
   repeated uint32 left_out_wifi = 7;
+  // Unset if there is no tunnel.
+  WireGuard wireguard = 8;
   // Ports that an admin gave to a network of the site.
   repeated Port ports = 30;
+}
+
+// A tunnel between the router and each of some devices or other routers. The router
+// makes its own key and reports the public half, see WireGuardStatus.
+message WireGuard {
+  // Of the router in the tunnel. Always with /24, for example 10.9.0.1/24.
+  string address = 1;
+  // UDP, open to the internet.
+  uint32 port = 2;
+  // Where others find the router, a name or an address. It only goes into their config.
+  string endpoint = 3;
+  bool reaches_lan = 4;
+  bool reaches_internet = 5;
+  repeated WireGuardPeer peers = 6;
+}
+
+message WireGuardPeer {
+  string name = 1;
+  // The private half stays on the device. The browser that made it shows it once.
+  string public_key = 2;
+  // In the tunnel, for example 10.9.0.2.
+  string address = 3;
+  // What is behind it if it is a router, for example 192.168.7.0/24. Only private
+  // ones, so that nothing here can take the way to the server.
+  repeated string networks = 4;
+  // Where the router finds it, a name or an address. Empty if it looks for the router.
+  string endpoint = 5;
+  uint32 endpoint_port = 6;
 }
 
 message Port {

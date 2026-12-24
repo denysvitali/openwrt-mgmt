@@ -10,6 +10,9 @@
 //! - `edited/`: files that someone edited while a revision was live that got
 //!   reverted. Only the latest of each, for people to look at.
 //!
+//! - `restarted`: the last revision that the router restarted for.
+//! - `wireguard.key`: see `wireguard.rs`. Not part of any transaction.
+//!
 //! Moving between those states is one rename. A transaction holds the new
 //! files (`new/`) and their checksums (`sums/`), the originals (`old/`), markers
 //! for files that did not exist (`absent/`), and `applied.pb` / `failed.pb` ready
@@ -18,7 +21,7 @@
 //! forward or back is only renames and cannot fail because flash is full.
 
 use crate::uci::{Document, Section, Value};
-use crate::{fsops, limits};
+use crate::{fsops, limits, wireguard};
 use openwrt_mgmt_proto::v1::{
     Apply, Failure, FailureKind, Section as PbSection, Tailscale, option,
 };
@@ -45,6 +48,9 @@ pub fn is_applying(state: &Path) -> bool {
     // In this order, as the first one becomes the second.
     ["txn.new", "txn"].iter().any(|d| state.join(d).exists())
 }
+
+/// By name.
+type Files = BTreeMap<String, Planned>;
 
 /// How a file changes.
 struct Planned {
@@ -145,8 +151,8 @@ impl Store {
         apply: &Apply,
         installing: impl FnOnce(&[&str]),
     ) -> io::Result<Result<(), Failure>> {
-        let staged = self.plan(apply).and_then(|files| {
-            self.stage(apply, &files)
+        let staged = self.plan(apply).and_then(|(apply, files)| {
+            self.stage(&apply, &files)
                 .map_err(|e| (FailureKind::Rejected, format!("cannot stage: {e}")))?;
             Ok(files)
         });
@@ -188,6 +194,15 @@ impl Store {
         if revision > self.highest_revision() {
             self.set_failure(&failure(revision, FailureKind::Rejected, reason));
         }
+    }
+
+    /// Whether the router may restart to be ready for a revision. Only once for each, or
+    /// it might never stop.
+    pub fn restart_for(&self, revision: u64) -> bool {
+        let file = self.state.join("restarted");
+        let revision = revision.to_string();
+        fs::read_to_string(&file).ok().as_ref() != Some(&revision)
+            && fsops::write(&file, revision.as_bytes()).is_ok()
     }
 
     /// Keeps the live revision.
@@ -267,8 +282,9 @@ impl Store {
         self.applied.revision.max(failed)
     }
 
-    /// Computes the new content of every file that changes.
-    fn plan(&self, apply: &Apply) -> Result<BTreeMap<String, Planned>, (FailureKind, String)> {
+    /// Computes the new content of every file that changes, and what the server owns
+    /// from then on.
+    fn plan(&self, apply: &Apply) -> Result<(Apply, Files), (FailureKind, String)> {
         let reject = |reason: String| (FailureKind::Rejected, reason);
         if apply.revision <= self.highest_revision() {
             return Err(reject(format!(
@@ -279,9 +295,11 @@ impl Store {
         }
         limits::check(apply, limits::read(self)).map_err(reject)?;
         policy::check(apply).map_err(reject)?;
+        let apply = wireguard::with_key(apply, &self.state)
+            .map_err(|e| reject(format!("cannot make a key for WireGuard: {e}")))?;
 
         let owned = by_package(&self.applied);
-        let wanted = by_package(apply);
+        let wanted = by_package(&apply);
         let mut files = BTreeMap::new();
         for package in owned.keys().chain(wanted.keys()) {
             if files.contains_key(*package) {
@@ -295,10 +313,11 @@ impl Store {
                 .map_err(|(kind, e)| (kind, format!("{package}: {e}")))?;
             files.insert(package.to_string(), planned);
         }
-        Ok(files
+        let files = files
             .into_iter()
             .filter_map(|(name, planned)| Some((name, planned?)))
-            .collect())
+            .collect();
+        Ok((apply, files))
     }
 
     /// Returns how one package changes, or `None` if it stays the same.
@@ -387,7 +406,7 @@ impl Store {
     }
 
     /// Writes the whole transaction to flash, then marks it live.
-    fn stage(&self, apply: &Apply, files: &BTreeMap<String, Planned>) -> io::Result<()> {
+    fn stage(&self, apply: &Apply, files: &Files) -> io::Result<()> {
         let dir = self.state.join("txn.new");
         for sub in ["new", "sums", "old", "absent"] {
             fs::create_dir_all(dir.join(sub))?;
@@ -423,7 +442,7 @@ impl Store {
     }
 
     /// Returns the name of a file that is not what the new one was made from.
-    fn install(&self, files: &BTreeMap<String, Planned>) -> io::Result<Option<String>> {
+    fn install(&self, files: &Files) -> io::Result<Option<String>> {
         let new = self.state.join("txn/new");
         // First all of them, as staging takes a while. If services reload while
         // some are in place, they keep running with what is taken back.

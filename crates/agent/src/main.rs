@@ -20,6 +20,7 @@ mod tailscale;
 mod tailscaled;
 mod uci;
 mod upgrade;
+mod wireguard;
 
 use agent::Agent;
 use conn::Endpoint;

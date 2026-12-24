@@ -278,6 +278,9 @@ repositories once a config needs it. The server cannot ask for it in any other w
 - **Upgrades of OpenWrt:** an image from the portal has it, as it has all packages. After any other upgrade, the agent installs it again once the server
   can be reached, and tries every ten minutes.
 
+- **A restart**, once, if OpenWrt has to start again to know what is new, as it does for WireGuard. The network alone could be started again too, but a router
+  with the config it had is what comes back after every power cut. If it still does not know it then, the revision fails.
+
 ### Traffic shaping
 
 SQM with cake, which is two numbers for an admin: a bit less than what the line can do in each direction. It is a `queue` in `/etc/config/sqm`, changed like
@@ -287,6 +290,19 @@ anything gets through, and the router could still reach the server. `overhead` i
 
 Connections that are offloaded pass by it. So the portal turns flow offloading off in the same change, and the review warns if it is on. It stays off
 without shaping, like any change that is dropped. Small routers cannot shape fast lines, which the review says too.
+
+### WireGuard
+
+For those without Tailscale: single tunnels with phones, computers and other routers, on the gateway of a site. It needs a public address.
+
+- **Keys:** the router makes its own in `/etc/openwrt-mgmt/wireguard.key`, adds it to the config on its way to `/etc/config`, and only tells the public
+  half. It stays when the tunnel goes, so going back does not lock out anyone. The browser makes that of a phone and shows it once, as a QR code. So the
+  server knows no private key, and a config that was lost means adding the phone again.
+- **What goes through it:** only private networks (`policy::is_private_network`), which the agent checks too. So no tunnel can take the default route or the
+  address of a server on the internet. If the server is in a private network, the trial finds out. The server refuses networks that overlap with others.
+- **Order:** set up and apply first, then add phones, as their config has the public key of the router.
+- Whoever is in the tunnel reaches the router itself, and the LAN and the internet if an admin wants that, but not each other.
+- `qr.ts` draws the code, so there is no library for it. Its test has codes that a scanner has read.
 
 ### Rolling out
 

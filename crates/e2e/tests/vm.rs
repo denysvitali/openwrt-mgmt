@@ -3,7 +3,8 @@
 
 use openwrt_mgmt_e2e::{FakeServer, section};
 use openwrt_mgmt_proto::settings::{
-    BlockedDevice, DeviceSettings, Network, Port, Reservation, SiteSettings,
+    BlockedDevice, DeviceSettings, Network, Port, Reservation, SiteSettings, WireGuard,
+    WireGuardPeer,
 };
 use openwrt_mgmt_proto::v1::{
     Apply, DisconnectClient, FailureKind, FindFirmware, FirmwareStep, Https, InstallFirmware,
@@ -755,6 +756,76 @@ fn upgrades_openwrt_when_told() {
     assert_eq!(status.agent_version, RELEASE);
     vm.ok("[ ! -e /etc/of-the-old-system ] && ! apk info -e openwrt-mgmt-agent");
     assert_eq!(vm.run(remember), before);
+}
+
+/// OpenWrt only knows WireGuard after a restart, which comes before the config is tried.
+#[test]
+#[ignore = "needs QEMU and an image, use `mise run e2e`"]
+fn restarts_for_wireguard() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let images = root.join(".cache/openwrt");
+    let dir = tempfile::tempdir().unwrap();
+    let disk = dir.path().join("disk.img");
+    fs::copy(images.join("combined.img"), &disk).unwrap();
+    let server = FakeServer::start(HOST);
+    let mut vm = Vm::boot(None, &disk);
+    install(&mut vm, &root, &server, RELEASE);
+    vm.eventually("[ \"$(readlink /overlay/.fs_state)\" = 2 ]");
+    vm.ok("/etc/init.d/openwrt-mgmt restart");
+    let report = server.wait_for_report(APPLY, |r| !r.packages.is_empty());
+
+    let key = "8UoTVVI1ChP2XJ/RHhGF2DVYGMkcZeXlIeVxZ7bfr1o=";
+    let settings = DeviceSettings {
+        wireguard: Some(WireGuard {
+            address: "10.9.0.1/24".into(),
+            port: 51820,
+            reaches_lan: true,
+            reaches_internet: true,
+            peers: vec![WireGuardPeer {
+                name: "cabin".into(),
+                public_key: key.into(),
+                address: "10.9.0.2".into(),
+                networks: vec!["192.168.7.0/24".into()],
+                ..Default::default()
+            }],
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let tunnel = |revision| Apply {
+        revision,
+        packages: render::render(&Default::default(), &settings, &report, &[], 1).unwrap(),
+        ..Default::default()
+    };
+    // Until then, a router does not restart for anyone.
+    sleep(Duration::from_secs(310));
+    server.desire(tunnel(1), true);
+    vm.wait_for_exit();
+
+    let mut vm = Vm::boot(None, &disk);
+    server.wait_for(APPLY, |s| s.applied_revision == 1);
+    vm.eventually("ifstatus mgv | grep '\"up\": true'");
+    vm.ok(&format!("wg show mgv peers | grep -xF {key}"));
+    vm.ok("[ \"$(wg show mgv listen-port)\" = 51820 ]");
+    vm.ok("ip route | grep '^192.168.7.0/24 dev mgv'");
+    vm.eventually("nft list chain inet fw4 input_wan | grep 'dport 51820'");
+    vm.eventually("nft list chain inet fw4 forward_mgv | grep accept_to_lan");
+    let own = |r: &Report| r.wireguard.clone().unwrap_or_default().public_key;
+    let public = own(&server.wait_for_report(APPLY, |r| !own(r).is_empty()));
+    vm.ok(&format!("wg show mgv public-key | grep -xF {public}"));
+    // It made that key itself, and nothing on the router looks like an edit.
+    vm.ok("wg pubkey </etc/openwrt-mgmt/wireguard.key | grep -xF \"$(wg show mgv public-key)\"");
+    let now = server.wait_for_report(APPLY, |r| own(r) == public);
+    assert!(now.local_changes.is_empty(), "{:?}", now.local_changes);
+    server.desire(
+        Apply {
+            revision: 2,
+            ..Default::default()
+        },
+        true,
+    );
+    server.wait_for(APPLY, |s| s.applied_revision == 2);
+    vm.eventually("! ip link show mgv");
 }
 
 /// With simulated radios, but the real tools and drivers' interface: two access

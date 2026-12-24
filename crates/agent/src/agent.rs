@@ -316,13 +316,33 @@ impl Agent {
             // What it needs comes first, as that may take minutes. Then the server
             // sends it again, unless an admin has something else in mind by then.
             let is_free = !self.tailscale.is_busy();
+            let is_good = self.store.accepts(&apply);
+            let needs_restart = is_good && packages::needs_restart(&apply);
             if self.packages.is_busy()
-                || self.store.accepts(&apply) && !self.packages.prepare(&apply, is_free)
+                || is_good && !self.packages.prepare(&apply, is_free)
+                || needs_restart && !is_free
             {
                 eprintln!("revision {} waits for software", apply.revision);
                 settled(self.store.recover());
                 held_back = true;
                 reported = None;
+                continue;
+            }
+            if needs_restart {
+                let result = match self.store.restart_for(apply.revision) {
+                    true => self.restart(),
+                    false => Err("OpenWrt does not know WireGuard, although it is there".into()),
+                };
+                let Err(reason) = result else {
+                    // The server sends it again after that.
+                    settled(self.store.recover());
+                    sleep(RESTART_TIMEOUT);
+                    return Err("the router did not restart".into());
+                };
+                eprintln!("{reason}");
+                settled(self.store.recover());
+                self.store.reject(apply.revision, reason);
+                held_back = true;
                 continue;
             }
             eprintln!("applying revision {}", apply.revision);

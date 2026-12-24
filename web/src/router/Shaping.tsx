@@ -75,6 +75,27 @@ function withoutOffloading(props: TabProps, settings: DeviceSettings) {
   return change(settings, defaults, off, "Firewall defaults");
 }
 
+/** Whether the router has all that its config needs. */
+export function Software({ detail }: Pick<TabProps, "detail">) {
+  const { progress, problem } = detail.report?.software ?? {};
+  if (progress)
+    return (
+      <Alert color="blue" icon={<Loader size={18} />}>
+        The router installs what its config needs. This takes a few minutes.
+      </Alert>
+    );
+  if (!problem) return null;
+  return (
+    <Alert
+      color="orange"
+      icon={<IconAlertTriangle size={20} />}
+      title="The router lacks what its config needs"
+    >
+      {problem}.
+    </Alert>
+  );
+}
+
 export function Shaping(props: TabProps) {
   const { device, detail, act } = props;
   const [editing, setEditing] = useState<Entry>();
@@ -82,7 +103,6 @@ export function Shaping(props: TabProps) {
   const queues = entries(detail, "sqm", "queue").filter((e) =>
     isOn(one(e, "enabled"), true),
   );
-  const { progress, problem } = detail.report?.software ?? {};
   if (detail.settings?.accessPoint && queues.length === 0) return null;
   const speed = (option: string) => (e: Entry) =>
     linkSpeed(Number(one(e, option)) / 1000);
@@ -91,13 +111,13 @@ export function Shaping(props: TabProps) {
     <Section
       title="Traffic shaping"
       about={
-        detail.canShape
+        detail.canInstall
           ? "Keeps calls and games from lagging while someone else uses all of the line."
           : "Update the agent of this router to keep calls and games from lagging while someone else uses all of the line."
       }
       action={
         queues.length === 0 &&
-        detail.canShape && (
+        detail.canInstall && (
           <Button
             className="edits"
             variant="light"
@@ -111,20 +131,7 @@ export function Shaping(props: TabProps) {
       }
     >
       {error && <ErrorNotice>{error}</ErrorNotice>}
-      {progress && (
-        <Alert color="blue" icon={<Loader size={18} />}>
-          The router installs what its config needs. This takes a few minutes.
-        </Alert>
-      )}
-      {problem && !progress && (
-        <Alert
-          color="orange"
-          icon={<IconAlertTriangle size={20} />}
-          title="The router lacks what its config needs"
-        >
-          {problem}. It tries again every ten minutes.
-        </Alert>
-      )}
+      <Software {...props} />
       {queues.length > 0 && isOffloading(props) && (
         <Alert color="orange" icon={<IconAlertTriangle size={20} />}>
           <Group justify="space-between" gap="sm">
@@ -161,7 +168,7 @@ export function Shaping(props: TabProps) {
         ]}
         removed={(e) => e.state === "removed" || e.state === "lost"}
         onOpen={(e) =>
-          detail.canShape && e.state !== "removed" && e.state !== "lost"
+          detail.canInstall && e.state !== "removed" && e.state !== "lost"
             ? () => setEditing(e)
             : undefined
         }

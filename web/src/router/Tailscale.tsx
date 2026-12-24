@@ -298,7 +298,7 @@ function Login({ status }: { status: TailscaleStatus }) {
 }
 
 /** The LAN as others have to know it, for example 192.168.1.0/24. */
-function lanNetwork({ detail }: TabProps) {
+export function lanNetwork({ detail }: TabProps) {
   const name = lanOf(detail);
   const lan = entries(detail, "network", "interface").find(
     (e) => e.name === name,

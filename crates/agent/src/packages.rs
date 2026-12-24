@@ -6,12 +6,12 @@
 //! takes longer than a config may be on trial, and then the trial shows whether
 //! the router still reaches the server with everything in use.
 //!
-//! Nothing is remembered here. If the agent or the connection stops meanwhile, the
+//! What is missing is not remembered here. If the agent or the connection stops meanwhile, the
 //! server sends the config again. Packages stay when no config needs them anymore:
 //! without config they do nothing, removing them could take along what someone
 //! else uses, and an admin may want to go back.
 
-use crate::system::free_storage;
+use crate::system::{free_storage, ubus};
 use crate::tailscale::{INSTALL_TIMEOUT, execute};
 use crate::tailscaled::{STORAGE_FOR_UPDATES, enough};
 use openwrt_mgmt_proto::policy::{Feature, features};
@@ -61,8 +61,13 @@ impl Manager {
         self.looked = Some(Instant::now());
         let missing = missing(applied);
         if missing.is_empty() {
-            self.problem.clear();
-            return false;
+            let problem = match needs_restart(applied) {
+                true => "WireGuard works again once the router has restarted",
+                false => "",
+            };
+            let is_new = self.problem != problem;
+            self.problem = problem.into();
+            return is_new;
         }
         self.start(missing, None);
         true
@@ -80,6 +85,7 @@ impl Manager {
         self.problem.clear();
         let result = job.thread.join();
         let Err(reason) = result.unwrap_or_else(|_| Err("The agent failed".into())) else {
+            self.looked = None;
             return Some(None);
         };
         eprintln!("{reason}");
@@ -96,6 +102,16 @@ impl Manager {
             problem: self.problem.clone(),
         }
     }
+}
+
+/// OpenWrt only looks at its start what kinds of networks there are. The network could
+/// be started again on its own, but if that goes wrong, someone has to be there. A
+/// restart of the router with the config it has is what it does after every power cut.
+pub fn needs_restart(apply: &Apply) -> bool {
+    let known = ubus("network", "get_proto_handlers");
+    // Without an answer, nobody knows.
+    features(&apply.packages).contains(&Feature::WireGuard)
+        && (known.as_object()).is_some_and(|known| !known.contains_key("wireguard"))
 }
 
 fn missing(apply: &Apply) -> Vec<Feature> {

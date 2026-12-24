@@ -151,6 +151,9 @@ fn check_edit(edit: &mut Edit, old: Option<&Edit>) -> Result<()> {
         }
         allowed = &["disabled"];
     }
+    if edit.r#type == policy::WIREGUARD_PEER {
+        return Err("Change WireGuard in its own settings".into());
+    }
     let interface = edit.r#type == "interface";
     if edit.name.is_empty() {
         if interface && action == Action::Add {
@@ -286,6 +289,8 @@ fn is_valid(kind: &str, option: &str, value: &str) -> bool {
         }
         ("interface", "ip6addr") => ip(value) || policy::is_network(value),
         ("interface", "dns") => ip(value),
+        ("interface", "listen_port") => port(value),
+        ("interface", "addresses") => ip(value) || policy::is_network(value),
         (_, "gateway" | "ip6gw" | "ip") => ip(value),
         (_, "netmask") => value
             .parse::<Ipv4Addr>()
