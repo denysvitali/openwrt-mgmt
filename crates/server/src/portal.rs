@@ -7,8 +7,8 @@ use crate::fleet;
 use crate::glance::{self, Glance};
 use crate::http::{self, Body, Proto, Result, refuse};
 use crate::{
-    App, awaited, blueprint, cables, clients, config, firmware, hex, metrics, oidc, orgs, outages, place,
-    random, rollout, silent, updates, webhook,
+    App, awaited, blueprint, cables, clients, config, firmware, hex, metrics, oidc, orgs, outages,
+    place, random, rollout, silent, updates, webhook,
 };
 use axum::Extension;
 use axum::Router;
