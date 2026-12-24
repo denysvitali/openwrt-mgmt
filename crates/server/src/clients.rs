@@ -27,19 +27,19 @@ async fn list(
             .bind(access.org)
             .fetch_all(&app.0.db)
             .await?;
-    let plans = fleet::plans(&app, Some(access.org), None).await?;
+    let known = fleet::known(&app, Some(access.org)).await?;
     let mut clients = Vec::new();
     for (site, sealed) in sites {
         // Without the key, only the names from there are missing.
         let settings = fleet::open_site(&app, site, sealed.as_deref()).unwrap_or_default();
-        let mut routers: Vec<Seen> = (plans.iter())
+        let mut routers: Vec<Seen> = (known.iter())
             .filter(|p| p.device.site_id == site && p.device.approved)
             .filter_map(|p| {
                 Some(Seen {
                     id: p.device.id,
                     report: app.0.online.report(p.device.id)?,
                     own: Own::new(&p.settings, &p.report),
-                    access_point: p.access_point(),
+                    access_point: fleet::is_access_point(&p.settings, &p.report),
                 })
             })
             .collect();

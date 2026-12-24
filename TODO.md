@@ -65,7 +65,6 @@ What would make people choose this, in the order to build it.
 
 ## 9. Engineering
 
-- [ ] **Do not plan all routers all the time** (M). Each open tab renders the config of the whole org every 5 s, and so does each scrape of `/metrics`, which does not need it. Previews and applying must stay fresh.
 - [ ] **A simulated fleet** (M). Nobody knows how many routers one server carries. 500 routers, a restart, the slowest confirmation, month charts. On demand, not before releases.
 - [ ] **Test going back to the previous server** (S). Old, new, old on one database in CI, once a release is out that starts after newer migrations (0.5.0 does not).
 - [ ] **A browser test** (S). The portal has none. One run through the main pages on phone and desktop with a fake API would do.

@@ -31,19 +31,19 @@ async fn metrics(app: &App, org: Option<i64>) -> Result<String, StatusCode> {
         tracing::error!("metrics failed: {e}");
         StatusCode::INTERNAL_SERVER_ERROR
     };
-    let plans = fleet::plans(app, org, None).await.map_err(failed)?;
+    let routers = fleet::known(app, org).await.map_err(failed)?;
     let updates = updates::states(app, org).await.map_err(failed)?;
     let upgrades = firmware::open(app, org).await.map_err(failed)?;
     let returned = awaited::returned(&app.0.db, org).await.map_err(failed)?;
     let rollouts = rollout::open(app, org).await.map_err(failed)?;
     let mut out = String::new();
-    let mut gauge = |name: &str, help: &str, value: &dyn Fn(&fleet::Plan) -> Option<f64>| {
+    let mut gauge = |name: &str, help: &str, value: &dyn Fn(&fleet::Known) -> Option<f64>| {
         let _ = writeln!(out, "# HELP {name} {help}\n# TYPE {name} gauge");
-        for plan in plans.iter().filter(|p| p.device.approved) {
-            if let Some(value) = value(plan) {
-                let fleet::Row { id, org, site, .. } = &plan.device;
+        for known in routers.iter().filter(|p| p.device.approved) {
+            if let Some(value) = value(known) {
+                let fleet::Row { id, org, site, .. } = &known.device;
                 let (org, site) = (escape(org), escape(site));
-                let router = escape(&plan.device.hostname);
+                let router = escape(&known.device.hostname);
                 let _ = writeln!(
                     out,
                     "{name}{{id=\"{id}\",org=\"{org}\",site=\"{site}\",router=\"{router}\"}} {value}"
@@ -51,8 +51,8 @@ async fn metrics(app: &App, org: Option<i64>) -> Result<String, StatusCode> {
             }
         }
     };
-    let report = |plan: &fleet::Plan| app.0.online.report(plan.device.id);
-    let summary = |plan: &fleet::Plan| app.0.online.summary(plan.device.id);
+    let report = |known: &fleet::Known| app.0.online.report(known.device.id);
+    let summary = |known: &fleet::Known| app.0.online.summary(known.device.id);
     let yes = |value: bool| Some(f64::from(u8::from(value)));
     gauge(
         "openwrt_mgmt_router_online",

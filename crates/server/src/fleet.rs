@@ -16,6 +16,7 @@ use openwrt_mgmt_proto::portal::EventKind;
 use openwrt_mgmt_proto::settings::{DeviceSettings, SiteSettings};
 use openwrt_mgmt_proto::v1::{Apply, Confirm, Report, Status, server_message::Body};
 use ring::hmac;
+use sqlx::AssertSqlSafe;
 use std::collections::HashMap;
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
@@ -80,16 +81,6 @@ impl Plan {
         self.device.protocol_version >= FULL_CONTROL
     }
 
-    /// It only passes on the network of another router: an admin said so, or it
-    /// reaches the internet through its LAN. Only for show, as what a router
-    /// gets must not depend on a cable.
-    pub fn access_point(&self) -> bool {
-        let uplink = &self.report.uplink_device;
-        self.settings.access_point
-            || !uplink.is_empty()
-                && Own::new(&self.settings, &self.report).lan_device() == uplink.as_str()
-    }
-
     /// Ties the approval of an admin to what they looked at.
     /// Only this server can compute it, or viewers could use it to guess the
     /// Wi-Fi passwords in there.
@@ -99,6 +90,23 @@ impl Plan {
             .as_ref()
             .into()
     }
+}
+
+/// A router without what it should have, for those who only look.
+pub struct Known {
+    pub device: Row,
+    pub settings: DeviceSettings,
+    /// What the router said last.
+    pub report: Report,
+}
+
+/// It only passes on the network of another router: an admin said so, or it
+/// reaches the internet through its LAN. Only for show, as what a router
+/// gets must not depend on a cable.
+pub fn is_access_point(settings: &DeviceSettings, report: &Report) -> bool {
+    let uplink = &report.uplink_device;
+    settings.access_point
+        || !uplink.is_empty() && Own::new(settings, report).lan_device() == uplink.as_str()
 }
 
 pub fn site_place(site: i64) -> String {
@@ -135,7 +143,66 @@ pub fn open_device(
     }
 }
 
-/// The plans of all routers, of one org or of some sites.
+/// Selects a `Row` for each router. Also what `glance.rs` compares, so everything
+/// that a plan depends on belongs in here.
+pub fn select(with_configs: bool) -> String {
+    let [live, done] = match with_configs {
+        true => ["live.config", "done.config"],
+        false => ["NULL::bytea", "NULL::bytea"],
+    };
+    format!(
+        "SELECT device.id, site_id, org.name AS org, site.name AS site, hostname, approved,
+         left(encode(sha256(public_key), 'hex'), 16) AS fingerprint, protocol_version, applied_revision,
+         device.settings, sealed_settings, inventory, last.state AS last_state, last.reason AS last_reason,
+         live.number AS live_number, {live} AS live_config,
+         done.number AS done_number, {done} AS done_config,
+         EXISTS (SELECT FROM revision WHERE device_id = device.id AND number = applied_revision
+             AND state = 'sent') AS confirming
+         FROM device JOIN org ON org.id = device.org_id JOIN site ON site.id = site_id
+         LEFT JOIN LATERAL (SELECT state, reason FROM revision
+             WHERE device_id = device.id ORDER BY number DESC LIMIT 1) last ON true
+         LEFT JOIN LATERAL (SELECT number, config FROM revision
+             WHERE device_id = device.id AND state IN ('queued', 'sent', 'applied')
+             ORDER BY number DESC LIMIT 1) live ON true
+         LEFT JOIN LATERAL (SELECT number, config FROM revision
+             WHERE device_id = device.id AND state = 'applied'
+             ORDER BY number DESC LIMIT 1) done ON true
+         WHERE ($1::bigint[] IS NULL OR site_id = ANY ($1)) AND ($2::bigint IS NULL OR device.org_id = $2)
+         ORDER BY hostname, device.id"
+    )
+}
+
+async fn rows(
+    app: &App,
+    org: Option<i64>,
+    of_sites: Option<&[i64]>,
+    with_configs: bool,
+) -> Result<Vec<Row>, sqlx::Error> {
+    sqlx::query_as(AssertSqlSafe(select(with_configs)))
+        .bind(of_sites)
+        .bind(org)
+        .fetch_all(&app.0.db)
+        .await
+}
+
+/// All routers, or those of one org.
+pub async fn known(app: &App, org: Option<i64>) -> Result<Vec<Known>, sqlx::Error> {
+    let rows = rows(app, org, None, false).await?.into_iter();
+    let known = rows.map(|row| {
+        let sealed = row.sealed_settings.as_deref();
+        let settings = open_device(app.0.vault.as_ref(), row.id, &row.settings, sealed);
+        let report = row.inventory.as_deref().map(Report::decode);
+        Known {
+            settings: settings.unwrap_or_default(),
+            report: report.and_then(Result::ok).unwrap_or_default(),
+            device: row,
+        }
+    });
+    Ok(known.collect())
+}
+
+/// The plans of all routers, of one org or of some sites. That is much work, so
+/// the portal has `glance.rs` for what it asks for all the time.
 pub async fn plans(
     app: &App,
     org: Option<i64>,
@@ -149,31 +216,7 @@ pub async fn plans(
     .bind(org)
     .fetch_all(&app.0.db)
     .await?;
-    let rows: Vec<Row> = sqlx::query_as(
-        "SELECT device.id, site_id, org.name AS org, site.name AS site, hostname, approved,
-         left(encode(sha256(public_key), 'hex'), 16) AS fingerprint, protocol_version, applied_revision,
-         device.settings, sealed_settings, inventory, last.state AS last_state, last.reason AS last_reason,
-         live.number AS live_number, live.config AS live_config,
-         done.number AS done_number, done.config AS done_config,
-         EXISTS (SELECT FROM revision WHERE device_id = device.id AND number = applied_revision
-             AND state = 'sent') AS confirming
-         FROM device JOIN org ON org.id = device.org_id JOIN site ON site.id = site_id
-         LEFT JOIN LATERAL (SELECT state, reason FROM revision
-             WHERE device_id = device.id ORDER BY number DESC LIMIT 1) last ON true
-         LEFT JOIN LATERAL (SELECT number, config FROM revision
-             WHERE device_id = device.id AND state IN ('queued', 'sent', 'applied')
-             ORDER BY number DESC LIMIT 1) live ON true
-         LEFT JOIN LATERAL (SELECT number, config FROM revision
-             WHERE device_id = device.id AND state = 'applied'
-             ORDER BY number DESC LIMIT 1) done ON true
-         WHERE ($1::bigint[] IS NULL OR site_id = ANY ($1)) AND ($2::bigint IS NULL OR device.org_id = $2)
-         ORDER BY hostname, device.id",
-    )
-    .bind(of_sites)
-    .bind(org)
-    .fetch_all(&app.0.db)
-    .await?;
-
+    let rows = rows(app, org, of_sites, true).await?;
     let sites: HashMap<i64, Result<SiteSettings, String>> = (sites.into_iter())
         .map(|(id, sealed)| (id, open_site(app, id, sealed.as_deref())))
         .collect();

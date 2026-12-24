@@ -15,6 +15,7 @@ mod events;
 mod exposure;
 mod firmware;
 mod fleet;
+mod glance;
 mod google;
 mod history;
 mod http;
@@ -90,6 +91,7 @@ struct Inner {
     /// Whether strangers may log in and get an org of their own.
     sign_ups: bool,
     online: device::Online,
+    glances: glance::Glances,
     /// Without it, the portal only shows routers.
     vault: Option<vault::Vault>,
     rolling_agent: Option<String>,
@@ -147,6 +149,7 @@ impl App {
             admin_emails: admin_emails.map(|e| e.trim().to_lowercase()).collect(),
             sign_ups: config.sign_ups,
             online: Default::default(),
+            glances: Default::default(),
             vault: (config.encryption_key.as_deref())
                 .map(vault::Vault::new)
                 .transpose()?,

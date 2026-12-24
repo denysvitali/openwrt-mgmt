@@ -89,6 +89,32 @@ impl Hole {
     }
 }
 
+/// An opening, and the device in a network of the router that it leads to.
+pub struct Found {
+    opening: Opening,
+    device: Option<String>,
+}
+
+impl Found {
+    /// `now` is what the router says right now, if it is connected.
+    pub fn at(&self, now: Option<&Report>) -> Opening {
+        let mut opening = self.opening.clone();
+        let is_away = |ip: &String| now.is_some_and(|now| is_away(now, ip));
+        if self.device.as_ref().is_some_and(is_away) {
+            opening.text += ". No device has this address now";
+        }
+        opening
+    }
+}
+
+fn is_away(now: &Report, ip: &str) -> bool {
+    // An old agent, or it had to leave them out.
+    let is_known = !now.neighbors.is_empty();
+    let mut known = now.neighbors.iter().map(|n| &n.ip);
+    let mut leases = now.leases.iter().map(|l| &l.ip);
+    is_known && !known.any(|k| k == ip) && !leases.any(|l| l == ip)
+}
+
 impl<'a> Firewall<'a> {
     /// What the router has right now, as far as it is known.
     pub fn reported(device: &'a DeviceSettings, router: &'a Report) -> Self {
@@ -336,9 +362,8 @@ impl<'a> Firewall<'a> {
         holes.filter(|h| h.level != Level::Unknown).count()
     }
 
-    /// For the portal, the worst first. `now` is what the router says right now,
-    /// if it is connected.
-    pub fn openings(&self, now: Option<&Report>) -> Vec<Opening> {
+    /// For the portal, the worst first.
+    pub fn openings(&self) -> Vec<Found> {
         let mut holes = self.open();
         holes.sort_by_key(|h| h.level);
         let more = holes.len().saturating_sub(MAX_OPENINGS);
@@ -346,34 +371,28 @@ impl<'a> Firewall<'a> {
         if more > 0 {
             holes.push(Hole::new(Level::Unknown, format!("And {more} more"), false));
         }
-        let is_away = |ip: &String| now.is_some_and(|now| self.is_away(now, ip));
-        let opening = |hole: Hole| Opening {
-            kind: match hole.level {
-                Level::Risky => OpeningKind::Risky,
-                Level::Unknown => OpeningKind::Unknown,
-                Level::Port => OpeningKind::Port,
-            }
-            .into(),
-            text: match hole.device.as_ref().is_some_and(is_away) {
-                true => format!("{}. No device has this address now", sentence(&hole.text)),
-                false => sentence(&hole.text),
+        let found = |hole: Hole| Found {
+            opening: Opening {
+                kind: match hole.level {
+                    Level::Risky => OpeningKind::Risky,
+                    Level::Unknown => OpeningKind::Unknown,
+                    Level::Port => OpeningKind::Port,
+                }
+                .into(),
+                text: sentence(&hole.text),
             },
+            device: hole.device.filter(|ip| self.is_near(ip)),
         };
-        holes.into_iter().map(opening).collect()
+        holes.into_iter().map(found).collect()
     }
 
-    /// Whether nothing in the networks of the router has this address.
-    fn is_away(&self, now: &Report, ip: &str) -> bool {
+    /// Whether the address is in one of the networks of the router.
+    fn is_near(&self, ip: &str) -> bool {
         let Some(device) = Subnet::parse(&format!("{ip}/32")) else {
             return false;
         };
         let mut near = self.own.interfaces().flat_map(edits::addresses);
-        let is_near = near.any(|a| Subnet::parse(&a).is_some_and(|s| s.overlaps(&device)));
-        // An old agent, or it had to leave them out.
-        let is_known = !now.neighbors.is_empty();
-        let mut known = now.neighbors.iter().map(|n| &n.ip);
-        let mut leases = now.leases.iter().map(|l| &l.ip);
-        is_near && is_known && !known.any(|k| k == ip) && !leases.any(|l| l == ip)
+        near.any(|a| Subnet::parse(&a).is_some_and(|s| s.overlaps(&device)))
     }
 
     /// The networks next to the LAN whose devices reach everything on it.
@@ -554,6 +573,10 @@ mod tests {
     use super::*;
     use crate::samples::{access_point, defaults, gateway, section};
 
+    fn openings(firewall: &Firewall, now: Option<&Report>) -> Vec<Opening> {
+        firewall.openings().iter().map(|o| o.at(now)).collect()
+    }
+
     /// What is warned about with these sections next to those of the router.
     fn dangers(router: &Report, more: &[(&str, &[(&str, &str)])]) -> Vec<String> {
         let mut sections = configured(router, "firewall", &NOTHING, &NOTHING);
@@ -577,7 +600,7 @@ mod tests {
     fn the_usual_routers_are_closed() {
         for router in [defaults(), gateway(), access_point(), Report::default()] {
             let device = DeviceSettings::default();
-            let openings = Firewall::reported(&device, &router).openings(Some(&router));
+            let openings = openings(&Firewall::reported(&device, &router), Some(&router));
             assert!(openings.is_empty(), "{openings:?}");
         }
     }
@@ -831,7 +854,7 @@ mod tests {
         });
         let firewall = Firewall::reported(&device, &router);
         let texts = |now: Option<&Report>| -> Vec<String> {
-            let openings = firewall.openings(now).into_iter();
+            let openings = openings(&firewall, now).into_iter();
             openings
                 .map(|o| format!("{:?} {}", o.kind(), o.text))
                 .collect()
@@ -858,7 +881,7 @@ mod tests {
         own.extend((1..=20).map(|port| forward(&port.to_string(), "192.168.1.40")));
         let firewall = Firewall::reported(&device, &router);
         assert_eq!(firewall.count(), 24);
-        let openings = firewall.openings(None);
+        let openings = openings(&firewall, None);
         assert_eq!(openings.len(), MAX_OPENINGS + 1);
         assert_eq!(openings[MAX_OPENINGS].text, "And 4 more");
     }
