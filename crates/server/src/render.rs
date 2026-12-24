@@ -17,7 +17,7 @@ use openwrt_mgmt_proto::v1::{
     option::Value,
 };
 use std::collections::{BTreeMap, BTreeSet};
-use std::net::Ipv4Addr;
+use std::net::{IpAddr, Ipv4Addr};
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -92,6 +92,7 @@ pub fn check_site(mut new: SiteSettings, old: &SiteSettings) -> Result<SiteSetti
             return Err(format!("{}: VLAN {} is used twice", n.name, n.vlan));
         }
         n.address = n.address.trim().into();
+        check_dns(n).map_err(|problem| format!("{}: {problem}", n.name))?;
     }
     for n in &new.networks {
         let subnet = network_address(&n.address).ok_or_else(|| {
@@ -178,6 +179,74 @@ pub fn check_site(mut new: SiteSettings, old: &SiteSettings) -> Result<SiteSetti
         }
     }
     Ok(new)
+}
+
+/// Whether the DNS service of a network works, and for all of its devices.
+fn check_dns(network: &mut Network) -> Result<()> {
+    const MAX_SERVERS: usize = 8;
+    let mut servers = Vec::new();
+    for text in &network.dns {
+        let ip: IpAddr = (text.trim().parse())
+            .map_err(|_| "the DNS service needs addresses such as 9.9.9.9".to_string())?;
+        let is_one = match ip {
+            IpAddr::V4(ip) => !(ip.is_link_local() || ip.is_broadcast()),
+            IpAddr::V6(ip) => !ip.is_unicast_link_local() && ip.to_ipv4_mapped().is_none(),
+        };
+        if !is_one || ip.is_loopback() || ip.is_unspecified() || ip.is_multicast() {
+            return Err(format!("{ip} cannot be a DNS service"));
+        }
+        if !servers.contains(&ip) {
+            servers.push(ip);
+        }
+    }
+    if servers.len() > MAX_SERVERS {
+        return Err(format!("at most {MAX_SERVERS} addresses of a DNS service"));
+    }
+    network.dns = servers.iter().map(IpAddr::to_string).collect();
+    if servers.is_empty() {
+        network.dns_for_all = false;
+        return Ok(());
+    }
+    if !servers.iter().any(IpAddr::is_ipv4) {
+        return Err("the DNS service needs an IPv4 address".into());
+    }
+    if network.ipv6 && !servers.iter().any(IpAddr::is_ipv6) {
+        return Err(
+            "with IPv6, the DNS service needs an IPv6 address too, or devices would ask \
+                    the router instead"
+                .into(),
+        );
+    }
+    let is_near = |ip: &IpAddr| match ip {
+        IpAddr::V4(ip) => ip.is_private(),
+        IpAddr::V6(ip) => ip.is_unique_local(),
+    };
+    if network.without_internet && !servers.iter().all(is_near) {
+        return Err(
+            "without access to the internet, the DNS service has to be in a network of \
+                    your own"
+                .into(),
+        );
+    }
+    let subnet = Subnet::parse(&network.address);
+    let is_inside = |ip: &IpAddr| match ip {
+        IpAddr::V4(address) => subnet.is_some_and(|s| {
+            s.overlaps(&Subnet {
+                address: *address,
+                prefix: 32,
+            })
+        }),
+        IpAddr::V6(_) => false,
+    };
+    // Its own questions would come back to it.
+    if network.dns_for_all && servers.iter().any(is_inside) {
+        return Err(
+            "the DNS service is in this network itself, so it cannot be for devices that \
+                    ask another one"
+                .into(),
+        );
+    }
+    Ok(())
 }
 
 /// What a network of a site may have.
@@ -387,6 +456,11 @@ fn many<const N: usize>(values: [&str; N]) -> Value {
     })
 }
 
+fn list(values: impl IntoIterator<Item = impl ToString>) -> Value {
+    let values = values.into_iter().map(|v| v.to_string()).collect();
+    Value::List(StringList { values })
+}
+
 fn add_network(out: &mut Output, network: &Network, own: &Own) -> Result<()> {
     let id = network.id;
     let (interface, bridge) = (format!("mg{id}"), format!("br-mg{id}"));
@@ -429,6 +503,14 @@ fn add_network(out: &mut Output, network: &Network, own: &Own) -> Result<()> {
         options.push(("ra", one("server")));
         options.push(("ra_flags", many(["none"])));
     }
+    let (dns, dns6): (Vec<&str>, Vec<&str>) =
+        (network.dns.iter().map(String::as_str)).partition(|ip| !ip.contains(':'));
+    if !dns.is_empty() {
+        options.push(("dhcp_option", list([format!("6,{}", dns.join(","))])));
+    }
+    if network.ipv6 && !dns6.is_empty() {
+        options.push(("dns", list(&dns6)));
+    }
     out.add("dhcp", "dhcp", interface.clone(), options);
 
     let policy = if network.reaches_lan {
@@ -462,6 +544,11 @@ fn add_network(out: &mut Output, network: &Network, own: &Own) -> Result<()> {
     }
     if network.reaches_lan {
         forward(format!("mgl{id}"), &interface, own.lan_zone()?);
+    }
+    if !network.dns.is_empty() {
+        add_dns(out, network, internet);
+    }
+    if network.reaches_lan {
         return Ok(());
     }
     // Everything else on the router itself stays out of reach.
@@ -504,6 +591,54 @@ fn add_network(out: &mut Output, network: &Network, own: &Own) -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// The firewall for a network with a DNS service that is not the router.
+fn add_dns(out: &mut Output, network: &Network, internet: &str) {
+    let Network { id, ipv6, .. } = network;
+    let interface = format!("mg{id}");
+    let used = network.dns.iter().filter(|ip| *ipv6 || !ip.contains(':'));
+    // It can be in the LAN, or another network that this one does not reach.
+    let options = [
+        ("name", one(format!("{interface} DNS service"))),
+        ("src", one(&interface)),
+        ("dest", one("*")),
+        ("proto", many(["tcp", "udp"])),
+        ("dest_ip", list(used.clone())),
+        ("dest_port", one(53)),
+        ("target", one("ACCEPT")),
+    ];
+    out.add("firewall", "rule", format!("mga{id}"), options);
+    if !network.dns_for_all {
+        return;
+    }
+    // Each only takes one address.
+    for (kind, family) in [("n", "ipv4"), ("o", "ipv6")] {
+        let mut servers = used.clone();
+        let Some(first) = servers.find(|ip| ip.contains(':') == (family == "ipv6")) else {
+            continue;
+        };
+        let options = [
+            ("name", one(format!("{interface} DNS for all, {family}"))),
+            ("src", one(&interface)),
+            ("proto", many(["tcp", "udp"])),
+            ("src_dport", one(53)),
+            ("dest_ip", one(first)),
+            ("family", one(family)),
+            ("target", one("DNAT")),
+        ];
+        out.add("firewall", "redirect", format!("mg{kind}{id}"), options);
+    }
+    // Encrypted DNS on its own port. Programs that hide it in HTTPS get through.
+    let options = [
+        ("name", one(format!("{interface} encrypted DNS"))),
+        ("src", one(&interface)),
+        ("dest", one(internet)),
+        ("proto", many(["tcp", "udp"])),
+        ("dest_port", one(853)),
+        ("target", one("REJECT")),
+    ];
+    out.add("firewall", "rule", format!("mgs{id}"), options);
 }
 
 /// Lets through what Tailscale's own rules do. They cannot overrule the firewall.
@@ -1383,6 +1518,71 @@ mod tests {
                 "network.mg1.ip6assign='64'",
             ]
         );
+    }
+
+    #[test]
+    fn a_network_can_have_a_dns_service() {
+        let old = site();
+        let changes = |change: &dyn Fn(&mut Network)| {
+            let mut new = old.clone();
+            change(&mut new.networks[0]);
+            let new = check_site(new, &old).unwrap();
+            let render = |site| render(site, &Default::default(), &router(), &[], 1).unwrap();
+            let changes = diff(&config(&render(&old)), &config(&render(&new)));
+            let changes = changes.into_iter().map(|(_, line)| line + "\n");
+            changes.collect::<String>()
+        };
+        let dns = |all: &[&str]| all.iter().map(|ip| ip.to_string()).collect::<Vec<_>>();
+        let quad9 = ["9.9.9.9", " 149.112.112.112", "2620:FE::FE"];
+        let first = changes(&|n| n.dns = dns(&quad9));
+        assert!(first.contains("dhcp.mg1.dhcp_option='6,9.9.9.9,149.112.112.112'"));
+        assert!(first.contains("mga1.dest_ip='9.9.9.9' '149.112.112.112'\n"));
+        assert!(
+            !first.contains("redirect") && !first.contains("2620"),
+            "{first}"
+        );
+
+        let all = changes(&|n| {
+            n.dns = dns(&quad9);
+            n.ipv6 = true;
+            n.dns_for_all = true;
+        });
+        for line in [
+            "dhcp.mg1.dns='2620:fe::fe'",
+            "firewall.mga1.dest_ip='9.9.9.9' '149.112.112.112' '2620:fe::fe'",
+            "firewall.mgn1=redirect",
+            "firewall.mgn1.dest_ip='9.9.9.9'",
+            "firewall.mgo1.dest_ip='2620:fe::fe'",
+            "firewall.mgs1.dest_port='853'",
+        ] {
+            assert!(all.contains(&format!("{line}\n")), "{line} {all}");
+        }
+        // Nothing says so to who is not affected.
+        assert_eq!(changes(&|n| n.dns_for_all = true), "");
+    }
+
+    #[test]
+    fn a_dns_service_has_to_work_for_all_devices() {
+        let error = |change: &dyn Fn(&mut Network)| {
+            let old = site();
+            let mut new = old.clone();
+            let network = &mut new.networks[0];
+            network.dns = vec!["10.0.20.9".into()];
+            change(network);
+            check_site(new, &old).err().unwrap_or_default()
+        };
+        assert_eq!(error(&|_| {}), "");
+        assert_eq!(error(&|n| n.without_internet = true), "");
+        assert!(error(&|n| n.dns_for_all = true).contains("in this network itself"));
+        assert!(error(&|n| n.ipv6 = true).contains("needs an IPv6 address"));
+        assert!(error(&|n| n.dns[0] = "::1".into()).contains("cannot be"));
+        assert!(error(&|n| n.dns[0] = "fd00::1".into()).contains("needs an IPv4 address"));
+        assert!(error(&|n| n.dns[0] = "9.9.9.9,1.1.1.1".into()).contains("such as"));
+        let far = error(&|n| {
+            n.dns[0] = "9.9.9.9".into();
+            n.without_internet = true;
+        });
+        assert!(far.contains("network of your own"), "{far}");
     }
 
     /// Nobody may be told to do what they have done already.

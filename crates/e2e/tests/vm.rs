@@ -109,6 +109,11 @@ fn router_survives_bad_config_and_power_loss() {
     vm.eventually("grep -r 'dhcp-range=.*10.0.20.102,10.0.20.229' /var/etc/");
     vm.eventually("grep -r 'dhcp-host=02:00:00:aa:bb:cc,192.168.1.20,tv' /var/etc/");
     keeps_guests_out_over_ipv6(&mut vm);
+    // Whoever asks another DNS service gets the one of the network.
+    vm.eventually("grep -r 'dhcp-option=.*mg2,6,9.9.9.9' /var/etc/");
+    vm.eventually("nft list chain inet fw4 dstnat_mg2 | grep 'dport 53 .*dnat .*9.9.9.9:53'");
+    vm.ok("nft list chain inet fw4 dstnat_mg2 | grep 'dport 53 .*dnat .*\\[2620:fe::fe\\]:53'");
+    vm.ok("nft list chain inet fw4 forward_mg2 | grep 'dport 853 .*reject'");
     // The router's own network did not notice.
     vm.ok("ifstatus lan | grep '\"up\": true'");
     // Without asking for it, LuCI insists on HTTPS.
@@ -123,7 +128,7 @@ fn router_survives_bad_config_and_power_loss() {
     // A harmless change stays, and what is no longer wanted goes.
     server.desire(apply(6, false), true);
     server.wait_for(APPLY, |s| s.applied_revision == 6);
-    vm.ok("! uci show | grep -E '\\.mg[a-z]*1'");
+    vm.ok("! uci show | grep -E '\\.mg[a-z]*[12]'");
     assert!(vm.run("uci get network.guest.ipaddr").contains("10.99.0.1"));
     assert!(vm.run("ifstatus guest").contains("\"up\": true"));
     needs_little_memory(&mut vm);
@@ -442,13 +447,24 @@ fn fill_storage(vm: &mut Vm, left: u32) {
 
 fn guest_network(router: &Report) -> Vec<Package> {
     let site = SiteSettings {
-        networks: vec![Network {
-            name: "Guests".into(),
-            vlan: 20,
-            address: "10.0.20.1/24".into(),
-            ipv6: true,
-            ..Default::default()
-        }],
+        networks: vec![
+            Network {
+                name: "Guests".into(),
+                vlan: 20,
+                address: "10.0.20.1/24".into(),
+                ipv6: true,
+                ..Default::default()
+            },
+            Network {
+                name: "Children".into(),
+                vlan: 30,
+                address: "10.0.30.1/24".into(),
+                ipv6: true,
+                dns: vec!["9.9.9.9".into(), "2620:fe::fe".into()],
+                dns_for_all: true,
+                ..Default::default()
+            },
+        ],
         reservations: vec![Reservation {
             name: "tv".into(),
             mac: "02:00:00:aa:bb:cc".into(),

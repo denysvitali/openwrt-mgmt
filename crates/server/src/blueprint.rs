@@ -83,7 +83,9 @@ shared!(
         without_internet: "internet access",
         reaches_lan: "access to the LAN",
         reached_from_lan: "access from the LAN",
-        ipv6: "IPv6"
+        ipv6: "IPv6",
+        dns: "DNS service",
+        dns_for_all: "DNS service for all devices"
     ],
     // Sites may be connected, so each has addresses of its own.
     except [id, address]

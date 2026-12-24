@@ -130,6 +130,11 @@ With IPv6, a network gets a `/64` of what the provider gives the router. There i
 only lets them look for the router. There is no NAT, so nothing but the zone keeps guests out of the LAN, which the VM test tries. OpenWrt gives the
 largest networks their part first and then goes by name, so the LAN is not affected unless it is as small and comes after `mg`. The review warns then.
 
+A network can have a DNS service that filters, from a list in the portal or an own one such as a Pi-hole. There are no lists on the router, as they
+need memory. Only its addresses are stored, so the server knows no services. Devices get them by DHCP and, with IPv6, from the router's
+announcements. So such a network needs one for each, or devices would ask the router over IPv6 and get around it. For devices that bring their own,
+the firewall sends all DNS there and blocks the encrypted kind on port 853. DNS over HTTPS looks like any website, and gets through.
+
 Real routers do not look like the default config. The LAN may have another name, or be one of several VLANs on one bridge. So an admin says which
 of a router's networks is the LAN of the site, and which it has already of the others. The server never guesses: until that is clear,
 nothing can be applied, because Wi-Fi in a network that does not exist is on the air and leads nowhere. It looks at the config and not

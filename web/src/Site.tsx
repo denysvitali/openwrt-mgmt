@@ -545,6 +545,10 @@ export function NetworkItems({ detail, ofBlueprint, edit }: ItemsProps) {
           title: "Reached from",
           cell: (n) => (n.reachedFromLan ? "LAN" : "Nowhere"),
         },
+        {
+          title: "Filter",
+          cell: (n) => serviceOf(n.dns)?.label ?? (n.dns.join(", ") || "None"),
+        },
       ]}
     />
   );
@@ -983,6 +987,91 @@ function WifiForm({ item, ...props }: FormProps & { item: Wifi }) {
   );
 }
 
+/** They filter for everyone who asks them, without an account. */
+const DNS_SERVICES = [
+  {
+    label: "Block malware (Quad9)",
+    dns: ["9.9.9.9", "149.112.112.112", "2620:fe::fe", "2620:fe::9"],
+  },
+  {
+    label: "Block ads and malware (AdGuard)",
+    dns: [
+      "94.140.14.14",
+      "94.140.15.15",
+      "2a10:50c0::ad1:ff",
+      "2a10:50c0::ad2:ff",
+    ],
+  },
+  {
+    label: "Block malware and adult content (Cloudflare)",
+    dns: ["1.1.1.3", "1.0.0.3", "2606:4700:4700::1113", "2606:4700:4700::1003"],
+  },
+];
+const serviceOf = (dns: string[]) =>
+  DNS_SERVICES.find((s) => s.dns.join() === dns.join());
+
+function DnsFields({
+  network,
+  set,
+}: {
+  network: Network;
+  set: (change: Partial<Network>) => void;
+}) {
+  const [own, setOwn] = useState(
+    network.dns.length > 0 && !serviceOf(network.dns),
+  );
+  const [text, setText] = useState(own ? network.dns.join(" ") : "");
+  const chosen = own ? "own" : (serviceOf(network.dns)?.label ?? "");
+  const split = (text: string) => text.split(/[\s,]+/).filter(Boolean);
+  return (
+    <>
+      <NativeSelect
+        label="Filter"
+        description="The DNS service that devices are told to use. It learns which sites they look up, and answers nothing for those it blocks."
+        value={chosen}
+        onChange={(e) => {
+          const { value } = e.target;
+          setOwn(value === "own");
+          const service = DNS_SERVICES.find((s) => s.label === value);
+          const dns = value === "own" ? split(text) : (service?.dns ?? []);
+          set({ dns, dnsForAll: network.dnsForAll && value !== "" });
+        }}
+        data={[
+          { value: "", label: "None, devices ask the router" },
+          ...DNS_SERVICES.map((s) => s.label),
+          { value: "own", label: "Another DNS service, such as a Pi-hole" },
+        ]}
+      />
+      {own && (
+        <TextInput
+          label="Addresses of the DNS service"
+          description={
+            network.ipv6
+              ? "One for IPv4 and one for IPv6, which should never change."
+              : "It should never change."
+          }
+          placeholder="192.168.1.5"
+          required
+          value={text}
+          onChange={(e) => {
+            setText(e.target.value);
+            set({ dns: split(e.target.value) });
+          }}
+        />
+      )}
+      {chosen && (
+        <Switch
+          labelPosition="left"
+          label="Also for devices that bring their own"
+          description="Whatever DNS service they ask, this one answers. Encrypted DNS is blocked, but programs that hide it in HTTPS, such as browsers, still get around it."
+          checked={network.dnsForAll}
+          onChange={(e) => set({ dnsForAll: e.target.checked })}
+        />
+      )}
+    </>
+  );
+}
+
 function NetworkForm({
   item,
   ofBlueprint,
@@ -1057,9 +1146,10 @@ function NetworkForm({
         checked={network.reachedFromLan}
         onChange={(e) => set({ reachedFromLan: e.target.checked })}
       />
+      <DnsFields network={network} set={set} />
       <Text size="xs" c="dimmed">
-        A router that already has this network of its own keeps the firewall it
-        has for it.
+        A router that already has this network of its own keeps the firewall and
+        DNS service it has for it.
       </Text>
     </FormDialog>
   );

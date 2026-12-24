@@ -84,6 +84,11 @@ message Network {
   // Next to IPv4, from what the provider gives the router. Networks from before
   // this was a choice do not have it.
   bool ipv6 = 30;
+  // Addresses of the DNS service that devices are told to use, for example one
+  // that filters. Empty for the router itself.
+  repeated string dns = 31;
+  // Also for devices that ask another one.
+  bool dns_for_all = 32;
 }
 
 message Reservation {

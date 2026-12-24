@@ -32,6 +32,19 @@ fn index(config: &Apply) -> Sections<'_> {
     sections.collect()
 }
 
+/// What people know about a network of the site.
+struct NetworkFacts<'a> {
+    vlan: &'a str,
+    /// Empty on access points.
+    address: &'a str,
+    /// To the internet, to the LAN and from the LAN.
+    ways: [bool; 3],
+    ipv6: bool,
+    /// Empty if it is the router.
+    dns: String,
+    dns_for_all: bool,
+}
+
 struct Reviewer<'a> {
     site: &'a SiteSettings,
     router: &'a Report,
@@ -365,7 +378,9 @@ impl<'a> Reviewer<'a> {
     }
 
     fn networks(&mut self) {
-        for id in self.ids(&["", "b", "z", "f", "l", "r", "d", "e", "i"]) {
+        for id in self.ids(&[
+            "", "b", "z", "f", "l", "r", "d", "e", "i", "a", "n", "o", "s",
+        ]) {
             let find = |sections: &Sections<'a>, package, kind: &str| {
                 let name = format!("mg{kind}{id}");
                 let mut sections = sections.iter();
@@ -380,54 +395,87 @@ impl<'a> Reviewer<'a> {
                 let address = interface.map_or("", |s| scalar(s, "ipaddr"));
                 let ipv6 = interface.is_some_and(|s| is_set(s, "ip6assign"));
                 let ways = ["f", "l", "r"].map(|way| find(sections, "firewall", way).is_some());
-                bridge.map(|_| (vlan, address, ways, ipv6))
+                let dhcp = find(sections, "dhcp", "");
+                let options = dhcp.map_or("", |s| scalar(s, "dhcp_option"));
+                let dns: Vec<_> = options.split(',').skip(1).collect();
+                bridge.map(|_| NetworkFacts {
+                    vlan,
+                    address,
+                    ways,
+                    ipv6,
+                    dns: and(&dns),
+                    dns_for_all: find(sections, "firewall", "n").is_some(),
+                })
             };
             let known = self.site.networks.iter().find(|n| n.id == id);
             let (old, new) = (facts(&self.old), facts(&self.new));
-            let line = match (old, new) {
-                (None, Some((vlan, address, [internet, _, from_lan], ipv6))) => {
+            let line = match (&old, &new) {
+                (None, Some(new)) => {
                     let name = known.map_or("", |n| &n.name);
-                    let address = match address {
-                        "" => String::new(),
-                        address => format!(" with the address {address}"),
-                    };
+                    let mut line = format!("Adds the network {name} on VLAN {}", new.vlan);
+                    if !new.address.is_empty() {
+                        line += &format!(" with the address {}", new.address);
+                    }
+                    if new.ipv6 {
+                        line += " and IPv6";
+                    }
                     // There is a warning if it reaches the LAN.
-                    let mut ways = String::from(if ipv6 { " and IPv6" } else { "" });
-                    if !address.is_empty() && !internet {
-                        ways += ", without access to the internet";
+                    let [internet, _, from_lan] = new.ways;
+                    if !new.address.is_empty() && !internet {
+                        line += ", without access to the internet";
                     }
                     if from_lan {
-                        ways += ", with access from the LAN";
+                        line += ", with access from the LAN";
                     }
-                    format!("Adds the network {name} on VLAN {vlan}{address}{ways}")
+                    if !new.dns.is_empty() {
+                        line += &format!(", with the DNS service {}", new.dns);
+                    }
+                    if new.dns_for_all {
+                        line += " for all devices";
+                    }
+                    line
                 }
-                (Some((vlan, ..)), None) => match known {
+                (Some(old), None) => match known {
                     Some(known) => format!("Removes the network {}", known.name),
-                    None => format!("Removes the network on VLAN {vlan}"),
+                    None => format!("Removes the network on VLAN {}", old.vlan),
                 },
                 (Some(old), Some(new)) => {
                     let name = known.map_or("", |n| &n.name);
                     let mut parts = Vec::new();
-                    if old.0 != new.0 {
-                        parts.push(format!("VLAN {} instead of {}", new.0, old.0));
+                    if old.vlan != new.vlan {
+                        parts.push(format!("VLAN {} instead of {}", new.vlan, old.vlan));
                     }
-                    match (old.1, new.1) {
+                    match (old.address, new.address) {
                         (a, b) if a == b => {}
                         ("", b) => parts.push(format!("its own address {b}")),
                         (_, "") => parts.push("no address, as an access point".into()),
                         (a, b) => parts.push(format!("address {b} instead of {a}")),
                     }
                     // Only a gateway decides who reaches whom.
-                    if !new.1.is_empty() && !old.1.is_empty() {
+                    if !new.address.is_empty() && !old.address.is_empty() {
                         let ways = ["to the internet", "to the LAN", "from the LAN"];
                         for (i, way) in ways.iter().enumerate() {
-                            if old.2[i] != new.2[i] {
-                                let not = if new.2[i] { "" } else { "no " };
+                            if old.ways[i] != new.ways[i] {
+                                let not = if new.ways[i] { "" } else { "no " };
                                 parts.push(format!("{not}access {way}"));
                             }
                         }
-                        if old.3 != new.3 {
-                            parts.push(if new.3 { "IPv6" } else { "no IPv6" }.into());
+                        if old.ipv6 != new.ipv6 {
+                            parts.push(if new.ipv6 { "IPv6" } else { "no IPv6" }.into());
+                        }
+                        if old.dns != new.dns {
+                            parts.push(match new.dns.as_str() {
+                                "" => "DNS from the router".into(),
+                                dns => format!("the DNS service {dns}"),
+                            });
+                        }
+                        if old.dns_for_all != new.dns_for_all && !new.dns.is_empty() {
+                            let who = if new.dns_for_all {
+                                "for all"
+                            } else {
+                                "not for all"
+                            };
+                            parts.push(format!("DNS service {who} devices"));
                         }
                     }
                     match parts.is_empty() {
@@ -438,8 +486,18 @@ impl<'a> Reviewer<'a> {
                 (None, None) => continue,
             };
             self.say(line);
-            if new.is_some_and(|n| n.3) && !old.is_some_and(|o| o.3) {
+            let begins = |is: fn(&NetworkFacts) -> bool| {
+                new.as_ref().is_some_and(is) && !old.as_ref().is_some_and(is)
+            };
+            if begins(|n| n.ipv6) {
                 self.prefixes(&format!("mg{id}"));
+            }
+            if begins(|n| n.dns_for_all) {
+                let name = self.network_name(&format!("mg{id}"));
+                self.warn(format!(
+                    "Devices in the network {name} that insist on an encrypted DNS service of \
+                     their own have no internet there, such as phones with \"Private DNS\"."
+                ));
             }
         }
     }
@@ -1522,6 +1580,36 @@ mod tests {
         office.name = "attic".into();
         device.edits = vec![office];
         assert!(of(&site, &device, &router, &before).warnings.is_empty());
+    }
+
+    #[test]
+    fn says_what_a_dns_service_means() {
+        let router = defaults();
+        let mut site = site();
+        let device = DeviceSettings::default();
+        let before = wanted(&site, &device, &router, &NEW);
+        site.networks[0].dns = vec!["9.9.9.9".into(), "149.112.112.112".into()];
+        let review = of(&site, &device, &router, &before);
+        assert_eq!(
+            review.summary,
+            ["Changes the network Visitors: the DNS service 9.9.9.9 and 149.112.112.112"]
+        );
+        assert!(review.warnings.is_empty(), "{:?}", review.warnings);
+        site.networks[0].dns_for_all = true;
+        let before = wanted(&site, &device, &router, &before);
+        site.networks[0].dns.clear();
+        site.networks[0].dns_for_all = false;
+        assert_eq!(
+            of(&site, &device, &router, &before).summary,
+            ["Changes the network Visitors: DNS from the router"]
+        );
+        site.networks[0].dns = vec!["9.9.9.9".into()];
+        site.networks[0].dns_for_all = true;
+        let review = of(&site, &device, &router, &NEW);
+        assert!(review.warnings.iter().any(|w| w.contains("Private DNS")));
+        assert!(review.summary.iter().any(|l| {
+            l.ends_with("10.1.50.1/24, with the DNS service 9.9.9.9 for all devices")
+        }));
     }
 
     #[test]
