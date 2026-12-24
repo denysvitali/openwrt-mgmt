@@ -276,7 +276,7 @@ fills in the settings of its router, so nothing about it is stored elsewhere, an
 
 - **Overlaps are refused** before anything changes. The routes of Tailscale go before a router's own, so devices in a network that is also somewhere else would
   lose their router. That goes for all networks a router knows a way to, such as the one between it and the router of the provider, and for what other
-  machines in the tailnet offer. One that comes later is shown, and is a warning in each review of these routers.
+  machines in the tailnet offer. A network that a site gives up counts until its router stopped offering it. One that comes later is shown, and is a warning in each review of these routers.
 - **Only networks in the zone of the LAN** can be offered, as the firewall keeps the tailnet out of the others. Sites see the address of the router and not
   that of the device, so nobody needs a way back.
 - **What is left to do** comes from the routers: which networks the tailnet lets through, their own and those of others. That needs protocol version 10. We have

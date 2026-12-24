@@ -33,6 +33,8 @@ use std::net::Ipv4Addr;
 
 /// Since then, agents report which networks the tailnet lets through.
 const ROUTES_PROTOCOL: i64 = 10;
+/// About a network that a router offers, but should not anymore.
+const LEAVING: &str = ", which it offers until its change is applied,";
 /// How many reasons a refusal names.
 const MAX_REASONS: usize = 5;
 
@@ -88,6 +90,17 @@ impl Router {
 
     fn offers(&self) -> &[String] {
         self.wanted().map_or(&[], |t| &t.advertise_routes)
+    }
+
+    /// What others still get from it until a change is applied.
+    fn still_offers(&self) -> Vec<String> {
+        let mut routes = match self.wanted() {
+            Some(_) => self.status().routes,
+            // It counts as a machine that the server does not manage.
+            None => Vec::new(),
+        };
+        routes.retain(|r| !self.offers().contains(r));
+        routes
     }
 
     fn is_connected(&self) -> bool {
@@ -285,12 +298,15 @@ impl Fleet {
                     continue;
                 }
                 let pair = (taker.id().min(other.id()), taker.id().max(other.id()));
-                let clash = other.offers().iter().find_map(|r| Some((r, clash(r)?)));
-                if let Some((route, (name, network))) = clash
+                let leaving = other.still_offers();
+                let offers = other.offers().iter().map(|r| (r, ""));
+                let offers = offers.chain(leaving.iter().map(|r| (r, LEAVING)));
+                let mut clashes = offers.filter_map(|(r, note)| Some((r, note, clash(r)?)));
+                if let Some((route, note, (name, network))) = clashes.next()
                     && pairs.insert(pair)
                 {
                     let text = format!(
-                        "{route} of {} overlaps with {name} ({}/{}) of {}.",
+                        "{route} of {}{note} overlaps with {name} ({}/{}) of {}.",
                         other.name(),
                         network.address,
                         network.prefix,
@@ -941,6 +957,23 @@ mod tests {
         assert_eq!(preview.changes.iter().filter(warned).count(), 2);
         // It must still be possible to get out of it.
         org.connect(&[(0, &[])]).await.unwrap();
+    }
+
+    #[sqlx::test]
+    async fn a_network_is_free_once_the_router_stopped_offering_it(db: PgPool) {
+        let org = Org::new(&db, 2).await;
+        org.says(0, report("10.1.0.1/24", 0, vec![], &[])).await;
+        org.says(1, report("10.1.0.1/24", 0, vec![], &[])).await;
+        org.connect(&[(0, &[A])]).await.unwrap();
+        org.says(0, report("10.1.0.1/24", 1, vec![], &[A])).await;
+        // Whichever router gets its config first, the other one must not lose its LAN.
+        let swap: &[(usize, &[&str])] = &[(0, &[]), (1, &[A])];
+        assert!(org.connect(swap).await.is_err());
+        org.connect(&[(0, &[])]).await.unwrap();
+        let reason = org.connect(&[(1, &[A])]).await.unwrap_err();
+        assert!(reason.contains("until its change is applied"), "{reason}");
+        org.says(0, report("10.1.0.1/24", 1, vec![], &[])).await;
+        org.connect(&[(1, &[A])]).await.unwrap();
     }
 
     #[sqlx::test]
