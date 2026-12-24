@@ -69,14 +69,15 @@ impl Reload {
     pub fn run(&mut self) -> bool {
         self.attempts = self.attempts.saturating_add(1);
         self.save();
+        let owed: Vec<_> = self.owed.iter().map(String::as_str).collect();
         // First, as this is the one that works.
-        let mut told = self.in_doubt && self.announce();
+        let mut told = self.in_doubt && self.announce(&owed);
         let result = run(&mut Command::new(&self.command), self.timeout);
         if let Err(e) = &result {
             eprintln!("reload: {e}");
         }
         if !self.in_doubt {
-            told = result.is_ok() || self.announce();
+            told = result.is_ok() || self.announce(&owed);
         }
         self.in_doubt = result.is_err() || !told;
         self.retry = (!told).then(|| Instant::now() + delay(self.attempts));
@@ -98,11 +99,11 @@ impl Reload {
         }
     }
 
-    /// Does what `reload_config` does for a file that differs.
-    fn announce(&self) -> bool {
+    /// Does what `reload_config` does for files that differ.
+    pub fn announce(&self, packages: &[&str]) -> bool {
         let deadline = Instant::now() + ANNOUNCE_TIMEOUT;
         let mut told = true;
-        for package in &self.owed {
+        for package in packages {
             let event = format!(r#"{{"type":"config.change","data":{{"package":"{package}"}}}}"#);
             let mut ubus = Command::new(&self.ubus);
             ubus.args(["call", "service", "event", &event]);

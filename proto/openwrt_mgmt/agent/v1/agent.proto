@@ -114,6 +114,22 @@ message Report {
   repeated Service services = 15;
   repeated InstalledPackage packages = 16;
   TailscaleStatus tailscale = 17;
+  // Of LuCI, its own web interface.
+  Https https = 18;
+}
+
+enum Https {
+  // It does not run.
+  HTTPS_UNSPECIFIED = 0;
+  HTTPS_ON = 1;
+  // It has no certificate, or no address for it in its config. The agent makes
+  // a certificate when it is told to insist on HTTPS.
+  HTTPS_OFF = 2;
+  // OpenWrt lacks the library for it.
+  HTTPS_UNSUPPORTED = 3;
+  // Another program uses its port for HTTPS. If it got what it lacks, it could
+  // take that port away at the next start of the router.
+  HTTPS_PORT_TAKEN = 4;
 }
 
 message System {

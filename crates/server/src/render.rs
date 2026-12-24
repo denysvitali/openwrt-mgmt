@@ -4,7 +4,7 @@
 //! are bridges of their own on a VLAN of the LAN device, unless the router has
 //! one that an admin chose for it. All sections created here have names starting
 //! with `mg` and the id of what they stand for. The router's own sections only
-//! change through `edits`.
+//! change through `edits`, except for radios and the web interface.
 
 use crate::edits;
 use crate::own::{Own, is_from_site};
@@ -13,7 +13,8 @@ use openwrt_mgmt_proto::settings::{
     Band, DeviceSettings, Network, Radio, Security, SiteSettings, Wifi,
 };
 use openwrt_mgmt_proto::v1::{
-    Apply, Option as UciOption, Package, Report, Section, StringList, Tailscale, option::Value,
+    Apply, Https, Option as UciOption, Package, Report, Section, StringList, Tailscale,
+    option::Value,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::Ipv4Addr;
@@ -21,6 +22,10 @@ use std::net::Ipv4Addr;
 type Result<T> = std::result::Result<T, String>;
 
 const MAX_ITEMS: usize = 256;
+/// Options of the router's web server: whether it sends everyone from HTTP to
+/// HTTPS, and where it would.
+pub const HTTPS_ONLY: &str = "redirect_https";
+pub const HTTPS_PORT: &str = "listen_https";
 
 /// Checks what came from the portal, numbers new items and fills in the
 /// passwords the portal does not know.
@@ -288,6 +293,7 @@ pub fn render(
     for radio in &router.radios {
         add_radio(&mut out, radio, site, owned, &own)?;
     }
+    add_https(&mut out, site, owned, &own);
     let packages = out.0.into_iter();
     Ok(packages
         .map(|(name, sections)| Package { name, sections })
@@ -489,6 +495,37 @@ fn add_tailscale(out: &mut Output, tailscale: &Tailscale, own: &Own) -> Result<(
     Ok(())
 }
 
+/// Whether LuCI is told to insist on HTTPS, but has none yet. The agent makes a
+/// certificate as soon as it gets this section.
+pub fn lacks_https(router: &Report, luci: &Section) -> bool {
+    is_on(luci, HTTPS_ONLY) && router.https() == Https::Off
+}
+
+/// Decides if LuCI insists on HTTPS.
+fn add_https(out: &mut Output, site: &SiteSettings, owned: &[Package], own: &Own) {
+    const PACKAGE: &str = "uhttpd";
+    let mut servers = edits::sections(own.router, PACKAGE);
+    let Some(luci) = servers.find(|s| s.r#type == "uhttpd" && s.name == "main") else {
+        return;
+    };
+    // Decided by an admin.
+    if edits::has(own.device, PACKAGE, luci) {
+        return;
+    }
+    let https = !site.without_https;
+    let mut taken = (owned.iter().filter(|p| p.name == PACKAGE)).flat_map(|p| &p.sections);
+    let is_ours = taken.any(|s| s.name == luci.name);
+    let is_so = is_on(luci, HTTPS_ONLY) == https && !lacks_https(own.router, luci);
+    // It does not run, or its port may be for something else now.
+    let is_useless = !is_set(luci, HTTPS_PORT)
+        || matches!(own.router.https(), Https::Unspecified | Https::PortTaken);
+    if !is_ours && (is_so || is_useless) {
+        return;
+    }
+    let option = (HTTPS_ONLY, Some(one(u8::from(https))));
+    out.patch(PACKAGE, luci, vec![option]);
+}
+
 /// All values, also of an option that is not a list.
 pub fn values<'a>(section: &'a Section, option: &str) -> Vec<&'a str> {
     let found = section.options.iter().find(|o| o.name == option);
@@ -509,8 +546,18 @@ pub fn scalar<'a>(section: &'a Section, option: &str) -> &'a str {
     }
 }
 
+/// Even if we do not know the value.
+pub fn is_set(section: &Section, option: &str) -> bool {
+    section.options.iter().any(|o| o.name == option)
+}
+
+/// For options that are off unless they are set.
+pub fn is_on(section: &Section, option: &str) -> bool {
+    ["1", "true", "on", "yes", "enabled"].contains(&scalar(section, option))
+}
+
 pub fn is_off(section: &Section) -> bool {
-    ["1", "true", "on", "yes", "enabled"].contains(&scalar(section, "disabled"))
+    is_on(section, "disabled")
 }
 
 pub fn band_of(radio: &Section) -> Option<Band> {
@@ -885,7 +932,7 @@ pub fn before(current: &Apply, wanted: &Apply, router: &Report) -> Apply {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use openwrt_mgmt_proto::settings::{OwnNetwork, Reservation};
+    use openwrt_mgmt_proto::settings::{Action, Edit, OwnNetwork, Reservation};
 
     fn section(kind: &str, name: &str, options: &[(&str, &str)]) -> Section {
         Section {
@@ -1302,6 +1349,79 @@ mod tests {
         let render = |width| render(&site(), &device(width), &router(), &[], 1);
         assert!(!text(&render(160).unwrap()).contains("wireless.radio1.disabled"));
         assert!(render(320).unwrap_err().contains("160 MHz"));
+    }
+
+    #[test]
+    fn luci_uses_https_unless_told_otherwise() {
+        let router = |redirect: &str, port: &[(&str, &str)]| {
+            let options = [port, &[(HTTPS_ONLY, redirect)]].concat();
+            let other = section("uhttpd", "other", &[(HTTPS_PORT, "[::]:8443")]);
+            let mut sections = vec![other, section("uhttpd", "main", &options)];
+            // As a router reports it.
+            for section in &mut sections {
+                policy::redact("uhttpd", section);
+            }
+            // One that needs more settings before it gets anything else of a site.
+            let mut router = crate::samples::gateway();
+            (router.config).push(crate::samples::package("uhttpd", sections));
+            router.https = Https::On.into();
+            router
+        };
+        let usual = |redirect| router(redirect, &[(HTTPS_PORT, "[::]:443")]);
+        let default = SiteSettings::default();
+        let without = SiteSettings {
+            without_https: true,
+            ..Default::default()
+        };
+        let render = |site: &SiteSettings, router: &Report, owned: &[Package]| {
+            render(site, &Default::default(), router, owned, 1).unwrap()
+        };
+        let (on, off) = (
+            "uhttpd.main.redirect_https='1'\n",
+            "uhttpd.main.redirect_https='0'\n",
+        );
+
+        let first = render(&default, &usual("0"), &[]);
+        assert_eq!(text(&first), on);
+        assert!(first[0].sections[0].patch);
+        assert_eq!(render(&default, &usual("1"), &first), first);
+        let second = render(&without, &usual("1"), &first);
+        assert_eq!(text(&second), off);
+        assert_eq!(render(&without, &usual("0"), &second), second);
+
+        // It was like that already.
+        assert_eq!(render(&default, &usual("yes"), &[]), []);
+        assert_eq!(render(&without, &usual("0"), &[]), []);
+        assert_eq!(text(&render(&without, &usual("1"), &[])), off);
+        // It only looks like it, without a certificate.
+        let mut fake = usual("yes");
+        fake.https = Https::Off.into();
+        assert_eq!(text(&render(&default, &fake, &[])), on);
+        fake.https = Https::Unsupported.into();
+        assert_eq!(render(&default, &fake, &[]), []);
+        // Someone uses the port for something else, closed it, or turned off LuCI.
+        for https in [Https::PortTaken, Https::Unspecified] {
+            let mut router = usual("0");
+            router.https = https.into();
+            assert_eq!(render(&default, &router, &[]), []);
+        }
+        assert_eq!(render(&default, &router("0", &[]), &[]), []);
+
+        // For this router, an admin decided something else.
+        let edit = Edit {
+            action: Action::Change.into(),
+            package: "uhttpd".into(),
+            r#type: "uhttpd".into(),
+            name: "main".into(),
+            options: section("", "", &[(HTTPS_ONLY, "0")]).options,
+            ..Default::default()
+        };
+        let device = DeviceSettings {
+            edits: vec![edit],
+            ..Default::default()
+        };
+        let packages = super::render(&default, &device, &usual("1"), &first, 1);
+        assert_eq!(text(&packages.unwrap()), off);
     }
 
     #[test]

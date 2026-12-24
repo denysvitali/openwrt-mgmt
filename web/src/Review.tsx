@@ -57,7 +57,8 @@ export function Changes({
   diff: DiffLine[];
 }) {
   const [opened, setOpened] = useState(false);
-  if (diff.length === 0) return <Text c="dimmed">No differences.</Text>;
+  if (summary.length === 0 && diff.length === 0)
+    return <Text c="dimmed">No differences.</Text>;
   const lines = (
     <pre
       className="code diff"
@@ -79,22 +80,25 @@ export function Changes({
           <Bullets.Item key={line}>{line}</Bullets.Item>
         ))}
       </Bullets>
-      <Button
-        variant="subtle"
-        size="compact-sm"
-        style={{ alignSelf: "flex-start" }}
-        leftSection={
-          opened ? (
-            <IconChevronDown size={16} />
-          ) : (
-            <IconChevronRight size={16} />
-          )
-        }
-        aria-expanded={opened}
-        onClick={() => setOpened(!opened)}
-      >
-        Config
-      </Button>
+      {/* LuCI may only need a certificate, which is not in the config. */}
+      {diff.length > 0 && (
+        <Button
+          variant="subtle"
+          size="compact-sm"
+          style={{ alignSelf: "flex-start" }}
+          leftSection={
+            opened ? (
+              <IconChevronDown size={16} />
+            ) : (
+              <IconChevronRight size={16} />
+            )
+          }
+          aria-expanded={opened}
+          onClick={() => setOpened(!opened)}
+        >
+          Config
+        </Button>
+      )}
       {opened && lines}
     </>
   );

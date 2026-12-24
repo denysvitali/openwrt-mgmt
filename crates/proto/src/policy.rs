@@ -225,6 +225,8 @@ const ALLOWED: &[(&str, &str, &[&str])] = &[
         "timeserver",
         &["enabled", "enable_server", "use_dhcp", "server"],
     ),
+    // The rest runs scripts, gives out files, or decides who gets to see them.
+    ("uhttpd", "uhttpd", &["redirect_https"]),
     (
         "wireless",
         "wifi-device",
@@ -417,6 +419,7 @@ mod tests {
         for bad in [
             apply("firewall", "include", "x", "path", "/tmp/x"),
             apply("dhcp", "dnsmasq", "x", "dhcpscript", "/tmp/x"),
+            apply("uhttpd", "uhttpd", "main", "home", "/"),
             apply("../passwd", "host", "x", "ip", "1"),
             apply("network", "interface", "wan", "pppd_options", "x"),
             apply("dhcp", "host", "a'b", "ip", "1"),

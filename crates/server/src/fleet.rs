@@ -227,7 +227,10 @@ fn plan(
         live.clone()?;
         done?;
         let untouched = site == &SiteSettings::default() && settings == DeviceSettings::default();
-        if untouched && !unknown && current == Apply::default() {
+        // What is on by default is no reason to complain about a router.
+        let ready =
+            app.0.vault.is_some() && device.protocol_version >= MIN_PROTOCOL && inventory.is_some();
+        if untouched && !ready && !unknown && current == Apply::default() {
             return Ok(Apply::default());
         }
         if device.protocol_version < MIN_PROTOCOL {

@@ -110,6 +110,12 @@ The router's own networks stay out of its hands: an extra network is a
 bridge of its own on a VLAN of the LAN device. A radio that gets turned on would also bring up dormant networks such as the default
 open "OpenWrt" one, so those are adopted too, and turned off.
 
+The one option of a router's own that a site decides about is whether LuCI insists on HTTPS. It does by default, even if the site has no settings,
+but as with anything else, only once an admin applies it. What an admin chose for one router counts more. OpenWrt only offers HTTPS with a
+certificate, and images from its firmware selector lack the tool that makes one. So the agent makes one when it is told to insist and there is
+none, and never replaces one. LuCI stays as it is if it does not run, or if its port for HTTPS is gone from the config or used by another program:
+with a certificate, LuCI could take it away from that program at the next boot.
+
 Real routers do not look like the default config. The LAN may have another name, or be one of several VLANs on one bridge. So an admin says which
 of a router's networks is the LAN of the site, and which it has already of the others. The server never guesses: until that is clear,
 nothing can be applied, because Wi-Fi in a network that does not exist is on the air and leads nowhere. It looks at the config and not

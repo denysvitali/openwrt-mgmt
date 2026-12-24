@@ -1,5 +1,6 @@
 //! The state of the system and its network, mostly as ubus tells it.
 
+use crate::luci;
 use crate::report::{MAX_ENTRIES, first_number, read, run};
 use crate::store::Store;
 use openwrt_mgmt_proto::policy;
@@ -13,7 +14,7 @@ use std::io::Read;
 use std::path::Path;
 
 /// Wi-Fi is reported on its own.
-const CONFIG: [&str; 4] = ["network", "firewall", "dhcp", "system"];
+const CONFIG: [&str; 5] = ["network", "firewall", "dhcp", "system", "uhttpd"];
 
 pub fn collect(store: &Store, report: &mut Report) {
     for name in CONFIG {
@@ -39,11 +40,13 @@ pub fn collect(store: &Store, report: &mut Report) {
     report.devices = devices(&ubus("network.device", "status"));
     report.neighbors = neighbors(&read("/proc/net/arp"));
     locate(&mut report.neighbors, &bridges(Path::new("/sys/class/net")));
-    report.services = services(&ubus("service", "list"));
+    let running = ubus("service", "list");
+    report.services = services(&running);
+    report.https = luci::https(store, &running).into();
     report.packages = packages(&read("/lib/apk/db/installed"));
 }
 
-fn ubus(object: &str, method: &str) -> Value {
+pub fn ubus(object: &str, method: &str) -> Value {
     serde_json::from_str(&run("ubus", &["call", object, method])).unwrap_or_default()
 }
 

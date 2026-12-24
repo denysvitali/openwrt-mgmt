@@ -8,8 +8,9 @@ import {
 } from "@mantine/core";
 import { IconSearch } from "@tabler/icons-react";
 import { type ReactNode, useState } from "react";
-import { Facts, Section } from "../ui";
-import { isOn, one } from "./config";
+import { Https } from "../../gen/openwrt_mgmt/agent/v1/agent_pb";
+import { Facts, Section, Status } from "../ui";
+import { type Entry, isOn, one } from "./config";
 import { EntryCard, type TabProps } from "./Edit";
 import { posix, ZONES } from "./timezone";
 
@@ -108,6 +109,27 @@ export function System(props: TabProps) {
           </Group>
         )}
       </EntryCard>
+      <EntryCard
+        {...props}
+        title="Web interface"
+        about="LuCI, the pages of the router itself"
+        only={(e) => e.name === "main"}
+        kind={{
+          of: ["uhttpd", "uhttpd"],
+          noun: "web interface",
+          label: () => "Web interface",
+          fields: [
+            {
+              name: "redirect_https",
+              label: "Always use HTTPS",
+              help: "For this router, this counts more than what its site says.",
+              kind: "switch",
+            },
+          ],
+        }}
+      >
+        {(e) => <WebInterface entry={e} https={report?.https} />}
+      </EntryCard>
       <Names
         title="Services"
         items={(report?.services ?? []).map((s) => ({
@@ -132,6 +154,41 @@ export function System(props: TabProps) {
       />
     </>
   );
+}
+
+function WebInterface({ entry, https }: { entry: Entry; https?: Https }) {
+  const only = isOn(one(entry, "redirect_https"), false);
+  const lacking = only ? "orange" : "gray";
+  switch (https) {
+    case Https.ON:
+      return only ? (
+        <Status color="green">Opens with HTTPS only</Status>
+      ) : (
+        <Status color="gray">Opens with and without HTTPS</Status>
+      );
+    case Https.OFF:
+      return (
+        <Status color={lacking}>
+          {entry.hidden.includes("listen_https")
+            ? "No HTTPS, because it has no certificate yet"
+            : "No HTTPS, because its config has no address for that (listen_https)"}
+        </Status>
+      );
+    case Https.PORT_TAKEN:
+      return (
+        <Status color={lacking}>
+          No HTTPS, because another program on this router uses its port
+        </Status>
+      );
+    case Https.UNSUPPORTED:
+      return (
+        <Status color={lacking}>
+          No HTTPS. Install the package luci-ssl on this router, and restart it.
+        </Status>
+      );
+    default:
+      return <Status color="gray">Not running</Status>;
+  }
 }
 
 /** A long list to look something up in. */

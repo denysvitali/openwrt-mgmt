@@ -4,7 +4,7 @@
 use openwrt_mgmt_e2e::{FakeServer, section};
 use openwrt_mgmt_proto::settings::{Network, Reservation, SiteSettings};
 use openwrt_mgmt_proto::v1::{
-    Apply, FailureKind, Package, Report, Section, Tailscale, TailscaleStatus, UpgradeStep,
+    Apply, FailureKind, Https, Package, Report, Section, Tailscale, TailscaleStatus, UpgradeStep,
 };
 use openwrt_mgmt_server::render;
 use std::collections::HashMap;
@@ -33,6 +33,8 @@ const RUNS_SMALL: &str =
     "pidof tailscaled && grep ' /tmp/openwrt-mgmt/tailscale squashfs ro,' /proc/mounts";
 /// Its image, if it is on flash.
 const STORED: &str = "ls -i /usr/lib/openwrt-mgmt";
+/// What it answers without HTTPS.
+const ASK_LUCI: &str = "printf 'GET / HTTP/1.0\\r\\nHost: router\\r\\n\\r\\n' | nc 127.0.0.1 80";
 
 #[test]
 #[ignore = "needs QEMU and an image, use `mise run e2e`"]
@@ -65,6 +67,8 @@ fn router_survives_bad_config_and_power_loss() {
     assert_eq!((online.applied_revision, online.agent_version), (0, old));
     server.desire(apply(1, false), true);
     server.wait_for(APPLY, |s| s.applied_revision == 1);
+    // As in images from OpenWrt's firmware selector, which cannot make a certificate.
+    vm.ok("rm -f /etc/uhttpd.crt /etc/uhttpd.key /usr/sbin/px5g; /etc/init.d/uhttpd restart");
     server.upgrade(RELEASE);
     vm.eventually(&format!("{} && {settled}", is_installed(RELEASE)));
     vm.ok("[ ! -f /etc/openwrt-mgmt/upgrade-failed ]");
@@ -104,6 +108,10 @@ fn router_survives_bad_config_and_power_loss() {
     vm.eventually("grep -r 'dhcp-host=02:00:00:aa:bb:cc,192.168.1.20,tv' /var/etc/");
     // The router's own network did not notice.
     vm.ok("ifstatus lan | grep '\"up\": true'");
+    // Without asking for it, LuCI insists on HTTPS.
+    vm.eventually("wget -qO - --no-check-certificate https://127.0.0.1/ | grep cgi-bin/luci");
+    vm.eventually(&format!("{ASK_LUCI} | grep 'Location: https://router/'"));
+    server.wait_for_report(APPLY, |r| r.https() == Https::On);
 
     changes_own_config(&mut vm, &server, &report);
     sets_up_tailscale(&mut vm, &server);
@@ -268,7 +276,8 @@ fn describes_the_router(report: &Report) {
         .find(|s| s.name == "dnsmasq")
         .unwrap();
     assert!(dnsmasq.enabled && dnsmasq.running);
-    assert_eq!(report.config.len(), 4);
+    assert_eq!(report.config.len(), 5);
+    assert_eq!(report.https(), Https::Off);
 }
 
 /// Edits sections of OpenWrt's own config, most of which have no name.
@@ -299,6 +308,7 @@ fn changes_own_config(vm: &mut Vm, server: &FakeServer, report: &Report) {
     };
     let lan = find("network", &|s| s.name == "lan");
     let system = find("system", &|s| s.r#type == "system");
+    let luci = find("uhttpd", &|s| s.name == "main");
     let own = Apply {
         revision: 3,
         packages: vec![
@@ -317,6 +327,10 @@ fn changes_own_config(vm: &mut Vm, server: &FakeServer, report: &Report) {
                 "system",
                 vec![patch("mgxsys", system, &[("hostname", "attic")])],
             ),
+            package(
+                "uhttpd",
+                vec![patch("main", luci, &[("redirect_https", "0")])],
+            ),
         ],
         ..Default::default()
     };
@@ -328,6 +342,7 @@ fn changes_own_config(vm: &mut Vm, server: &FakeServer, report: &Report) {
     vm.ok("! nft list ruleset | grep Allow-IGMP");
     vm.eventually("ip addr show br-lan | grep 192.168.7.1/24");
     vm.eventually("[ \"$(cat /proc/sys/kernel/hostname)\" = attic ]");
+    vm.eventually(&format!("{ASK_LUCI} | grep '200 OK'"));
     vm.ok("[ \"$(uci get system.mgxsys.log_size)\" = 128 ]");
     vm.ok("[ \"$(uci get network.lan.proto)\" = static ]");
     let report = server.wait_for_report(APPLY, |r| r.lan_address == "192.168.7.1/24");

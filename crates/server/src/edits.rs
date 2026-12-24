@@ -264,7 +264,8 @@ fn is_valid(kind: &str, option: &str, value: &str) -> bool {
             | "force_link" | "reflection" | "enable_server" | "use_dhcp" | "noresolv"
             | "domainneeded" | "boguspriv" | "expandhosts" | "authoritative" | "localservice"
             | "rebind_protection" | "rebind_localhost" | "nonegcache" | "strictorder"
-            | "allservers" | "filter_aaaa" | "stp" | "igmp_snooping" | "bridge_empty",
+            | "allservers" | "filter_aaaa" | "stp" | "igmp_snooping" | "bridge_empty"
+            | "redirect_https",
         ) => ["0", "1"].contains(&value),
         ("zone" | "defaults", "input" | "output" | "forward") => {
             ["ACCEPT", "REJECT", "DROP"].contains(&value)

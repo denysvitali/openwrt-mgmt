@@ -7,7 +7,7 @@ use crate::reload::{self, Reload};
 use crate::scan::Scanner;
 use crate::store::Store;
 use crate::tailscale::{self, Change, Step};
-use crate::{report, upgrade};
+use crate::{luci, report, upgrade};
 use openwrt_mgmt_proto::v1::{
     Apply, Status, UpgradeProgress, UpgradeStep, agent_message, server_message::Body,
 };
@@ -253,6 +253,10 @@ impl Agent {
         let timeout = Duration::from_secs(timeout.into());
         let _watchdog = watchdog(timeout + 2 * reload::TIMEOUT + CONFIRM_SLACK);
 
+        if luci::prepare_https(&self.store) {
+            // Nothing else tells it if its config stays the same.
+            self.reload.announce(&["uhttpd"]);
+        }
         // Otherwise, the test would pass on the old config.
         let reloaded = self.reload.run();
         let deadline = Instant::now() + timeout;

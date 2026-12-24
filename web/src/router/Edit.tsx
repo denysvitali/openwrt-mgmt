@@ -426,16 +426,19 @@ export function EntryCard({
   kind,
   title,
   about,
+  only = () => true,
   children,
 }: TabProps & {
   kind: Kind;
   title: string;
   about?: string;
+  /** Tells it from others, if there can be some. */
+  only?: (entry: Entry) => boolean;
   children: (entry: Entry) => ReactNode;
 }) {
   const [editing, setEditing] = useState(false);
   const { busy, error, run } = useAction();
-  const entry = entries(detail, ...kind.of)[0];
+  const entry = entries(detail, ...kind.of).find(only);
   if (!entry) return null;
   return (
     <Section

@@ -10,6 +10,7 @@ publish = false
 [workspace.dependencies]
 openwrt-mgmt-proto = { path = "crates/proto" }
 prost = { version = "0.14", default-features = false, features = ["derive", "std"] }
+rcgen = { version = "0.14", default-features = false, features = ["ring"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 ring = "0.17"
 sqlx = { version = "0.9", default-features = false }

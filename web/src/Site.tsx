@@ -473,9 +473,13 @@ function SiteForm(props: FormProps) {
   const settings = settingsOf(props.detail);
   const [name, setName] = useState(props.detail.name);
   const [country, setCountry] = useState(settings.country);
+  const [withoutHttps, setWithoutHttps] = useState(settings.withoutHttps);
   return (
     <FormDialog
-      {...saving(props, () => ({ name, settings: { ...settings, country } }))}
+      {...saving(props, () => ({
+        name,
+        settings: { ...settings, country, withoutHttps },
+      }))}
       title="Edit site"
       remove={{
         label: "Remove site",
@@ -501,6 +505,13 @@ function SiteForm(props: FormProps) {
           { value: "", label: "Leave what each router has" },
           ...countryList(),
         ]}
+      />
+      <Switch
+        labelPosition="left"
+        label="Always use HTTPS for LuCI"
+        description="The web interface of the routers then opens with https:// only. Browsers may warn about it, because each router makes its own certificate."
+        checked={!withoutHttps}
+        onChange={(e) => setWithoutHttps(!e.target.checked)}
       />
     </FormDialog>
   );

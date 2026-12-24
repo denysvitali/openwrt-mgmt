@@ -183,7 +183,7 @@ impl Write for Socket {
     deprecated,
     reason = "aws-lc-rs has no mipsel support; ring only lacks post-quantum"
 )]
-fn crypto_provider() -> Arc<rustls::crypto::CryptoProvider> {
+pub fn crypto_provider() -> Arc<rustls::crypto::CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())
 }
 

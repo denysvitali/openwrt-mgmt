@@ -541,6 +541,13 @@ impl Agent {
     }
 }
 
+fn add_program(router: &TempDir, name: &str, script: &str) {
+    let programs = router.path().join("bin");
+    fs::create_dir(&programs).unwrap();
+    fs::write(programs.join(name), script).unwrap();
+    fs::set_permissions(programs.join(name), fs::Permissions::from_mode(0o755)).unwrap();
+}
+
 impl Server {
     async fn change(&self, method: Method, path: &str, message: impl Message) {
         let response = self.send(method, path, message).await;
@@ -944,6 +951,67 @@ async fn the_routers_own_config_can_be_changed(db: PgPool) {
     let back = |d: &Device| d.online && d.summary.is_some();
     let devices = server.wait(|all| all.iter().any(back)).await;
     assert_eq!(devices[0].local_changes, 0);
+    agent.stop();
+}
+
+/// As OpenWrt comes with it, but shorter, and with a port that is free here too.
+const UHTTPD: &str = "# Server configuration\nconfig uhttpd main\n\n\t# HTTP listen addresses, multiple allowed\n\tlist listen_http\t0.0.0.0:80\n\tlist listen_http\t[::]:80\n\n\tlist listen_https\t0.0.0.0:1\n\tlist listen_https\t[::]:1\n\n\t# Redirect HTTP requests to HTTPS if possible\n\toption redirect_https\t0\n\n\toption home\t\t/www\n\tlist lua_prefix\t\t\"/cgi-bin/luci=/usr/lib/lua/luci/sgi/uhttpd.lua\"\n#\toption realm\tOpenWrt\n\n\toption cert\t\t/etc/uhttpd.crt\n\toption key\t\t/etc/uhttpd.key\n\nconfig cert defaults\n\toption commonname\t'OpenWrt'\n";
+
+/// Lists LuCI, which has HTTPS once there is a certificate.
+const UBUS: &str = r#"#!/bin/sh
+[ "$2 $3" = "service list" ] || exit 1
+[ -e "${0%/bin/ubus}/uhttpd.crt" ] && https='"-s", "[::]:1", '
+echo '{"uhttpd": {"instances": {"instance1": {"command": ['"$https"'"-p", "[::]:80"]}}}}'
+"#;
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn luci_gets_https_without_any_settings(db: PgPool) {
+    let (server, ca) = setup(db).await;
+    let dir = router_dir(&ca, WIRELESS);
+    fs::write(dir.path().join("config/uhttpd"), UHTTPD).unwrap();
+    add_program(&dir, "ubus", UBUS);
+    let (agent, id) = server.enroll(dir).await;
+    server.wait_for_config(id, ConfigState::Changed).await;
+    let change = server.preview().await.changes.swap_remove(0);
+    assert!(change.summary[0].starts_with("Turns on HTTPS"));
+    let text = format!("{change:?}");
+    assert!(text.contains("uhttpd.main.redirect_https='1'") && !text.contains("/www"));
+
+    server.apply(false).await;
+    server.wait_for_config(id, ConfigState::Unspecified).await;
+    let luci = agent.config("uhttpd");
+    let certificate = UHTTPD.split_once("config cert").unwrap().1;
+    assert!(luci.ends_with(certificate), "{luci}");
+    for line in [
+        "option redirect_https '1'",
+        "list listen_https '0.0.0.0:1'\n\tlist listen_https '[::]:1'",
+        "option home '/www'",
+        "list lua_prefix '/cgi-bin/luci=/usr/lib/lua/luci/sgi/uhttpd.lua'",
+    ] {
+        assert!(luci.contains(line), "{luci}");
+    }
+    for made in ["uhttpd.key", "uhttpd.crt"] {
+        assert!(agent.dir.path().join(made).exists(), "no {made}");
+    }
+
+    // Without a word from the server, it would stay as it is.
+    let site = server.overview().await.sites[0].id;
+    let path = format!("/api/sites/{site}");
+    let detail: SiteDetail = decode(server.send(Method::GET, &path, ()).await).await;
+    let save = SaveSiteRequest {
+        name: detail.name,
+        version: detail.version,
+        settings: Some(SiteSettings {
+            without_https: true,
+            ..Default::default()
+        }),
+    };
+    server.change(Method::PUT, &path, save).await;
+    server.wait_for_config(id, ConfigState::Changed).await;
+    server.apply(false).await;
+    server.wait_for_config(id, ConfigState::Unspecified).await;
+    let without = luci.replace("redirect_https '1'", "redirect_https '0'");
+    assert_eq!(agent.config("uhttpd"), without);
     agent.stop();
 }
 
@@ -1408,10 +1476,7 @@ esac
 async fn metrics_are_kept_for_a_while(db: PgPool) {
     let (server, ca) = setup(db.clone()).await;
     let router = router_dir(&ca, WIRELESS);
-    fs::create_dir(router.path().join("bin")).unwrap();
-    let iw = router.path().join("bin/iw");
-    fs::write(&iw, IW).unwrap();
-    fs::set_permissions(&iw, fs::Permissions::from_mode(0o755)).unwrap();
+    add_program(&router, "iw", IW);
     let (agent, id) = server.enroll(router).await;
     let known = |d: &Device| {
         let summary = d.summary.unwrap_or_default();

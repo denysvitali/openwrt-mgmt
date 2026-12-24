@@ -362,6 +362,7 @@ async fn store_report(app: &App, device: i64, report: Report) -> Result<(), Erro
         uplink_device: report.uplink_device.clone(),
         config: report.config.clone(),
         packages: report.packages.clone(),
+        https: report.https,
         ..Default::default()
     };
     sqlx::query("UPDATE device SET inventory = $2 WHERE id = $1 AND inventory IS DISTINCT FROM $2")

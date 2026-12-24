@@ -2,6 +2,7 @@ mod agent;
 mod conn;
 mod fsops;
 mod identity;
+mod luci;
 mod metrics;
 mod ping;
 mod radio;

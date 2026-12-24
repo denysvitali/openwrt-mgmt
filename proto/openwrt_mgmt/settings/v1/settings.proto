@@ -15,6 +15,8 @@ message SiteSettings {
   // The last id given to any item below. Ids end up in the names of UCI
   // sections and are never used again.
   uint32 last_id = 5;
+  // LuCI, the web interface of the routers, also opens without encryption.
+  bool without_https = 6;
 }
 
 message Wifi {

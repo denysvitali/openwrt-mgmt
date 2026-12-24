@@ -6,7 +6,7 @@ publish.workspace = true
 
 [dependencies]
 openwrt-mgmt-proto.workspace = true
-rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
+rcgen = { workspace = true, features = ["pem"] }
 rustls.workspace = true
 tungstenite.workspace = true
 

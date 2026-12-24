@@ -99,6 +99,11 @@ impl Store {
         self.applied.tailscale.as_ref()
     }
 
+    /// The directory with the config, usually `/etc/config`.
+    pub fn config(&self) -> &Path {
+        &self.config
+    }
+
     pub fn read(&self, package: &str) -> Result<Document, String> {
         let text = fs::read_to_string(self.config.join(package)).map_err(|e| e.to_string())?;
         Document::parse(text)

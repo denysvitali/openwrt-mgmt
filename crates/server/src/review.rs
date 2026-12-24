@@ -3,9 +3,12 @@
 
 use crate::import;
 use crate::own::{Own, from_site, is_from_site};
-use crate::render::{UNSET, band_names, band_of, is_off, original, scalar, texts, values};
+use crate::render::{
+    HTTPS_ONLY, HTTPS_PORT, UNSET, band_names, band_of, is_off, is_on, is_set, lacks_https,
+    original, scalar, texts, values,
+};
 use openwrt_mgmt_proto::settings::{Band, DeviceSettings, SiteSettings};
-use openwrt_mgmt_proto::v1::{Apply, Report, Section, Tailscale};
+use openwrt_mgmt_proto::v1::{Apply, Https, Report, Section, Tailscale};
 use openwrt_mgmt_proto::{TAILSCALE_IMAGE, TAILSCALE_MEMORY, TAILSCALE_STORAGE, policy};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -47,8 +50,10 @@ pub fn review(
     wanted: &Apply,
 ) -> Review {
     let (old, new) = (index(before), index(wanted));
-    let same =
-        |a: &Section, b: &Section| (a.remove, a.patch, texts(a)) == (b.remove, b.patch, texts(b));
+    let same = |a: &Section, b: &Section| {
+        let same = (a.remove, a.patch, texts(a)) == (b.remove, b.patch, texts(b));
+        same && !lacks_https(router, b)
+    };
     let keys: BTreeSet<_> = old.keys().chain(new.keys()).copied().collect();
     let changed = keys
         .into_iter()
@@ -532,6 +537,25 @@ impl<'a> Reviewer<'a> {
             let edit = edits.find(|e| e.package == *package && e.name == *name);
             let label = edit.map_or("", |e| &e.label);
             let what = describe(kind, if label.is_empty() { name } else { label });
+            if let Some(luci) = new.filter(|s| is_on(s, HTTPS_ONLY)) {
+                let own = original(self.router, package, luci);
+                let has_port = own.is_some_and(|s| is_set(s, HTTPS_PORT));
+                self.out.warnings.extend(match self.router.https() {
+                    _ if !has_port => Some(format!(
+                        "The config of {what} has no address for HTTPS (listen_https), so it stays \
+                         as it is."
+                    )),
+                    Https::PortTaken => Some(format!(
+                        "Another program on this router uses the port for HTTPS, so {what} stays \
+                         as it is."
+                    )),
+                    Https::Unsupported => Some(format!(
+                        "This router cannot do HTTPS yet, so {what} stays as it is for now. \
+                         Install the package luci-ssl on it, and restart it."
+                    )),
+                    _ => None,
+                });
+            }
             lines.extend(match (old, new) {
                 // Said already, together with the Wi-Fi of the site.
                 (_, Some(_)) if kind == "wifi-iface" => None,
@@ -692,6 +716,7 @@ pub fn describe(kind: &str, label: &str) -> String {
         "redirect" => "the port forward",
         "system" => return "the system settings".into(),
         "timeserver" => return "the time servers".into(),
+        "uhttpd" => return "the web interface LuCI".into(),
         "wifi-iface" => "the router's own Wi-Fi",
         // Such as "VLAN 20".
         _ => "",
@@ -700,6 +725,14 @@ pub fn describe(kind: &str, label: &str) -> String {
 }
 
 fn compare_options(what: &str, old: &Section, new: &Section) -> String {
+    if new.r#type == "uhttpd" {
+        return match is_on(new, HTTPS_ONLY) {
+            true => {
+                format!("Turns on HTTPS for {what}, so browsers may warn about its certificate")
+            }
+            false => format!("Lets {what} open without HTTPS"),
+        };
+    }
     let (old, new) = (texts(old), texts(new));
     let names: BTreeSet<_> = old.keys().chain(new.keys()).copied().collect();
     let differ: Vec<_> = names
@@ -745,7 +778,7 @@ fn and(words: &[&str]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::samples::{access_point, gateway, section};
+    use crate::samples::{access_point, gateway, package, section};
     use crate::{history, render};
     use openwrt_mgmt_proto::settings::{
         Action, Edit, Network, OwnNetwork, Radio, Reservation, Security, Wifi,
@@ -811,7 +844,8 @@ mod tests {
         let wanted = wanted(site, device, router, now);
         let before = render::before(now, &wanted, router);
         let review = review(site, device, router, &before, &wanted);
-        let is_same = render::diff(&before, &wanted).is_empty();
+        // A certificate for LuCI is not in the config.
+        let is_same = render::diff(&before, &wanted).is_empty() && router.https() != Https::Off;
         assert_eq!(review.summary.is_empty(), is_same, "{review:?}");
         review
     }
@@ -1068,6 +1102,63 @@ mod tests {
                 "Turns off Tailscale and leaves the tailnet",
             ]
         );
+    }
+
+    #[test]
+    fn says_what_https_means() {
+        let router = |port: &[(&str, &str)], only: &str, https: Https| {
+            let options = [port, &[(HTTPS_ONLY, only)]].concat();
+            let mut luci = section("uhttpd", "main", &options);
+            policy::redact("uhttpd", &mut luci);
+            Report {
+                config: vec![package("uhttpd", vec![luci])],
+                https: https.into(),
+                ..Default::default()
+            }
+        };
+        let usual = |only, https| router(&[(HTTPS_PORT, "[::]:443")], only, https);
+        let (mut site, device) = (SiteSettings::default(), DeviceSettings::default());
+        let on = "Turns on HTTPS for the web interface LuCI, so browsers may warn about its \
+                  certificate";
+        // In the last case, the router was told to already, but has no certificate.
+        for (only, https) in [("0", Https::On), ("0", Https::Off), ("1", Https::Off)] {
+            let review = of(&site, &device, &usual(only, https), &NEW);
+            assert_eq!(
+                (review.summary, review.warnings.len()),
+                (vec![on.into()], 0)
+            );
+        }
+        let cannot = of(&site, &device, &usual("0", Https::Unsupported), &NEW);
+        assert!(cannot.warnings[0].contains("luci-ssl"));
+
+        let now = wanted(&site, &device, &usual("0", Https::On), &NEW);
+        let same = of(&site, &device, &usual("1", Https::On), &now);
+        assert_eq!(same.summary, [""; 0]);
+        site.without_https = true;
+        let off = of(&site, &device, &usual("1", Https::On), &now);
+        assert_eq!(
+            off.summary,
+            ["Lets the web interface LuCI open without HTTPS"]
+        );
+        assert_eq!(off.warnings, [""; 0]);
+
+        // Only an admin can want it for a router that has no port left for it.
+        let edit = Edit {
+            action: Action::Change.into(),
+            package: "uhttpd".into(),
+            r#type: "uhttpd".into(),
+            name: "main".into(),
+            options: section("", "", &[(HTTPS_ONLY, "1")]).options,
+            ..Default::default()
+        };
+        let device = DeviceSettings {
+            edits: vec![edit],
+            ..Default::default()
+        };
+        let useless = of(&site, &device, &router(&[], "0", Https::Off), &NEW);
+        assert!(useless.warnings[0].contains("listen_https"));
+        let useless = of(&site, &device, &usual("0", Https::PortTaken), &NEW);
+        assert!(useless.warnings[0].contains("Another program"));
     }
 
     #[test]
