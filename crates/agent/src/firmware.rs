@@ -166,7 +166,9 @@ impl Manager {
     pub fn tick(&mut self, is_free: bool) -> bool {
         let mut changed = false;
         while let Some(news) = self.running.as_ref().and_then(|r| r.try_recv().ok()) {
-            changed = true;
+            // It says that it still waits for the build again and again, and each change
+            // is a whole report. The server only takes some of these a minute.
+            changed |= !matches!(&news, News::Step(step) if *step == self.status.step());
             match news {
                 News::Step(step) => self.status.step = step.into(),
                 News::Newest => {
@@ -747,6 +749,20 @@ mod tests {
         }
         server.join().unwrap();
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn only_tells_what_is_new() {
+        let mut manager = Manager::new(String::new(), PathBuf::new(), PathBuf::new());
+        let (sender, receiver) = channel();
+        manager.running = Some(receiver);
+        let mut hear = |step| {
+            sender.send(News::Step(step)).unwrap();
+            manager.tick(true)
+        };
+        assert!(hear(FirmwareStep::Building));
+        assert!(!hear(FirmwareStep::Building));
+        assert!(hear(FirmwareStep::Checking));
     }
 
     #[test]
