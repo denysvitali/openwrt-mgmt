@@ -396,6 +396,7 @@ So the agent asks the service itself (`firmware.rs`), and the server never sees 
 router has reported and an admin has seen.
 
 - Looking for a version changes nothing on the router. The build service learns its address, model, version and packages, which the portal says.
+- If there is no image, the portal says why in the words of the build service. The agent asks it without `wget`, which drops the text of errors.
 - Packages that OpenWrt does not know are named, and so are those that images for the model usually have but this router does not.
 - The router refuses while a config is tested, or Tailscale or the agent is changed, and if its packages changed since. The image has to fit into the
   memory with room to spare, have its checksum, and pass `sysupgrade -T`, which knows whether it is for this board.

@@ -17,6 +17,8 @@ use tungstenite::{Message, WebSocket, http::Uri};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
+/// Of the router itself.
+pub const SYSTEM_CA: &str = "/etc/ssl/certs/ca-certificates.crt";
 const MAX_MESSAGE: usize = 1024 * 1024;
 const POLL: Duration = Duration::from_secs(1);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -38,20 +40,11 @@ impl Endpoint {
         if uri.scheme_str() != Some("wss") {
             return Err("the server URL must start with wss://".into());
         }
-        let mut roots = RootCertStore::empty();
-        roots.add_parsable_certificates(CertificateDer::pem_file_iter(ca)?.flatten());
-        if roots.is_empty() {
-            return Err(format!("no CA certificates in {}", ca.display()).into());
-        }
-        let tls = ClientConfig::builder_with_provider(crypto_provider())
-            .with_safe_default_protocol_versions()?
-            .with_root_certificates(roots)
-            .with_no_client_auth();
         Ok(Self {
             host: uri.host().ok_or("the server URL has no host")?.into(),
             port: uri.port_u16().unwrap_or(443),
             uri,
-            tls: Arc::new(tls),
+            tls: trusting(ca)?,
             failed: Default::default(),
         })
     }
@@ -141,6 +134,80 @@ impl Endpoint {
             }
         }
         Err("the server sent no challenge".into())
+    }
+}
+
+fn trusting(ca: &Path) -> Result<Arc<ClientConfig>> {
+    let mut roots = RootCertStore::empty();
+    roots.add_parsable_certificates(CertificateDer::pem_file_iter(ca)?.flatten());
+    if roots.is_empty() {
+        return Err(format!("no CA certificates in {}", ca.display()).into());
+    }
+    let tls = ClientConfig::builder_with_provider(crypto_provider())
+        .with_safe_default_protocol_versions()?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    Ok(Arc::new(tls))
+}
+
+/// Sends JSON, and returns the status and the body of the answer. OpenWrt's `wget`
+/// does not tell what an answer says if its status is an error.
+pub fn post(url: &str, body: &str, limit: u64, timeout: Duration) -> Result<(u16, String)> {
+    let uri: Uri = url.parse()?;
+    let host = uri.host().ok_or("the URL has no host")?;
+    let is_plain = uri.scheme_str() == Some("http");
+    let port = uri.port_u16().unwrap_or(if is_plain { 80 } else { 443 });
+    let name = host.trim_matches(['[', ']']);
+    let deadline = Instant::now() + timeout;
+
+    let addresses: Vec<SocketAddr> = (name, port).to_socket_addrs()?.collect();
+    let mut last: Box<dyn Error> = "the name has no addresses".into();
+    let mut connected = None;
+    for (i, address) in addresses.iter().enumerate() {
+        let others = (addresses.len() - i) as u32;
+        match TcpStream::connect_timeout(address, time_left(deadline)? / others) {
+            Ok(tcp) => {
+                connected = Some(tcp);
+                break;
+            }
+            Err(e) => last = format!("{address}: {e}").into(),
+        }
+    }
+    let Some(tcp) = connected else {
+        return Err(last);
+    };
+    let socket = Socket {
+        tcp,
+        deadline: Some(deadline),
+    };
+    // With this version, the answer ends with the connection and has no chunks.
+    let request = format!(
+        "POST {} HTTP/1.0\r\nHost: {}\r\nContent-Type: application/json\r\n\
+         Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        uri.path(),
+        uri.authority().map_or(host, |a| a.as_str()),
+        body.len(),
+    );
+    let answer = if is_plain {
+        exchange(socket, &request, limit)?
+    } else {
+        let tls = trusting(Path::new(SYSTEM_CA))?;
+        let tls = ClientConnection::new(tls, ServerName::try_from(name.to_string())?)?;
+        exchange(StreamOwned::new(tls, socket), &request, limit)?
+    };
+    let (head, body) = answer.split_once("\r\n\r\n").ok_or("no answer")?;
+    let status = head.split(' ').nth(1).and_then(|s| s.parse().ok());
+    Ok((status.ok_or("no status")?, body.into()))
+}
+
+fn exchange(mut stream: impl Read + Write, request: &str, limit: u64) -> Result<String> {
+    stream.write_all(request.as_bytes())?;
+    stream.flush()?;
+    let mut answer = Vec::new();
+    match stream.take(limit).read_to_end(&mut answer) {
+        // Some just hang up. If something is missing, it is not JSON.
+        Err(e) if e.kind() != ErrorKind::UnexpectedEof => Err(e.into()),
+        _ => Ok(String::from_utf8_lossy(&answer).into_owned()),
     }
 }
 

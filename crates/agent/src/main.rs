@@ -72,7 +72,7 @@ fn start() -> Result<(), Box<dyn Error>> {
     let mut args = std::env::args().skip(1);
     let command = args.next().ok_or(USAGE)?;
     let mut url = String::new();
-    let mut ca = PathBuf::from("/etc/ssl/certs/ca-certificates.crt");
+    let mut ca = PathBuf::from(conn::SYSTEM_CA);
     let mut state = PathBuf::from("/etc/openwrt-mgmt");
     let mut config = PathBuf::from("/etc/config");
     let mut reload = PathBuf::from("/sbin/reload_config");

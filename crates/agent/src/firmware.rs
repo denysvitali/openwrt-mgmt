@@ -9,6 +9,7 @@
 //! starts, and that refuses to start if the agent would not survive it.
 
 use crate::agent::VERSION;
+use crate::conn::post;
 use crate::identity::release_field;
 use crate::report::read;
 use crate::store::is_applying;
@@ -360,34 +361,18 @@ impl Service {
     /// Asks for an image. `None` while it is being built. Asking for the same one
     /// again gets the same build.
     fn post(&self, request: &Value) -> Result<Option<Value>> {
-        let (body, file) = (
-            self.run_dir.join("openwrt-request.json"),
-            self.run_dir.join("openwrt.json"),
-        );
-        fs::write(&body, request.to_string())?;
-        let mut wget = Command::new("wget");
-        wget.args(["--header", "Content-Type: application/json"]);
-        wget.arg("--post-file").arg(&body).arg("-O").arg(&file);
-        wget.arg(format!("{}/api/v1/build", self.url));
-        let result = self.explained(&mut wget, LIST_TIMEOUT, &|| Ok(()));
-        let _ = fs::remove_file(&body);
-        if let Err(e) = result {
-            let _ = fs::remove_file(&file);
-            return match http_error(&e.to_string()) {
-                // OpenWrt's wget takes that for a problem.
-                Some(202) => Ok(None),
-                Some(500) => Err("The build service of OpenWrt could not make an image. \
-                    Maybe the packages of this router do not fit on its flash anymore"
-                    .into()),
-                Some(400..500) => {
-                    Err("The build service of OpenWrt does not know this router".into())
-                }
-                Some(_) => Err("The build service of OpenWrt is busy, try again later".into()),
-                None => Err(format!("The build service of OpenWrt cannot be reached: {e}").into()),
-            };
+        let url = format!("{}/api/v1/build", self.url);
+        let (status, body) = post(&url, &request.to_string(), MAX_ANSWER, LIST_TIMEOUT)
+            .map_err(|e| format!("The build service of OpenWrt cannot be reached: {e}"))?;
+        let answer: Option<Value> = serde_json::from_str(&body).ok();
+        match status {
+            200 => Ok(Some(answer.ok_or(
+                "The build service of OpenWrt sent something else than expected",
+            )?)),
+            202 => Ok(None),
+            400 | 422 | 500 => Err(refusal(&answer.unwrap_or_default()).into()),
+            _ => Err("The build service of OpenWrt is busy, try again later".into()),
         }
-        let answer: Value = serde_json::from_str(&self.take(&file)?)?;
-        Ok((answer["status"] != 202).then_some(answer))
     }
 
     fn fetch(&self, image: &Image, news: &Sender<News>) -> Result<News> {
@@ -606,11 +591,31 @@ fn select_image(answer: &Value, router: &Router, version: &str, url: &str) -> Re
     })
 }
 
-/// The status in what `wget` says: OpenWrt's "HTTP error 404", or GNU's "ERROR 404: Not Found."
-fn http_error(text: &str) -> Option<u16> {
-    let (_, rest) = (text.rsplit_once("HTTP error ")).or_else(|| text.rsplit_once("ERROR "))?;
-    let digits = rest.split(|c: char| !c.is_ascii_digit()).next()?;
-    digits.parse().ok()
+/// Why there is no image, in the words of the build service where it has some.
+fn refusal(answer: &Value) -> String {
+    let detail = text(&answer["detail"]);
+    let why = detail.trim_start_matches("Error: ").trim();
+    if why.contains("exceed device storage") {
+        let logs = [text(&answer["stderr"]), text(&answer["stdout"])];
+        let excess = logs.iter().find_map(|log| excess(log));
+        let excess = excess.map_or(String::new(), |b| format!(" by {} KB", b.div_ceil(1024)));
+        return format!(
+            "An image with all packages of this router is too large for its flash{excess}. \
+             Remove some that it does not need, and look again"
+        );
+    }
+    match why {
+        "" => "The build service of OpenWrt could not make an image, and did not say why".into(),
+        why => format!("The build service of OpenWrt could not make an image: {why}"),
+    }
+}
+
+/// From a line such as `WARNING: Image file x.bin is too big: 16580612 > 16449536`.
+fn excess(log: &str) -> Option<u64> {
+    let (_, sizes) = log.rsplit_once(" is too big: ")?;
+    let (size, limit) = sizes.lines().next()?.split_once(" > ")?;
+    let [size, limit] = [size, limit].map(|n| n.trim().parse::<u64>().ok());
+    size?.checked_sub(limit?)
 }
 
 #[cfg(test)]
@@ -735,10 +740,19 @@ mod tests {
     }
 
     #[test]
-    fn reads_what_wget_says() {
-        assert_eq!(http_error("exit status: 8: HTTP error 202"), Some(202));
-        assert_eq!(http_error("2026-12-24 ERROR 404: Not Found."), Some(404));
-        assert_eq!(http_error("Connection error: refused"), None);
+    fn says_why_there_is_no_image() {
+        let log = "x\n  WARNING: Image file /a/b.bin is too big: 16580612 > 16449536\nFailed\n";
+        let too_large = "Error: Selected packages exceed device storage";
+        let why = refusal(&json!({ "detail": too_large, "stderr": log, "stdout": "" }));
+        assert!(why.contains("flash by 129 KB."), "{why}");
+        let why = refusal(&json!({ "detail": too_large }));
+        assert!(why.contains("flash."), "{why}");
+        let conflict = "Impossible package selection: conflicts (a-1, b-1)";
+        let why = refusal(&json!({ "detail": format!("Error: {conflict}") }));
+        assert!(why.ends_with(conflict), "{why}");
+        for unclear in [json!(null), json!({ "detail": [{ "msg": "x" }] })] {
+            assert!(refusal(&unclear).ends_with("did not say why"));
+        }
     }
 
     #[test]
@@ -754,8 +768,8 @@ mod tests {
         let answers = [
             ("202 Accepted", r#"{"status":202}"#),
             ("200 OK", done),
-            ("500 Error", "{}"),
-            ("422 Unprocessable", "{}"),
+            ("500 Error", r#"{"detail":"Error: Impossible"}"#),
+            ("400 Bad Request", r#"{"detail":"Unsupported profile"}"#),
             ("529 Overloaded", "{}"),
         ];
         let server = thread::spawn(move || {
@@ -778,7 +792,7 @@ mod tests {
         let ask = || service.post(&json!({ "version": "25.12.7" }));
         assert!(ask().unwrap().is_none());
         assert_eq!(ask().unwrap().unwrap()["bin_dir"], "ab");
-        for why in ["could not make", "does not know", "busy"] {
+        for why in ["image: Impossible", "image: Unsupported profile", "busy"] {
             let error = ask().unwrap_err().to_string();
             assert!(error.contains(why), "{error}");
         }

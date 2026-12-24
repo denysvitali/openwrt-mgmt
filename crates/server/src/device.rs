@@ -563,7 +563,7 @@ fn sanitize_state(report: &mut Report) {
     if let Some(firmware) = &mut report.firmware {
         fix(&mut firmware.version);
         fix(&mut firmware.image);
-        fix(&mut firmware.failure);
+        firmware.failure = shorten(&firmware.failure, 400);
         all(&mut firmware.missing, 500);
         all(&mut firmware.without, 500);
     }
@@ -592,10 +592,7 @@ fn sanitize_state(report: &mut Report) {
             .iter_mut()
             .chain([&mut tailscale.failure])
         {
-            *text = (text.chars())
-                .filter(|c| !c.is_control())
-                .take(400)
-                .collect();
+            *text = shorten(text, 400);
         }
         // The portal makes a link of it.
         let url = &tailscale.auth_url;
@@ -863,7 +860,15 @@ async fn send(socket: &mut WebSocket, body: server_message::Body) -> Result<(), 
 
 /// Routers are not trusted to send sensible text. Postgres rejects NUL.
 pub fn clean(text: &str) -> String {
-    text.chars().filter(|c| !c.is_control()).take(128).collect()
+    shorten(text, 128)
+}
+
+/// For what programs have said, which can be longer.
+fn shorten(text: &str, limit: usize) -> String {
+    (text.chars())
+        .filter(|c| !c.is_control())
+        .take(limit)
+        .collect()
 }
 
 #[cfg(test)]
