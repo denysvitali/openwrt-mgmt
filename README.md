@@ -116,6 +116,20 @@ metrics:
   labels: {} # what your Prometheus looks for, such as release: kube-prometheus-stack
 ```
 
+That address has the routers of all organizations. Those of a single one are at `/api/metrics` of the portal, with an API key of that
+organization, for which "viewer" is enough:
+
+```yaml
+scrape_configs:
+  - job_name: openwrt-mgmt
+    scheme: https
+    metrics_path: /api/metrics
+    authorization:
+      credentials: the API key
+    static_configs:
+      - targets: [mgmt.example.com]
+```
+
 ## Deploying the server
 
 Each release publishes a Helm chart that runs the server of the same version on Kubernetes, with a CloudNativePG database:

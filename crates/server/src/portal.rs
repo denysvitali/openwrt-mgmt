@@ -4,7 +4,7 @@ use crate::auth::{self, Access, DeviceId, SiteId};
 use crate::device::Event;
 use crate::fleet::{self, Plan};
 use crate::http::{self, Body, Proto, Result, refuse};
-use crate::{App, clients, config, hex, orgs, random, updates};
+use crate::{App, clients, config, hex, metrics, orgs, random, updates};
 use axum::Extension;
 use axum::Router;
 use axum::extract::{DefaultBodyLimit, Request, State};
@@ -38,6 +38,7 @@ macro_rules! asset {
 pub fn routes(app: App) -> Router<App> {
     Router::new()
         .route("/api/overview", get(overview))
+        .route("/api/metrics", get(metrics::of_org))
         .route("/api/devices/{id}", delete(remove))
         .route("/api/devices/{id}/approve", post(approve))
         .route("/api/sites", post(add_site))

@@ -80,7 +80,6 @@ What would make people choose this, in the order to build it. The first one make
 - [ ] **Traffic of each client over time** (M, agent). "Who is using up the line?" Wi-Fi only. About a third more storage for clients.
 - [ ] **Daily totals for a year** (M). Data used per month, for LTE and metered lines, and availability for customers. CSV.
 - [ ] **Watch connections, storage, memory and cables** (M, partly agent). A full connection table looks like a dead line. Reported already, but without history or alert.
-- [ ] **Prometheus metrics for one org, with an API key** (S). The current address shows all orgs and has no login.
 
 ## 6. Running a fleet
 

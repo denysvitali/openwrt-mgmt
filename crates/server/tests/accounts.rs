@@ -370,6 +370,21 @@ async fn orgs_cannot_reach_each_other(db: PgPool) {
     assert_eq!((overview.sites.len(), overview.devices.len()), (1, 1));
     assert!(overview.sites[0].id != site && overview.devices[0].id != device);
 
+    let metrics = async |org: i64| {
+        let response = server.send(Method::GET, "/api/metrics", &eve, org, ());
+        let response = response.await;
+        let status = response.status();
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        (status, String::from_utf8(body.to_vec()).unwrap())
+    };
+    let (status, text) = metrics(theirs).await;
+    assert_eq!(status, StatusCode::OK);
+    let online = "openwrt_mgmt_router_online{";
+    assert_eq!(text.lines().filter(|l| l.starts_with(online)).count(), 1);
+    assert!(text.contains("org=\"Theirs\"") && !text.contains("org=\"Ours\""));
+    assert!(!text.contains(&format!("{{id=\"{device}\"")));
+    assert_eq!(metrics(ours).await.0, StatusCode::FORBIDDEN);
+
     let (site, device) = (
         format!("/api/sites/{site}"),
         format!("/api/devices/{device}"),
@@ -489,6 +504,22 @@ async fn api_keys_do_what_they_may(db: PgPool) {
         status == StatusCode::BAD_REQUEST && why.contains("nmae"),
         "{why}"
     );
+
+    // As Prometheus asks for them.
+    let metrics = Request::get("/api/metrics")
+        .header(header::AUTHORIZATION, format!("Bearer {viewer}"))
+        .header(
+            header::ACCEPT,
+            "application/openmetrics-text;version=1.0.0;q=0.6,text/plain;version=0.0.4;q=0.5,*/*;q=0.1",
+        )
+        .body(Body::empty());
+    let metrics = server.request(metrics.unwrap()).await;
+    assert_eq!(metrics.status(), StatusCode::OK);
+    let kind = metrics.headers()[header::CONTENT_TYPE].to_str().unwrap();
+    assert!(kind.starts_with("text/plain"), "{kind}");
+    let stranger = Request::get("/api/metrics").body(Body::empty()).unwrap();
+    let stranger = server.request(stranger).await;
+    assert_eq!(stranger.status(), StatusCode::UNAUTHORIZED);
 
     // A leaked key cannot get itself more access, or reach another org.
     let member = json!({ "email": "eve@example.com", "role": "ROLE_ADMIN" });

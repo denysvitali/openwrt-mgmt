@@ -1,27 +1,38 @@
-//! Prometheus metrics, on an address of their own because they need no login.
+//! Prometheus metrics: of all orgs on an address of their own, because they need
+//! no login there, and of one org next to the API.
 
+use crate::auth::Access;
 use crate::device::BACK_AFTER;
 use crate::{App, fleet, updates};
-use axum::Router;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::get;
+use axum::{Extension, Router};
 use openwrt_mgmt_proto::portal::AgentUpdate;
 use std::fmt::Write;
 
 pub fn routes(app: App) -> Router {
-    Router::new()
-        .route("/metrics", get(metrics))
-        .with_state(app)
+    Router::new().route("/metrics", get(of_all)).with_state(app)
 }
 
-async fn metrics(State(app): State<App>) -> Result<String, StatusCode> {
+async fn of_all(State(app): State<App>) -> Result<String, StatusCode> {
+    metrics(&app, None).await
+}
+
+pub async fn of_org(
+    State(app): State<App>,
+    Extension(access): Extension<Access>,
+) -> Result<String, StatusCode> {
+    metrics(&app, Some(access.org)).await
+}
+
+async fn metrics(app: &App, org: Option<i64>) -> Result<String, StatusCode> {
     let failed = |e| {
         tracing::error!("metrics failed: {e}");
         StatusCode::INTERNAL_SERVER_ERROR
     };
-    let plans = fleet::plans(&app, None, None).await.map_err(failed)?;
-    let updates = updates::states(&app, None).await.map_err(failed)?;
+    let plans = fleet::plans(app, org, None).await.map_err(failed)?;
+    let updates = updates::states(app, org).await.map_err(failed)?;
     let mut out = String::new();
     let mut gauge = |name: &str, help: &str, value: &dyn Fn(&fleet::Plan) -> Option<f64>| {
         let _ = writeln!(out, "# HELP {name} {help}\n# TYPE {name} gauge");
