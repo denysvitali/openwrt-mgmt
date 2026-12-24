@@ -3,6 +3,7 @@
 
 use crate::auth::Access;
 use crate::device::BACK_AFTER;
+use crate::exposure::Firewall;
 use crate::{App, fleet, updates};
 use axum::extract::State;
 use axum::http::StatusCode;
@@ -73,6 +74,15 @@ async fn metrics(app: &App, org: Option<i64>) -> Result<String, StatusCode> {
             let clients = app.0.online.returned_clients(p.device.id);
             let gone = clients.filter(|c| c.back == 0 && c.seconds as u64 > BACK_AFTER.as_secs());
             Some(gone.map_or(0.0, |c| c.before.into()))
+        },
+    );
+    gauge(
+        "openwrt_mgmt_router_open_to_internet",
+        "Rules and policies of its firewall that let the internet in, such as port forwards.",
+        &|p| {
+            // Old agents do not report the config.
+            p.report.config.iter().find(|c| c.name == "firewall")?;
+            Some(Firewall::reported(&p.settings, &p.report).count() as f64)
         },
     );
     gauge(

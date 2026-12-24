@@ -1550,14 +1550,26 @@ async fn metrics_are_kept_for_a_while(db: PgPool) {
     cleaner.abort();
 }
 
+const PORT_FORWARD: &str = "config zone\n\toption name 'wan'\n\toption network 'wan'\n\toption input 'REJECT'\n\nconfig redirect\n\toption src 'wan'\n\toption proto 'tcp'\n\toption src_dport '443'\n\toption dest_ip '192.168.1.20'\n";
+
 #[sqlx::test(migrator = "MIGRATOR")]
 async fn prometheus_has_what_the_alerts_use(db: PgPool) {
     let (server, ca) = setup(db).await;
-    let (_agent, id) = server.enroll(router_dir(&ca, WIRELESS)).await;
+    let dir = router_dir(&ca, WIRELESS);
+    let wan = format!("{NETWORK}\nconfig interface 'wan'\n\toption proto 'dhcp'\n");
+    fs::write(dir.path().join("config/network"), wan).unwrap();
+    fs::write(dir.path().join("config/firewall"), PORT_FORWARD).unwrap();
+    let (_agent, id) = server.enroll(dir).await;
+    let opens = |d: &Device| !d.openings.is_empty();
+    let devices = server.wait(|all| all.iter().any(opens)).await;
+    let opening = &devices[0].openings[0].text;
+    assert!(opening.starts_with("Lets the internet reach 192.168.1.20 on TCP 443"));
     let metrics = server.scrape().await;
     let online = format!("openwrt_mgmt_router_online{{id=\"{id}\",org=\"Default\",site=\"Home\",");
     let online = metrics.lines().find(|l| l.starts_with(&online));
     assert!(online.unwrap().ends_with("} 1"), "{metrics}");
+    let mut open = metrics.lines().filter(|l| l.contains("_open_to_internet{"));
+    assert!(open.next().unwrap().ends_with("} 1"), "{metrics}");
     let alerts = include_str!("../../../charts/openwrt-mgmt/templates/monitoring.yaml");
     let mut names = 0;
     for part in alerts.split("(openwrt_mgmt_").skip(1) {

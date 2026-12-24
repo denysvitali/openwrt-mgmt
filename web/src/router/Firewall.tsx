@@ -1,11 +1,12 @@
-import { Badge, Group, Text } from "@mantine/core";
+import { Badge, Group, Stack, Text } from "@mantine/core";
 import {
   IconArrowRight,
   IconDoorEnter,
   IconListCheck,
   IconShield,
 } from "@tabler/icons-react";
-import { Status } from "../ui";
+import { OpeningStatus } from "../Devices";
+import { Section, Status } from "../ui";
 import { type Entry, isOn, names, one } from "./config";
 import { EntryCard, EntryList, type Field, type TabProps } from "./Edit";
 
@@ -84,7 +85,7 @@ const protocol = (entry: Entry) => {
 };
 
 export function Firewall(props: TabProps) {
-  const { detail } = props;
+  const { detail, device } = props;
   const zoneNames = names(detail, "zone");
   const networks = names(detail, "interface");
   const { lanZone: lan, internetZone: wan } = detail;
@@ -94,6 +95,18 @@ export function Firewall(props: TabProps) {
 
   return (
     <>
+      {device.openings.length > 0 && (
+        <Section
+          title="From the internet"
+          about="What the firewall of this router lets in right now"
+        >
+          <Stack gap={6}>
+            {device.openings.map((opening) => (
+              <OpeningStatus key={opening.text} opening={opening} />
+            ))}
+          </Stack>
+        </Section>
+      )}
       <EntryList
         {...props}
         title="Port forwards"

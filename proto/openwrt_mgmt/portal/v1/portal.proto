@@ -177,6 +177,25 @@ message Device {
   ReturnedClients returned_clients = 22;
   // What an update of its agent leads to, unless it has the latest version.
   string new_agent = 23;
+  // What the internet reaches through its firewall, the worst first. Judged by
+  // the config it reported last.
+  repeated Opening openings = 30;
+}
+
+message Opening {
+  OpeningKind kind = 1;
+  // For example "Lets the internet reach 192.168.1.20 on TCP 443".
+  string text = 2;
+}
+
+enum OpeningKind {
+  OPENING_KIND_UNSPECIFIED = 0;
+  // Probably on purpose, such as a port forward.
+  OPENING_KIND_PORT = 1;
+  // SSH or the web interface of the router, or all devices behind it.
+  OPENING_KIND_RISKY = 2;
+  // It cannot tell, because the router does not report some option.
+  OPENING_KIND_UNKNOWN = 3;
 }
 
 // Whether those that were on the Wi-Fi of a router before its last config found

@@ -38,7 +38,13 @@ import {
 import { AgentNotice } from "../Agent";
 import { type Act, Loading } from "../App";
 import * as api from "../api";
-import { OnlineStatus, RemoveRouter, RouterIcon, Vulnerable } from "../Devices";
+import {
+  Exposed,
+  OnlineStatus,
+  RemoveRouter,
+  RouterIcon,
+  Vulnerable,
+} from "../Devices";
 import { configText, needsReview, Review } from "../Review";
 import { ChangeBar, ErrorNotice, nameOf, useAction, useLoad } from "../ui";
 import { Clients } from "./Clients";
@@ -130,6 +136,7 @@ export function Router({
               </Text>
               <Group gap="xs">
                 <OnlineStatus device={device} />
+                <Exposed device={device} />
                 {device.vulnerable && (
                   <Vulnerable>{device.openwrtRelease}</Vulnerable>
                 )}

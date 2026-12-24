@@ -2,6 +2,7 @@
 
 use crate::auth::{self, Access, DeviceId, SiteId};
 use crate::device::Event;
+use crate::exposure::Firewall;
 use crate::fleet::{self, Plan};
 use crate::http::{self, Body, Proto, Result, refuse};
 use crate::{App, clients, config, hex, metrics, orgs, random, updates};
@@ -155,7 +156,9 @@ async fn overview(
     let mut device = |row: DeviceRow| {
         let plan = plans.get(&row.id);
         let (config, config_message) = plan.map(config::state).unwrap_or_default();
-        let report = app.0.online.report(row.id).unwrap_or_default();
+        let report = app.0.online.report(row.id);
+        let openings =
+            plan.map(|p| Firewall::reported(&p.settings, &p.report).openings(report.as_ref()));
         let update = updates.remove(&row.id).unwrap_or_default();
         Device {
             id: row.id,
@@ -172,7 +175,8 @@ async fn overview(
                 _ => 0,
             },
             new_agent: update.version,
-            local_changes: report.local_changes.len() as u32,
+            local_changes: report.map_or(0, |r| r.local_changes.len() as u32),
+            openings: openings.unwrap_or_default(),
             site: row.site,
             approved: row.approved,
             online: app.0.online.contains(row.id),

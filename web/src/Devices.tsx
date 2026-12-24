@@ -23,6 +23,8 @@ import { type ReactNode, useRef, useState } from "react";
 import {
   AgentUpdate,
   type Device,
+  type Opening,
+  OpeningKind,
   type Site,
   type Summary,
 } from "../gen/openwrt_mgmt/portal/v1/portal_pb";
@@ -48,12 +50,18 @@ import {
   useAction,
 } from "./ui";
 
+/** In a way that hardly anyone wants. Port forwards alone are fine. */
+function isExposed({ openings }: Device) {
+  return openings.some((o) => o.kind === OpeningKind.RISKY);
+}
+
 const ALL: Filter<Device> = { label: "All", test: () => true };
 const FILTERS = [
   ALL,
   { label: "Online", test: (d: Device) => d.online },
   { label: "Offline", test: (d: Device) => !d.online },
   { label: "To review", test: needsReview },
+  { label: "Open to the internet", test: isExposed },
   { label: "Needs update", test: (d: Device) => d.vulnerable },
 ];
 
@@ -312,6 +320,19 @@ export const OnlineStatus = ({ device }: { device: Device }) => (
   </Status>
 );
 
+/** The details are on the firewall page. */
+export const Exposed = ({ device }: { device: Device }) =>
+  isExposed(device) && <Status color="orange">Open to the internet</Status>;
+
+const OPENING_COLORS: Partial<Record<OpeningKind, string>> = {
+  [OpeningKind.RISKY]: "orange",
+  [OpeningKind.PORT]: "green",
+};
+
+export const OpeningStatus = ({ opening }: { opening: Opening }) => (
+  <Status color={OPENING_COLORS[opening.kind] ?? "gray"}>{opening.text}</Status>
+);
+
 export const RouterIcon = ({
   device,
   size = 20,
@@ -349,7 +370,15 @@ const RouterList = ({ devices }: { devices: Device[] }) => (
       </>
     )}
     columns={[
-      { title: "Status", cell: (d) => <OnlineStatus device={d} /> },
+      {
+        title: "Status",
+        cell: (d) => (
+          <Stack gap={0} align="flex-start">
+            <OnlineStatus device={d} />
+            <Exposed device={d} />
+          </Stack>
+        ),
+      },
       { title: "Model", cell: (d) => d.model },
       { title: "Site", cell: (d) => d.site },
       {

@@ -107,7 +107,8 @@ Tailscale off again.
 
 Set `METRICS_LISTEN` to get Prometheus metrics. They need no login, so do not expose that address. If you use the Prometheus Operator, the Helm
 chart brings alerts for routers that are offline, hot or losing packets, changes and updates that failed, routers
-that did not come back after an update, and Wi-Fi that nobody came back to after a change:
+that did not come back after an update, and Wi-Fi that nobody came back to after a change.
+`openwrt_mgmt_router_open_to_internet` counts what a router's firewall lets in, if you want to notice new port forwards:
 
 ```yaml
 metrics:

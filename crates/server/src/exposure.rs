@@ -6,14 +6,17 @@
 
 use crate::edits;
 use crate::own::{Own, is_from_site};
-use crate::render::{scalar, values};
+use crate::render::{Subnet, scalar, values};
 use crate::review::describe;
 use openwrt_mgmt_proto::policy;
+use openwrt_mgmt_proto::portal::{Opening, OpeningKind};
 use openwrt_mgmt_proto::settings::DeviceSettings;
 use openwrt_mgmt_proto::v1::{Apply, Report, Section};
 use std::collections::BTreeSet;
 
 const MAX_TEXT: usize = 200;
+/// Of one router.
+const MAX_OPENINGS: usize = 20;
 /// With one of these, a rule is about less than it seems. The server may not set
 /// them, so the router only says that they are there.
 const CONDITIONS: [&str; 11] = [
@@ -50,7 +53,8 @@ pub struct Firewall<'a> {
     sections: Vec<Section>,
 }
 
-#[derive(Clone, Copy, PartialEq)]
+/// The worst comes first.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Level {
     /// The router itself in a way that others look for, or many devices at once.
     Risky,
@@ -69,6 +73,8 @@ struct Hole {
     to_router: bool,
     /// Only certain addresses get in.
     limited: bool,
+    /// The address, if it is about a single device.
+    device: Option<String>,
 }
 
 impl Hole {
@@ -78,11 +84,18 @@ impl Hole {
             text: text.into(),
             to_router,
             limited: false,
+            device: None,
         }
     }
 }
 
 impl<'a> Firewall<'a> {
+    /// What the router has right now, as far as it is known.
+    pub fn reported(device: &'a DeviceSettings, router: &'a Report) -> Self {
+        let sections = |package| edits::sections(router, package).cloned().collect();
+        Self::new(device, router, sections("network"), sections("firewall"))
+    }
+
     /// What the router has once it got `config`, after the one from `before`.
     pub fn planned(
         device: &'a DeviceSettings,
@@ -272,6 +285,7 @@ impl<'a> Firewall<'a> {
         }
         Some(Hole {
             limited,
+            device: (to.first().filter(|_| to.len() == 1 && !to_router)).map(|ip| ip.to_string()),
             ..Hole::new(level, text, to_router)
         })
     }
@@ -306,6 +320,59 @@ impl<'a> Firewall<'a> {
             .filter(|h| !h.limited && (h.to_router || h.level != Level::Port))
             .map(|h| format!("{}.", sentence(&h.text)))
             .collect()
+    }
+
+    /// What anyone can use, each once.
+    fn open(&self) -> Vec<Hole> {
+        let mut seen = BTreeSet::new();
+        let mut holes = self.holes();
+        holes.retain(|h| !h.limited && seen.insert(h.text.clone()));
+        holes
+    }
+
+    pub fn count(&self) -> usize {
+        let holes = self.open().into_iter();
+        holes.filter(|h| h.level != Level::Unknown).count()
+    }
+
+    /// For the portal, the worst first. `now` is what the router says right now,
+    /// if it is connected.
+    pub fn openings(&self, now: Option<&Report>) -> Vec<Opening> {
+        let mut holes = self.open();
+        holes.sort_by_key(|h| h.level);
+        let more = holes.len().saturating_sub(MAX_OPENINGS);
+        holes.truncate(MAX_OPENINGS);
+        if more > 0 {
+            holes.push(Hole::new(Level::Unknown, format!("And {more} more"), false));
+        }
+        let is_away = |ip: &String| now.is_some_and(|now| self.is_away(now, ip));
+        let opening = |hole: Hole| Opening {
+            kind: match hole.level {
+                Level::Risky => OpeningKind::Risky,
+                Level::Unknown => OpeningKind::Unknown,
+                Level::Port => OpeningKind::Port,
+            }
+            .into(),
+            text: match hole.device.as_ref().is_some_and(is_away) {
+                true => format!("{}. No device has this address now", sentence(&hole.text)),
+                false => sentence(&hole.text),
+            },
+        };
+        holes.into_iter().map(opening).collect()
+    }
+
+    /// Whether nothing in the networks of the router has this address.
+    fn is_away(&self, now: &Report, ip: &str) -> bool {
+        let Some(device) = Subnet::parse(&format!("{ip}/32")) else {
+            return false;
+        };
+        let mut near = self.own.interfaces().flat_map(edits::addresses);
+        let is_near = near.any(|a| Subnet::parse(&a).is_some_and(|s| s.overlaps(&device)));
+        // An old agent, or it had to leave them out.
+        let is_known = !now.neighbors.is_empty();
+        let mut known = now.neighbors.iter().map(|n| &n.ip);
+        let mut leases = now.leases.iter().map(|l| &l.ip);
+        is_near && is_known && !known.any(|k| k == ip) && !leases.any(|l| l == ip)
     }
 
     /// The networks next to the LAN whose devices reach everything on it.
@@ -497,9 +564,8 @@ mod tests {
     fn the_usual_routers_are_closed() {
         for router in [defaults(), gateway(), access_point(), Report::default()] {
             let device = DeviceSettings::default();
-            let firewall = Firewall::planned(&device, &router, &NOTHING, &NOTHING);
-            let texts: Vec<_> = firewall.holes().into_iter().map(|h| h.text).collect();
-            assert!(texts.is_empty(), "{texts:?}");
+            let openings = Firewall::reported(&device, &router).openings(Some(&router));
+            assert!(openings.is_empty(), "{openings:?}");
         }
     }
 
@@ -694,6 +760,71 @@ mod tests {
     }
 
     #[test]
+    fn the_portal_shows_the_worst_first() {
+        let mut router = defaults();
+        let forward = |port: &str, ip: &str| {
+            let options = [("src", "wan"), ("src_dport", port), ("dest_ip", ip)];
+            section(
+                "redirect",
+                "",
+                &[&options[..], &[("proto", "tcp")]].concat(),
+            )
+        };
+        let ssh = [("src", "wan"), ("dest_port", "22"), ("target", "ACCEPT")];
+        router.config[1].sections.extend([
+            forward("443", "192.168.1.20"),
+            forward("8080", "192.168.1.30"),
+            // Behind another router.
+            forward("8081", "10.9.0.5"),
+            section("rule", "", &ssh),
+            // Created by the server, which makes no difference.
+            section("rule", "mgd1", &[("src", "mg1"), ("target", "ACCEPT")]),
+        ]);
+        // It is not there yet, so it is not open.
+        let mut device = DeviceSettings::default();
+        device.edits.push(openwrt_mgmt_proto::settings::Edit {
+            action: openwrt_mgmt_proto::settings::Action::Add.into(),
+            package: "firewall".into(),
+            r#type: "forwarding".into(),
+            name: "later".into(),
+            options: section("", "", &[("src", "wan"), ("dest", "lan")]).options,
+            ..Default::default()
+        });
+        let firewall = Firewall::reported(&device, &router);
+        let texts = |now: Option<&Report>| -> Vec<String> {
+            let openings = firewall.openings(now).into_iter();
+            openings
+                .map(|o| format!("{:?} {}", o.kind(), o.text))
+                .collect()
+        };
+        let ssh = "Risky Lets the internet reach the router itself on TCP and UDP 22, usually SSH";
+        let nas = "Port Lets the internet reach 192.168.1.20 on TCP 443";
+        let game = "Port Lets the internet reach 192.168.1.30 on TCP 8080";
+        let far = "Port Lets the internet reach 10.9.0.5 on TCP 8081";
+        assert_eq!(texts(None), [ssh, nas, game, far]);
+
+        let mut now = Report::default();
+        assert_eq!(texts(Some(&now)), [ssh, nas, game, far]);
+        now.neighbors.push(openwrt_mgmt_proto::v1::Neighbor {
+            ip: "192.168.1.20".into(),
+            ..Default::default()
+        });
+        let gone = format!("{game}. No device has this address now");
+        assert_eq!(texts(Some(&now)), [ssh, nas, &gone, far]);
+
+        // The same twice, and too many.
+        let mut router = router.clone();
+        let own = &mut router.config[1].sections;
+        own.push(forward("443", "192.168.1.20"));
+        own.extend((1..=20).map(|port| forward(&port.to_string(), "192.168.1.40")));
+        let firewall = Firewall::reported(&device, &router);
+        assert_eq!(firewall.count(), 24);
+        let openings = firewall.openings(None);
+        assert_eq!(openings.len(), MAX_OPENINGS + 1);
+        assert_eq!(openings[MAX_OPENINGS].text, "And 4 more");
+    }
+
+    #[test]
     fn long_lists_are_cut_off() {
         let many = vec!["192.168.1.20"; 64].join(" ");
         let rule = [
@@ -707,7 +838,7 @@ mod tests {
             .sections
             .push(section("rule", "long", &rule));
         let device = DeviceSettings::default();
-        let firewall = Firewall::planned(&device, &router, &NOTHING, &NOTHING);
+        let firewall = Firewall::reported(&device, &router);
         let text = firewall.explain("long").unwrap();
         assert!(
             text.ends_with('…') && text.chars().count() == MAX_TEXT + 1,
