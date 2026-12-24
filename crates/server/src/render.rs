@@ -168,7 +168,7 @@ pub fn check_site(mut new: SiteSettings, old: &SiteSettings) -> Result<SiteSetti
     }
 
     for w in &mut new.wifi {
-        check_passwords(w, old.wifi.iter().find(|o| o.id == w.id))
+        check_passwords(w, old.wifi.iter().find(|o| o.id == w.id), &mut new.last_id)
             .map_err(|problem| format!("{}: {problem}", w.ssid))?;
     }
 
@@ -225,8 +225,9 @@ fn is_wifi_password(text: &str) -> bool {
     (8..=63).contains(&text.len()) && text.bytes().all(|b| (b' '..=b'~').contains(&b))
 }
 
-/// The passwords of a Wi-Fi next to its own one.
-fn check_passwords(wifi: &mut Wifi, old: Option<&Wifi>) -> Result<()> {
+/// The passwords of a Wi-Fi next to its own one. None gets the id of one that is gone, as
+/// a router may still have that.
+fn check_passwords(wifi: &mut Wifi, old: Option<&Wifi>, last_id: &mut u32) -> Result<()> {
     if wifi.passwords.is_empty() {
         return Ok(());
     }
@@ -238,14 +239,16 @@ fn check_passwords(wifi: &mut Wifi, old: Option<&Wifi>) -> Result<()> {
         return Err(format!("at most {MAX_PASSWORDS} other passwords"));
     }
     let old = old.map_or(&[][..], |o| &o.passwords);
-    let mut last = old.iter().map(|p| p.id).max().unwrap_or_default();
+    // Those from a blueprint have its numbers.
+    let highest = old.iter().map(|p| p.id).max().unwrap_or_default();
+    *last_id = highest.max(*last_id);
     let mut ids = BTreeSet::new();
     let mut used = BTreeSet::from([wifi.password.clone()]);
     for other in &mut wifi.passwords {
         let known = old.iter().find(|o| o.id == other.id);
         if other.id == 0 {
-            last += 1;
-            other.id = last;
+            *last_id += 1;
+            other.id = *last_id;
         } else if known.is_none() {
             return Err("someone else changed its passwords, reload the page".into());
         }
@@ -1588,6 +1591,16 @@ mod tests {
         hide_passwords(&mut hidden);
         assert!(!format!("{hidden:?}").contains("one of"));
         assert_eq!(check_site(hidden, &new), Ok(new.clone()));
+        let [anna, printer] = [0, 1].map(|i| new.wifi[0].passwords[i].id);
+        let mut less = new.clone();
+        less.wifi[0].passwords.pop();
+        let less = check_site(less, &new).unwrap();
+        let mut more = less.clone();
+        more.wifi[0]
+            .passwords
+            .push(other("Carl", "one of Carl", ""));
+        let more = check_site(more, &less).unwrap();
+        assert!(more.wifi[0].passwords[1].id > printer);
 
         let device = DeviceSettings::default();
         let render = |site, device| render(site, device, &router(), &[], 1).unwrap();
@@ -1600,14 +1613,14 @@ mod tests {
         assert_eq!(
             changes,
             [
-                format!("wireless.mgk{id}_1=wifi-station"),
-                format!("wireless.mgk{id}_1.{on}"),
-                format!("wireless.mgk{id}_1.key='(hidden)'"),
-                format!("wireless.mgk{id}_1.mac='00:00:00:00:00:00'"),
-                format!("wireless.mgk{id}_2=wifi-station"),
-                format!("wireless.mgk{id}_2.{on}"),
-                format!("wireless.mgk{id}_2.key='(hidden)'"),
-                format!("wireless.mgk{id}_2.mac='02:00:00:00:00:0a'"),
+                format!("wireless.mgk{id}_{anna}=wifi-station"),
+                format!("wireless.mgk{id}_{anna}.{on}"),
+                format!("wireless.mgk{id}_{anna}.key='(hidden)'"),
+                format!("wireless.mgk{id}_{anna}.mac='00:00:00:00:00:00'"),
+                format!("wireless.mgk{id}_{printer}=wifi-station"),
+                format!("wireless.mgk{id}_{printer}.{on}"),
+                format!("wireless.mgk{id}_{printer}.key='(hidden)'"),
+                format!("wireless.mgk{id}_{printer}.mac='02:00:00:00:00:0a'"),
             ]
         );
         // They would open the router's own Wi-Fi if theirs is not here.
