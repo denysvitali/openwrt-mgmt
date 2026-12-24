@@ -801,7 +801,10 @@ mod tests {
             adopt: true,
             ..section("interface", "wan", ("proto", "none"))
         };
-        store.begin(&apply(1, whole.clone())).unwrap().unwrap();
+        store
+            .begin(&apply(1, whole.clone()), |_| {})
+            .unwrap()
+            .unwrap();
         store.commit().unwrap();
         let path = router.0.path().join("config/network");
         let applied = fs::read_to_string(&path).unwrap();
@@ -809,7 +812,10 @@ mod tests {
             patch: true,
             ..section("interface", "wan", ("proto", "none"))
         };
-        store.begin(&apply(2, patch.clone())).unwrap().unwrap();
+        store
+            .begin(&apply(2, patch.clone()), |_| {})
+            .unwrap()
+            .unwrap();
         store.commit().unwrap();
         assert_eq!(router.files()["network"], applied);
 
@@ -817,11 +823,11 @@ mod tests {
         let edited = format!("{applied}\toption unknown '1'\n");
         fs::write(&path, &edited).unwrap();
         assert!(store.local_changes().is_empty());
-        store.begin(&apply(3, patch)).unwrap().unwrap();
+        store.begin(&apply(3, patch), |_| {}).unwrap().unwrap();
         assert_eq!(router.files()["network"], edited);
         store.recover().unwrap();
         assert_eq!(router.files()["network"], edited);
-        store.begin(&apply(4, whole)).unwrap().unwrap();
+        store.begin(&apply(4, whole), |_| {}).unwrap().unwrap();
         store.commit().unwrap();
         assert_eq!(router.files()["network"], applied);
     }
