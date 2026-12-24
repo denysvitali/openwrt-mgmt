@@ -15,6 +15,12 @@ const LAN: &str = "lan";
 const BEHIND_LAN: &str = "This router reaches the internet through its LAN. Make it an access \
                           point, under Network.";
 
+/// What comes before the id in the names of sections, if it is a letter. `config.ts` in
+/// the portal has the same ones.
+const KINDS: [&str; 14] = [
+    "b", "z", "f", "l", "r", "d", "e", "h", "i", "a", "n", "o", "s", "p",
+];
+
 /// What a section that the server created stands for, by its name: a letter for
 /// the kind and an id from the settings of the site. A router may well have a
 /// network called mgmt, which is not one of them.
@@ -28,9 +34,8 @@ pub fn from_site(name: &str) -> Option<(&str, u32)> {
     let kind = &rest[..rest.len() - id.len()];
     let id = match kind {
         "w" => id.split('_').next()?,
-        "" | "b" | "z" | "f" | "l" | "r" | "d" | "e" | "i" | "a" | "n" | "o" | "s" | "p" | "h" => {
-            id
-        }
+        "" => id,
+        _ if KINDS.contains(&kind) => id,
         _ => return None,
     };
     let digits = id.bytes().all(|b| b.is_ascii_digit());
@@ -407,6 +412,14 @@ mod tests {
         assert_eq!(from_site("mgb12"), Some(("b", 12)));
         assert_eq!(from_site("mgw3_radio0"), Some(("w", 3)));
         assert_eq!(from_site("mgtz"), Some(("t", 0)));
+        // Or the portal would offer to change them, which is refused.
+        let portal = include_str!("../../../web/src/router/config.ts");
+        let (_, letters) = portal.split_once("FROM_SITE = /^mg([").unwrap();
+        let (letters, _) = letters.split_once(']').unwrap();
+        for kind in KINDS {
+            assert!(letters.contains(kind), "{kind}");
+            assert_eq!(from_site(&format!("mg{kind}7")), Some((kind, 7)));
+        }
         for name in [
             "mg",
             "mgmt",
