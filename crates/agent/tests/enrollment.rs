@@ -1442,6 +1442,11 @@ async fn a_router_lost_in_an_update_holds_back_the_others(db: PgPool) {
     // The next version may have the same problem.
     set(&format!("update_sent = '0.0.2' WHERE id = {lost_id}")).await;
     assert!(!is_told().await);
+    // Also if that comes out right after it was told.
+    let just_told = "update_sent_at = now() - interval '10 minutes'";
+    set(&format!("{just_told} WHERE id = {lost_id}")).await;
+    assert!(!is_told().await);
+    set(&format!("{told} WHERE id = {lost_id}")).await;
 
     // An admin can go on anyway.
     let path = format!("/api/devices/{other_id}/update");

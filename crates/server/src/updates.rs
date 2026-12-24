@@ -139,8 +139,8 @@ pub async fn next(app: &App, device: i64) -> Result<Option<Body>, Error> {
              AND NOT EXISTS (SELECT FROM device o WHERE o.org_id = device.org_id AND o.approved AND o.update_failed = $2)
              AND NOT EXISTS (SELECT FROM device o WHERE o.org_id = device.org_id AND o.approved AND {SILENT})
              AND (EXISTS (SELECT FROM device o WHERE o.org_id = device.org_id AND o.approved AND o.agent_version = $2)
-                 OR NOT EXISTS (SELECT FROM device o WHERE o.org_id = device.org_id AND o.approved
-                     AND o.update_sent = $2 AND o.update_error = '' AND {RECENT}))))"
+                 OR NOT EXISTS (SELECT FROM device o WHERE o.org_id = device.org_id AND o.approved AND o.update_error = '' AND {RECENT}
+                     AND o.update_sent <> '' AND (o.update_sent = $2 OR o.agent_version <> o.update_sent)))))"
     )))
     .bind(device)
     .bind(version)
