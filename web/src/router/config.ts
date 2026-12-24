@@ -1,5 +1,6 @@
 import { create } from "@bufbuild/protobuf";
 import {
+  Https,
   type Option,
   OptionSchema,
   type Section,
@@ -256,4 +257,29 @@ export function lanDevices(detail: DeviceDetail) {
     (e) => one(e, "name") === device,
   );
   return [device, one(vlan, "ifname") || device.replace(/\.\d+$/, "")];
+}
+
+const isV4 = (address = "") => /^\d+(\.\d+){3}$/.test(address);
+
+/**
+ * Where a browser in the same network or tailnet finds LuCI. With HTTPS, unless
+ * the router has none or the config it has now does not insist on it.
+ */
+export function luciLinks(detail: DeviceDetail) {
+  const { report } = detail;
+  if (!report?.https) return [];
+  const servers = report.config.find((p) => p.name === "uhttpd")?.sections;
+  const luci = servers?.find((s) => s.name === "main");
+  const [only = ""] = read(luci?.options ?? []).redirect_https ?? [];
+  const isSecure = report.https === Https.ON && isOn(only, false);
+  const lan = report.interfaces.find((i) => i.name === lanOf(detail));
+  const { state, addresses } = report.tailscale ?? {};
+  const first = (addresses: string[] = []) =>
+    addresses.map((a) => a.split("/")[0]).find(isV4);
+  return [
+    { where: "LAN", ip: first(lan?.addresses) },
+    { where: "tailnet", ip: first(state === "Running" ? addresses : []) },
+  ].flatMap(({ where, ip }) =>
+    ip ? [{ where, ip, url: `http${isSecure ? "s" : ""}://${ip}/` }] : [],
+  );
 }

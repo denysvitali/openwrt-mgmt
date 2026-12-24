@@ -111,6 +111,27 @@ test("a site shows what is behind which port", async ({ page }) => {
   );
 });
 
+test("a router leads to its LuCI", async ({ page, server }) => {
+  const links = page.getByRole("menuitem", { name: "Open LuCI" });
+  const open = () => page.getByRole("button", { name: "More" }).click();
+  await page.goto("/#routers/10");
+  await open();
+  await expect(links).toHaveCount(2);
+  await expect(links.first()).toHaveAttribute("href", "https://192.168.1.1/");
+  await expect(links.last()).toHaveAttribute("href", "https://100.64.0.7/");
+
+  // The site or an admin does not insist on HTTPS.
+  if (server.detail.report) server.detail.report.config = [];
+  await page.reload();
+  await open();
+  await expect(links.first()).toHaveAttribute("href", "http://192.168.1.1/");
+
+  // It cannot be reached either.
+  await page.goto("/#routers/12");
+  await open();
+  await expect(links).toHaveCount(0);
+});
+
 test("the search finds everything, with the keyboard too", async ({ page }) => {
   await page.goto("/#settings");
   const field = page.getByRole("combobox", { name: "Search" });

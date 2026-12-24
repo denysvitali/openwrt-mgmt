@@ -43,7 +43,6 @@ What would make people choose this, in the order to build it.
 ## 7. The portal
 
 - [ ] **Accessibility** (S). Try the portal with a real screen reader and on an iPhone, the charts most of all. WebKit and a checker for the usual mistakes are fine with the rest.
-- [ ] **Open LuCI** (S). A link to the address in the tailnet or LAN. Never a proxy through the server: LuCI is a root shell.
 
 ## 8. Security of the server and the releases
 

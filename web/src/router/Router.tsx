@@ -19,6 +19,7 @@ import {
   IconDevices,
   IconDotsVertical,
   IconDownload,
+  IconExternalLink,
   IconFileText,
   IconGauge,
   IconGitCompare,
@@ -59,6 +60,7 @@ import { Undecided, waitsForClients } from "../Rollout";
 import { ErrorNotice, FormDialog, nameOf, useAction, useLoad } from "../ui";
 import { replaceView } from "../view";
 import { Clients } from "./Clients";
+import { luciLinks } from "./config";
 import { Dhcp } from "./Dhcp";
 import { Firewall } from "./Firewall";
 import { History } from "./History";
@@ -187,6 +189,24 @@ export function Router({
             </ActionIcon>
           </Menu.Target>
           <Menu.Dropdown>
+            {/* Straight to the router: its pages are as powerful as root. */}
+            {device.online &&
+              data &&
+              luciLinks(data).map(({ where, ip, url }) => (
+                <Menu.Item
+                  key={where}
+                  component="a"
+                  href={url}
+                  target="_blank"
+                  rel="noreferrer"
+                  leftSection={<IconExternalLink size={16} />}
+                >
+                  Open LuCI in the {where}
+                  <Text size="xs" c="dimmed">
+                    {ip}
+                  </Text>
+                </Menu.Item>
+              ))}
             <Menu.Item
               leftSection={<IconDatabaseImport size={16} />}
               disabled={!data?.fullControl}

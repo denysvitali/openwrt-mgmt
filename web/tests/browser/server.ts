@@ -6,6 +6,7 @@ import {
   toBinary,
 } from "@bufbuild/protobuf";
 import type { Page } from "playwright/test";
+import { Https } from "../../gen/openwrt_mgmt/agent/v1/agent_pb";
 import * as P from "../../gen/openwrt_mgmt/portal/v1/portal_pb";
 import * as S from "../../gen/openwrt_mgmt/settings/v1/settings_pb";
 
@@ -84,6 +85,28 @@ const start = () => ({
     settings: {},
     fullControl: true,
     networks: [{ id: 0, name: "LAN", interface: "lan" }],
+    report: {
+      https: Https.ON,
+      interfaces: [{ name: "lan", addresses: ["192.168.1.1/24"] }],
+      tailscale: { state: "Running", addresses: ["100.64.0.7", "fd7a::7"] },
+      config: [
+        {
+          name: "uhttpd",
+          sections: [
+            {
+              name: "main",
+              type: "uhttpd",
+              options: [
+                {
+                  name: "redirect_https",
+                  value: { case: "scalar", value: "1" },
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    },
   } as MessageInitShape<typeof P.DeviceDetailSchema>,
 });
 export type State = ReturnType<typeof start>;
