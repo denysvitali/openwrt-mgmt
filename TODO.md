@@ -25,7 +25,6 @@ What would make people choose this, in the order to build it.
 
 - [ ] **LuCI without a warning in the browser** (M, agent). Each router has a certificate of its own, which no browser knows. One authority per org that signs them, and that admins install once. It must only be good for private addresses and names, as whoever has its key can pose as any of them.
 - [ ] **Pause a device at certain times** (M, agent). Pausing is there, as a firewall rule. Agents refuse its options for times, and the clock of the router has to follow summer time.
-- [ ] **A port for a network of the site** (L). "Port 3 is for the camera." Never the uplink, never the last port of the LAN, and warn if a managed router is behind it.
 - [ ] **Traffic shaping against lag** (L, agent). SQM with cake: two numbers. We measure the delay already, this would fix it. *Decision B.*
 - [ ] **WireGuard** (L, agent). For those without Tailscale, single tunnels only. Keys are made on the router and in the browser. *Decision B.*
 

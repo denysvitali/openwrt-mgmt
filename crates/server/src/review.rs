@@ -35,6 +35,8 @@ fn index(config: &Apply) -> Sections<'_> {
 /// What people know about a network of the site.
 struct NetworkFacts<'a> {
     vlan: &'a str,
+    /// Without a tag.
+    ports: Vec<&'a str>,
     /// Empty on access points.
     address: &'a str,
     /// To the internet, to the LAN and from the LAN.
@@ -401,8 +403,11 @@ impl<'a> Reviewer<'a> {
             };
             let facts = |sections: &Sections<'a>| {
                 let bridge = find(sections, "network", "b");
-                let port = bridge.map_or("", |b| scalar(b, "ports"));
-                let vlan = port.rsplit('.').next().unwrap_or_default();
+                let mut ports = bridge
+                    .map(|b| values(b, "ports"))
+                    .unwrap_or_default()
+                    .into_iter();
+                let vlan = ports.next().and_then(|p| p.rsplit('.').next());
                 let interface = find(sections, "network", "");
                 let address = interface.map_or("", |s| scalar(s, "ipaddr"));
                 let ipv6 = interface.is_some_and(|s| is_set(s, "ip6assign"));
@@ -411,7 +416,8 @@ impl<'a> Reviewer<'a> {
                 let options = dhcp.map_or("", |s| scalar(s, "dhcp_option"));
                 let dns: Vec<_> = options.split(',').skip(1).collect();
                 bridge.map(|_| NetworkFacts {
-                    vlan,
+                    vlan: vlan.unwrap_or_default(),
+                    ports: ports.collect(),
                     address,
                     ways,
                     ipv6,
@@ -425,6 +431,9 @@ impl<'a> Reviewer<'a> {
                 (None, Some(new)) => {
                     let name = known.map_or("", |n| &n.name);
                     let mut line = format!("Adds the network {name} on VLAN {}", new.vlan);
+                    if !new.ports.is_empty() {
+                        line += &format!(" and port {}", and(&new.ports));
+                    }
                     if !new.address.is_empty() {
                         line += &format!(" with the address {}", new.address);
                     }
@@ -457,6 +466,10 @@ impl<'a> Reviewer<'a> {
                     if old.vlan != new.vlan {
                         parts.push(format!("VLAN {} instead of {}", new.vlan, old.vlan));
                     }
+                    let gone = old.ports.iter().filter(|p| !new.ports.contains(p));
+                    parts.extend(gone.map(|p| format!("without port {p}")));
+                    let added = new.ports.iter().filter(|p| !old.ports.contains(p));
+                    parts.extend(added.map(|p| format!("port {p}")));
                     match (old.address, new.address) {
                         (a, b) if a == b => {}
                         ("", b) => parts.push(format!("its own address {b}")),
@@ -721,7 +734,13 @@ impl<'a> Reviewer<'a> {
             }
             let mut edits = device.edits.iter();
             let edit = edits.find(|e| e.package == *package && e.name == *name);
-            let label = edit.map_or("", |e| &e.label);
+            let own = new.and_then(|s| original(self.router, package, s));
+            let label = match edit {
+                Some(edit) => &edit.label,
+                // Ports that go to a network of the site, or come back.
+                None if kind == "device" => own.map_or("", |s| scalar(s, "name")),
+                None => "",
+            };
             let what = describe(kind, if label.is_empty() { name } else { label });
             if let Some(luci) = new.filter(|s| is_on(s, HTTPS_ONLY)) {
                 let own = original(self.router, package, luci);
@@ -989,7 +1008,7 @@ mod tests {
     use crate::samples::{access_point, defaults, gateway, package, section};
     use crate::{history, render};
     use openwrt_mgmt_proto::settings::{
-        Action, BlockedDevice, Edit, Network, OwnNetwork, Radio, Reservation, Security, Wifi,
+        Action, BlockedDevice, Edit, Network, OwnNetwork, Port, Radio, Reservation, Security, Wifi,
     };
     use openwrt_mgmt_proto::v1::{Package, RadioChannels, System, TailscaleStatus};
 
@@ -1633,6 +1652,35 @@ mod tests {
         assert!(review.summary.iter().any(|l| {
             l.ends_with("10.1.50.1/24, with the DNS service 9.9.9.9 for all devices")
         }));
+    }
+
+    #[test]
+    fn says_which_ports_move() {
+        let mut router = defaults();
+        let bridge = &mut router.config[0].sections[0];
+        *bridge = section(
+            "device",
+            "",
+            &[
+                ("name", "br-lan"),
+                ("type", "bridge"),
+                ("ports", "lan1 lan2"),
+            ],
+        );
+        let site = site();
+        let mut device = DeviceSettings::default();
+        let before = wanted(&site, &device, &router, &NEW);
+        device.ports = vec![Port {
+            name: "lan2".into(),
+            network: 3,
+        }];
+        assert_eq!(
+            of(&site, &device, &router, &before).summary,
+            [
+                "Changes the network Visitors: port lan2",
+                "Changes the device br-lan: ports lan1 instead of lan1 lan2"
+            ]
+        );
     }
 
     #[test]

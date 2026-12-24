@@ -2,7 +2,9 @@
 //! image and the agent binary.
 
 use openwrt_mgmt_e2e::{FakeServer, section};
-use openwrt_mgmt_proto::settings::{BlockedDevice, Network, Reservation, SiteSettings};
+use openwrt_mgmt_proto::settings::{
+    BlockedDevice, DeviceSettings, Network, Port, Reservation, SiteSettings,
+};
 use openwrt_mgmt_proto::v1::{
     Apply, DisconnectClient, FailureKind, FindFirmware, FirmwareStep, Https, InstallFirmware,
     Option as UciOption, Package, Report, Section, StringList, Tailscale, TailscaleStatus,
@@ -92,6 +94,16 @@ fn router_survives_bad_config_and_power_loss() {
     assert_eq!(report.uplink_device, "eth1");
     describes_the_router(&report);
 
+    // The VM has only one port for the LAN, which has to stay there.
+    vm.ok(
+        "uci set network.spare=device && uci set network.spare.name=spare0 \
+         && uci set network.spare.type=8021q && uci set network.spare.ifname=eth0 \
+         && uci set network.spare.vid=99 && uci add_list network.@device[0].ports=spare0 \
+         && uci commit network && /etc/init.d/network reload",
+    );
+    vm.eventually("ls /sys/class/net/br-lan/brif | grep spare0");
+    let report = server.wait_for_report(APPLY, |r| format!("{:?}", r.config).contains("spare0"));
+
     // OpenWrt accepts what the real server makes of an admin's settings.
     let guests = Apply {
         revision: 2,
@@ -103,6 +115,8 @@ fn router_survives_bad_config_and_power_loss() {
     vm.eventually("ifstatus mg1 | grep '\"up\": true'");
     assert!(vm.run("ip addr show br-mg1").contains("10.0.20.1/24"));
     vm.ok("ls /sys/class/net/br-mg1/brif | grep br-lan.20");
+    vm.eventually("ls /sys/class/net/br-mg1/brif | grep spare0");
+    vm.ok("! ls /sys/class/net/br-lan/brif | grep spare0");
     vm.eventually("nft list chain inet fw4 input_mg1 | grep 'dport 53'");
     vm.eventually("nft list chain inet fw4 forward_mg1 | grep accept_to_wan");
     vm.ok("! nft list chain inet fw4 forward_mg1 | grep accept_to_lan");
@@ -479,7 +493,14 @@ fn guest_network(router: &Report) -> Vec<Package> {
         ..Default::default()
     };
     let site = render::check_site(site, &Default::default()).unwrap();
-    render::render(&site, &Default::default(), router, &[], 1).unwrap()
+    let device = DeviceSettings {
+        ports: vec![Port {
+            name: "spare0".into(),
+            network: site.networks[0].id,
+        }],
+        ..Default::default()
+    };
+    render::render(&site, &device, router, &[], 1).unwrap()
 }
 
 /// Only the firewall zone is between guests and the LAN, as there is no NAT.

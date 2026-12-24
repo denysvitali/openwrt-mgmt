@@ -173,6 +173,18 @@ of the router, or all devices of a network. It only looks at the zone called `wa
 a second line in a zone of its own. It does not see scripts, UPnP, or what a router in front of this one does. So "nothing found" is
 never shown as "safe". Access points without a way out of their own are left out.
 
+### A port for a network
+
+An admin can give a port of a router to a network that the site creates, such as one for a camera. The port leaves the bridge of the LAN and joins that
+of the network, without a tag. This changes one option of the router's own bridge, so it belongs to the settings of that router (`ports.rs`).
+
+- The server stops setting an option that nobody asks for, and it stays as it is. So a port that is back in the LAN is remembered, or it would be in none.
+- Not the port that leads to the internet, as far as the router knows it, and not the last one of the LAN. If the bridge has a list of VLANs, that
+  says what is on which port, and the server leaves it alone.
+- Once its network is gone from the site, nothing can be applied until an admin chooses another one. It never returns to the LAN by itself, as
+  what is plugged in may not belong there.
+- The review warns if another router of the site is behind the port. That one would still reach the server, so nothing would go back.
+
 ### Going back
 
 A rollback by itself only helps if the router loses the server. A new Wi-Fi password can lock out everyone at the site while the router is fine.

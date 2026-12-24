@@ -11,7 +11,7 @@ use crate::review::{review, room_for_tailscale};
 use crate::telemetry::Subject;
 use crate::vault::Vault;
 use crate::{
-    App, blueprint, channels, edits, firmware, history, import, render, rollout, telemetry,
+    App, blueprint, channels, edits, firmware, history, import, ports, render, rollout, telemetry,
     updates, window,
 };
 use axum::extract::{Path, State};
@@ -317,6 +317,15 @@ pub async fn preview_of(app: &App, ids: &[i64]) -> Result<Proto<Preview>> {
                                     router is updated.";
                         change.warnings.push(note.into());
                     }
+                    let others = plans.iter().filter(|p| p.device.id != plan.device.id);
+                    let others: Vec<_> = others
+                        .filter_map(|p| {
+                            let report = app.0.online.report(p.device.id)?;
+                            Some((p.device.hostname.as_str(), report))
+                        })
+                        .collect();
+                    let ports = ports::warnings(&plan.settings, site, &now, &others);
+                    change.warnings.extend(ports);
                     if plan.full_control() {
                         change.duplicates = review.duplicates;
                     }
@@ -459,6 +468,10 @@ async fn device(
     let radio_channels = channels::all_known(&device.report, &site);
     let own = Own::new(&device.settings, &device.report);
     let networks = networks(&site, &own);
+    let (ports, ports_problem) = match ports::list(&own) {
+        Ok(ports) => (ports, String::new()),
+        Err(problem) => (Vec::new(), problem),
+    };
     let lan_zone = own.lan_zone().unwrap_or_default().into();
     let internet_zone = own.internet_zone().unwrap_or_default().into();
     let tailscale_problem = room_for_tailscale(&device.report).and_then(|r| r.err());
@@ -510,6 +523,8 @@ async fn device(
         internet_zone,
         tailscale_problem: tailscale_problem.unwrap_or_default(),
         radio_channels,
+        ports,
+        ports_problem,
         wifi: (site.wifi.into_iter())
             .map(|w| SiteWifi {
                 id: w.id,
@@ -549,6 +564,7 @@ async fn save_device(
     render::check_device(&mut settings, &device.settings, &site).map_err(refuse)?;
     let old = &device.settings.radios;
     channels::check(&device.report, &site, old, &settings.radios).map_err(refuse)?;
+    ports::check(&mut settings, &device.settings.ports, &site, &device.report).map_err(refuse)?;
     let mut tx = app.0.db.begin().await?;
     store_device(vault, &mut *tx, id, &settings).await?;
     let kind = EventKind::SettingsSaved;

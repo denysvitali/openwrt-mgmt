@@ -182,6 +182,16 @@ async fn plan_move(
         }
         own.network == 0
     });
+    for port in settings.ports.iter_mut().filter(|p| p.network != 0) {
+        let network = old.networks.iter().find(|n| n.id == port.network);
+        let name = network.map_or("a network of the site", |n| &n.name);
+        let lost = format!(
+            "That port {} is for {name}. It goes back to the LAN",
+            port.name
+        );
+        place.lost.push(lost);
+        port.network = 0;
+    }
     for id in std::mem::take(&mut settings.left_out_wifi) {
         if let Some(wifi) = old.wifi.iter().find(|w| w.id == id) {
             let lost = format!("That it does not have the Wi-Fi {}", wifi.ssid);
@@ -341,6 +351,16 @@ fn take_over(old: &LoadedDevice, router: &Report) -> (DeviceSettings, NewPlace) 
         there
     });
 
+    // Those that are back in the LAN are there already.
+    settings.ports.retain(|port| {
+        let there = router.devices.iter().any(|d| d.name == port.name);
+        if !there && port.network != 0 {
+            let lost = format!("The network on its port {}, as there is none", port.name);
+            place.lost.push(lost);
+        }
+        there && port.network != 0
+    });
+
     place.missing = missing_config(old, &settings, router);
     let lan = |device: &DeviceSettings, report: &Report| {
         let own = Own::new(device, report);
@@ -496,7 +516,7 @@ fn missing_config(old: &LoadedDevice, new: &DeviceSettings, router: &Report) -> 
 mod tests {
     use super::*;
     use crate::samples::{app_with_router, defaults, gateway, package, section};
-    use openwrt_mgmt_proto::settings::{OwnNetwork, Radio};
+    use openwrt_mgmt_proto::settings::{OwnNetwork, Port, Radio};
     use openwrt_mgmt_proto::v1::{NetworkDevice, Option as UciOption, Tailscale};
     use sqlx::PgPool;
 
@@ -611,6 +631,12 @@ mod tests {
                     interface: interface.into(),
                 })
                 .into(),
+            ports: [("lan9", 1), ("lan8", 0)]
+                .map(|(name, network)| Port {
+                    name: name.into(),
+                    network,
+                })
+                .into(),
             tailscale: Some(Tailscale::default()),
             ..Default::default()
         };
@@ -633,6 +659,7 @@ mod tests {
                 "The change to modem (network, interface)",
                 "Channel and power of its radio radio1, 6g",
                 "What its network modem is for, as there is none",
+                "The network on its port lan9, as there is none",
             ]
         );
         assert_eq!(place.missing, ["Network vpn", "Port forward Camera"]);

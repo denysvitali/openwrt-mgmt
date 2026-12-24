@@ -75,7 +75,7 @@ pub fn reference(section: &Section) -> Vec<u8> {
     hash.as_ref().into()
 }
 
-fn is_about(edit: &Edit, section: &Section) -> bool {
+pub fn is_about(edit: &Edit, section: &Section) -> bool {
     if section.name.is_empty() {
         edit.r#type == section.r#type && edit.origin == reference(section)
     } else {

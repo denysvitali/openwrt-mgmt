@@ -20,7 +20,11 @@ import {
 } from "@tabler/icons-react";
 import { useContext } from "react";
 import type { SiteNetwork } from "../../gen/openwrt_mgmt/portal/v1/portal_pb";
-import { OwnNetworkSchema } from "../../gen/openwrt_mgmt/settings/v1/settings_pb";
+import {
+  OwnNetworkSchema,
+  type Port,
+  PortSchema,
+} from "../../gen/openwrt_mgmt/settings/v1/settings_pb";
 import { bytes, duration, linkSpeed } from "../format";
 import { CanEdit, ErrorNotice, List, Section, Status, useAction } from "../ui";
 import {
@@ -226,6 +230,7 @@ export function Network(props: TabProps) {
   return (
     <>
       <Role {...props} />
+      <PortNetworks {...props} />
       <EntryList
         {...props}
         title="Interfaces"
@@ -534,6 +539,79 @@ function Role(props: TabProps) {
       </Text>
       {error && <ErrorNotice>{error}</ErrorNotice>}
     </Section>
+  );
+}
+
+/** Which network of the site is on which port. */
+function PortNetworks(props: TabProps) {
+  const { detail } = props;
+  const created = detail.networks.filter((n) => n.id !== 0 && !n.interface);
+  const given = detail.settings?.ports.some((p) => p.network !== 0);
+  if (created.length === 0 && !given) return null;
+  return (
+    <Section
+      title="Networks on the ports"
+      about="Give a port to a network of the site, such as the one for cameras. What is plugged in there needs no VLAN."
+    >
+      {detail.portsProblem ? (
+        <Text size="sm" c="dimmed">
+          {detail.portsProblem}
+        </Text>
+      ) : (
+        <SimpleGrid cols={{ base: 2, sm: 3, lg: 4 }}>
+          {detail.ports.map((port) => (
+            <PortChoice
+              key={port.name}
+              port={port}
+              networks={created}
+              {...props}
+            />
+          ))}
+        </SimpleGrid>
+      )}
+    </Section>
+  );
+}
+
+function PortChoice({
+  port: { name, network },
+  networks,
+  device,
+  detail,
+  act,
+}: TabProps & { port: Port; networks: SiteNetwork[] }) {
+  const { busy, error, run } = useAction();
+  const canEdit = useContext(CanEdit);
+  const link = detail.report?.devices.find((d) => d.name === name);
+  const choices = [
+    { value: "0", label: "LAN" },
+    ...networks.map((n) => ({ value: String(n.id), label: n.name })),
+  ];
+  const isGone = !choices.some((c) => c.value === String(network));
+  if (isGone) choices.unshift({ value: String(network), label: "Choose…" });
+  return (
+    <NativeSelect
+      label={name}
+      description={link && (link.carrier ? "Something is plugged in" : "Empty")}
+      disabled={busy || !canEdit}
+      value={network}
+      error={error || (isGone && "Its network is gone")}
+      onChange={(e) => {
+        const chosen = Number(e.target.value);
+        run(() =>
+          act(() =>
+            save(device.id, (s) => ({
+              ...s,
+              ports: [
+                ...s.ports.filter((p) => p.name !== name),
+                create(PortSchema, { name, network: chosen }),
+              ],
+            })),
+          ),
+        );
+      }}
+      data={choices}
+    />
   );
 }
 

@@ -6,8 +6,8 @@
 //! with `mg` and the id of what they stand for. The router's own sections only
 //! change through `edits`, except for radios and the web interface.
 
-use crate::edits;
 use crate::own::{Own, is_from_site};
+use crate::{edits, ports};
 use openwrt_mgmt_proto::policy;
 use openwrt_mgmt_proto::settings::{
     Band, DeviceSettings, Network, Radio, Security, SiteSettings, Wifi,
@@ -384,6 +384,7 @@ pub fn render(
         }
         add_pause(&mut out, site, &own)?;
     }
+    ports::render(&mut out, site, &own)?;
     for radio in &router.radios {
         add_radio(&mut out, radio, site, owned, &own)?;
     }
@@ -400,6 +401,11 @@ pub struct Output(BTreeMap<String, Vec<Section>>);
 impl Output {
     pub fn push(&mut self, package: &str, section: Section) {
         self.0.entry(package.into()).or_default().push(section);
+    }
+
+    pub fn find(&mut self, package: &str, name: &str) -> Option<&mut Section> {
+        let sections = self.0.get_mut(package)?;
+        sections.iter_mut().find(|s| s.name == name)
     }
 
     fn add<'a>(
@@ -434,7 +440,7 @@ impl Output {
 
     /// Changes some options of a section the router already has. Those without a
     /// value are removed.
-    fn patch(&mut self, package: &str, section: &Section, options: Vec<(&str, Option<Value>)>) {
+    pub fn patch(&mut self, package: &str, section: &Section, options: Vec<(&str, Option<Value>)>) {
         let options = options.into_iter().map(|(name, value)| UciOption {
             name: name.into(),
             value,
@@ -462,7 +468,7 @@ fn many<const N: usize>(values: [&str; N]) -> Value {
     })
 }
 
-fn list(values: impl IntoIterator<Item = impl ToString>) -> Value {
+pub fn list(values: impl IntoIterator<Item = impl ToString>) -> Value {
     let values = values.into_iter().map(|v| v.to_string()).collect();
     Value::List(StringList { values })
 }
@@ -472,6 +478,7 @@ fn add_network(out: &mut Output, network: &Network, own: &Own) -> Result<()> {
     let (interface, bridge) = (format!("mg{id}"), format!("br-mg{id}"));
     let port = format!("{}.{}", own.trunk(network)?, network.vlan);
     let subnet = Subnet::parse(&network.address).ok_or("A network has no valid address")?;
+    let ports = std::iter::once(port).chain(ports::of(own.device, id));
     out.add(
         "network",
         "device",
@@ -479,7 +486,7 @@ fn add_network(out: &mut Output, network: &Network, own: &Own) -> Result<()> {
         [
             ("name", one(&bridge)),
             ("type", one("bridge")),
-            ("ports", many([&port])),
+            ("ports", list(ports)),
             ("bridge_empty", one(1)),
         ],
     );

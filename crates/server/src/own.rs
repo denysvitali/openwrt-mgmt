@@ -218,6 +218,38 @@ impl<'a> Own<'a> {
         self.vlans(interface).next().map(|(_, vlan)| vlan)
     }
 
+    /// The bridge with the ports of the LAN. It must not decide by itself what is on
+    /// which port.
+    pub fn lan_bridge(&self) -> Result<&Section> {
+        self.find(0, "")?;
+        let lan = self.lan_device();
+        let trunk = self.split(lan).map_or(lan, |(below, _)| below);
+        let bridge = self.bridge(trunk).ok_or(
+            "The LAN of this router is not a bridge, so it has no ports for other networks",
+        )?;
+        let mut lists = self.network.iter().filter(|s| s.r#type == "bridge-vlan");
+        if lists.any(|s| scalar(s, "device") == trunk) {
+            return Err(format!(
+                "{trunk} of this router has a list of VLANs, which says what is on which port"
+            ));
+        }
+        Ok(bridge)
+    }
+
+    /// Whether something else than the bridge of the LAN is on a port.
+    pub fn is_used(&self, port: &str, bridge: &Section) -> bool {
+        let is_on = |device: &str| device.split(['.', ':']).next() == Some(port);
+        self.network.iter().any(|s| match s.r#type.as_str() {
+            "interface" => is_on(scalar(s, "device")),
+            "device" if scalar(s, "name") == scalar(bridge, "name") => {
+                // As a VLAN, next to the port itself.
+                values(s, "ports").iter().any(|p| *p != port && is_on(p))
+            }
+            "device" => is_on(scalar(s, "ifname")) || values(s, "ports").into_iter().any(is_on),
+            _ => false,
+        })
+    }
+
     /// The device to create a network of the site on, as a VLAN next to the LAN.
     pub fn trunk(&self, network: &Network) -> Result<&str> {
         let Network { name, vlan, .. } = network;
