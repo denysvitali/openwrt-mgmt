@@ -1240,7 +1240,7 @@ name = "openwrt-mgmt-server"
 version = "0.6.0"
 dependencies = [
  "axum",
- "base64 0.22.1",
+ "base64 0.23.1",
  "form_urlencoded",
  "http-body-util",
  "openwrt-mgmt-proto",
