@@ -410,9 +410,14 @@ pub fn hash_of(path: &Path) -> io::Result<String> {
 }
 
 fn fetch(url: &str, to: &Path) -> Result<()> {
-    let mut wget = Command::new("wget");
-    wget.arg("-q").arg("-O").arg(to).arg(url);
-    run(&mut wget, DOWNLOAD_TIMEOUT).map_err(|e| {
+    // The wget of 2023 on routers of GL.iNet does not get through to GitHub, their curl does.
+    let has_curl = has_opkg() && Path::new("/usr/bin/curl").exists();
+    let mut command = Command::new(if has_curl { "curl" } else { "wget" });
+    match has_curl {
+        true => command.args(["-fsSL", "-o"]),
+        false => command.args(["-q", "-O"]),
+    };
+    run(command.arg(to).arg(url), DOWNLOAD_TIMEOUT).map_err(|e| {
         let _ = fs::remove_file(to);
         format!("cannot download {url}: {e}").into()
     })
