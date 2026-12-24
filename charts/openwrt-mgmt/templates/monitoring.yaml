@@ -68,6 +68,14 @@ spec:
           annotations:
             summary: {{ `Nothing came back to the Wi-Fi of {{ $labels.router }} in {{ $labels.site }}` | quote }}
             description: {{ printf "There were {{ $value }} devices on it before the last change. They may need another password, or the config from before. %s/history%s" $page $org | quote }}
+        - alert: OpenWrtWifiSilent
+          expr: max by (id, org, site, router) (openwrt_mgmt_router_silent_wifi{job="{{ $job }}"}) > 0
+          for: 2m
+          labels:
+            severity: warning
+          annotations:
+            summary: {{ `{{ $labels.router }} in {{ $labels.site }} has Wi-Fi that is not on the air` | quote }}
+            description: {{ printf "It should have {{ $value }} more networks on the air. Often, its channel is not allowed in the country. %s/wifi%s" $page $org | quote }}
         # The server tries again every 10 minutes, and it does not count as failed meanwhile.
         - alert: OpenWrtAgentUpdateFailed
           expr: max by (id, org, site, router) (openwrt_mgmt_router_agent_update_failing_seconds{job="{{ $job }}"}) > 3600

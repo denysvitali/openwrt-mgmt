@@ -1,5 +1,6 @@
 import { create } from "@bufbuild/protobuf";
 import {
+  Alert,
   Button,
   Card,
   Checkbox,
@@ -10,7 +11,7 @@ import {
   Switch,
   Text,
 } from "@mantine/core";
-import { IconWifi } from "@tabler/icons-react";
+import { IconWifi, IconWifiOff } from "@tabler/icons-react";
 import { type SubmitEvent, useContext, useState } from "react";
 import type {
   RadioChannels,
@@ -72,7 +73,7 @@ export function Wifi(props: TabProps & { loadedAt?: Date }) {
         title="On the air"
         about={
           device.online
-            ? accessPoints.length === 0
+            ? accessPoints.length === 0 && device.silentWifi.length === 0
               ? "This router has no Wi-Fi turned on."
               : undefined
             : "The router is offline."
@@ -90,6 +91,18 @@ export function Wifi(props: TabProps & { loadedAt?: Date }) {
           )
         }
       >
+        {device.silentWifi.length > 0 && (
+          <Alert
+            color="orange"
+            icon={<IconWifiOff size={20} />}
+            title={`Not on the air: ${device.silentWifi.join(", ")}`}
+          >
+            The router has this Wi-Fi in its config, but does not send it out.
+            Often, its channel or width is not allowed in the country, or the
+            country is not set. It can also be that it hears radar again and
+            again. Try "Automatic", or a channel without radar.
+          </Alert>
+        )}
         <List
           items={accessPoints}
           id={(ap) => ap.interface}

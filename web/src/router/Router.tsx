@@ -45,6 +45,7 @@ import {
   OnlineStatus,
   RemoveRouter,
   RouterIcon,
+  SilentWifi,
   Vulnerable,
 } from "../Devices";
 import { OpenwrtNotice } from "../Openwrt";
@@ -154,6 +155,7 @@ export function Router({
               <Group gap="xs">
                 <OnlineStatus device={device} />
                 <Exposed device={device} />
+                <SilentWifi device={device} />
                 {device.vulnerable && (
                   <Vulnerable>{device.openwrtRelease}</Vulnerable>
                 )}

@@ -7,7 +7,8 @@ use crate::exposure::Firewall;
 use crate::fleet::{self, Plan};
 use crate::http::{self, Body, Proto, Result, refuse};
 use crate::{
-    App, awaited, clients, config, firmware, hex, metrics, orgs, outages, random, rollout, updates,
+    App, awaited, clients, config, firmware, hex, metrics, orgs, outages, random, rollout, silent,
+    updates,
 };
 use axum::Extension;
 use axum::Router;
@@ -203,6 +204,7 @@ async fn overview(
             new_agent: update.version,
             openwrt_upgrade: upgrade.version,
             openwrt_silent: upgrade.silent,
+            silent_wifi: plan.map(|p| silent::names(&app, p)).unwrap_or_default(),
             local_changes: report.map_or(0, |r| r.local_changes.len() as u32),
             openings: openings.unwrap_or_default(),
             site: row.site,

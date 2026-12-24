@@ -186,6 +186,9 @@ message Device {
   string openwrt_upgrade = 40;
   // It should be back by now, so someone may have to go there.
   bool openwrt_silent = 41;
+  // Wi-Fi of the site that it has, but that is not on the air, such as "Home on
+  // 5 GHz". Only after some minutes, as it may listen for radar first.
+  repeated string silent_wifi = 42;
 }
 
 // What is still open about the change a router got last, or waits for. It is

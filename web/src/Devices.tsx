@@ -330,6 +330,12 @@ export const OnlineStatus = ({ device }: { device: Device }) => (
 export const Exposed = ({ device }: { device: Device }) =>
   isExposed(device) && <Status color="orange">Open to the internet</Status>;
 
+/** The details are on the Wi-Fi page. */
+export const SilentWifi = ({ device }: { device: Device }) =>
+  device.silentWifi.length > 0 && (
+    <Status color="orange">Wi-Fi not on the air</Status>
+  );
+
 const OPENING_COLORS: Partial<Record<OpeningKind, string>> = {
   [OpeningKind.RISKY]: "orange",
   [OpeningKind.PORT]: "green",
@@ -366,7 +372,8 @@ export function urgency(device: Device) {
     !approved ||
     !online ||
     [ConfigState.FAILED, ConfigState.BLOCKED].includes(config) ||
-    agentUpdate === AgentUpdate.FAILED
+    agentUpdate === AgentUpdate.FAILED ||
+    device.silentWifi.length > 0
   )
     return 0;
   return needsReview(device) || agentUpdate === AgentUpdate.MANUAL || vulnerable
@@ -404,6 +411,7 @@ export const RouterList = ({
           <Stack gap={0} align="flex-start">
             <OnlineStatus device={d} />
             <Exposed device={d} />
+            <SilentWifi device={d} />
           </Stack>
         ),
         by: (d) => (d.online ? 0 : 1 + d.secondsSinceSeen),

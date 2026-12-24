@@ -27,6 +27,7 @@ mod review;
 mod rollout;
 #[cfg(test)]
 mod samples;
+mod silent;
 mod telemetry;
 mod updates;
 mod vault;

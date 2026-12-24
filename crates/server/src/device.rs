@@ -1,6 +1,7 @@
 //! Connections from routers.
 
 use crate::events::{self, About};
+use crate::silent::OnAir;
 use crate::{App, awaited, firmware, fleet, outages, random, telemetry, updates};
 use axum::extract::State;
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade, close_code};
@@ -45,6 +46,8 @@ struct Live {
     id: u64,
     events: mpsc::UnboundedSender<Event>,
     report: Option<Report>,
+    /// Its Wi-Fi, for `silent.rs`.
+    on_air: OnAir,
     summary: Option<Summary>,
     upgrade_step: UpgradeStep,
     /// There is a revision to send once the agent is updated.
@@ -78,6 +81,7 @@ impl Online {
             id,
             events,
             report: None,
+            on_air: OnAir::default(),
             summary: None,
             upgrade_step: UpgradeStep::Unspecified,
             config_waits: false,
@@ -105,6 +109,7 @@ impl Online {
 
     fn set_report(&self, device: i64, report: Report) {
         if let Some(live) = self.connections.lock().unwrap().get_mut(&device) {
+            live.on_air.hear(&report);
             live.report = Some(report);
         }
     }
@@ -113,6 +118,12 @@ impl Online {
     pub fn report(&self, device: i64) -> Option<Report> {
         let connections = self.connections.lock().unwrap();
         connections.get(&device)?.report.clone()
+    }
+
+    /// What was on the air since it connected.
+    pub fn on_air(&self, device: i64) -> Option<OnAir> {
+        let connections = self.connections.lock().unwrap();
+        Some(connections.get(&device)?.on_air.clone())
     }
 
     fn set_summary(&self, device: i64, summary: Summary) {

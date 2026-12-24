@@ -4,7 +4,7 @@
 use crate::auth::Access;
 use crate::awaited::{self, BACK_AFTER};
 use crate::exposure::Firewall;
-use crate::{App, firmware, fleet, rollout, updates};
+use crate::{App, firmware, fleet, rollout, silent, updates};
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::get;
@@ -90,6 +90,11 @@ async fn metrics(app: &App, org: Option<i64>) -> Result<String, StatusCode> {
                 state => state == RolloutState::Stuck,
             }))
         },
+    );
+    gauge(
+        "openwrt_mgmt_router_silent_wifi",
+        "Wi-Fi networks it should have on the air, but does not.",
+        &|p| Some(silent::names(app, p).len() as f64),
     );
     gauge(
         "openwrt_mgmt_router_open_to_internet",

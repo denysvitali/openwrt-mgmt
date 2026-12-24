@@ -175,6 +175,10 @@ portal only offers those, saving another one is refused, and the review warns, a
 leave the Wi-Fi off without a word. What a router reports is about the country it has now. If its site has another one, nobody knows until that is
 applied, so the portal offers all and says so.
 
+If Wi-Fi of the site is still not on the air after 12 minutes, the portal says so, and there is an alert (`silent.rs`). That is enough to listen for
+radar. The time starts with each connection, as a router connects anew with each config and after each start. Nothing goes back because of this: the router
+is fine, and someone may still be on another band.
+
 ### Tailscale
 
 Part of a revision, but set up after the revision is confirmed, because installing it takes longer than a rollback may wait. It has a

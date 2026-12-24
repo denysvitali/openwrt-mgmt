@@ -27,7 +27,6 @@ What would make people choose this, in the order to build it.
 
 ## 3. Wi-Fi
 
-- [ ] **Notice Wi-Fi that should be on the air but is not** (S). Compare the applied revision with what is reported, after 12 minutes for the radar check. With an alert.
 - [ ] **Block or disconnect a client** (M, agent). Say that phones change their address, so it is no security.
 - [ ] **Several passwords on one Wi-Fi** (L, agent). Take access from one person without a new password for all. WPA2 only. Later, each with its own network. Try on real hardware first.
 
