@@ -32,6 +32,8 @@ message Wifi {
   // same router.
   bool isolate = 8;
   bool disabled = 9;
+  // 802.11r and k. Not without a password.
+  bool fast_roaming = 10;
 }
 
 enum Security {

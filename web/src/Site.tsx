@@ -577,6 +577,15 @@ function WifiForm({ item, ...props }: FormProps & { item: Wifi }) {
           })),
         ]}
       />
+      {wifi.security !== Security.OPEN && (
+        <Switch
+          labelPosition="left"
+          label="Fast roaming"
+          description="Devices that move from one router to another reconnect faster, which helps calls. Some older devices cannot join such a Wi-Fi."
+          checked={wifi.fastRoaming}
+          onChange={(e) => set({ fastRoaming: e.target.checked })}
+        />
+      )}
       <Switch
         labelPosition="left"
         label="Separate the devices"

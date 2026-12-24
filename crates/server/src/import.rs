@@ -36,6 +36,13 @@ const MOVED: [&str; 9] = [
     "isolate",
     "disabled",
 ];
+/// What fast roaming stands for. Routers work out the last ones themselves.
+const ROAMING: [&str; 4] = [
+    "ieee80211r",
+    "ieee80211k",
+    "mobility_domain",
+    "ft_psk_generate_local",
+];
 const OLD_AGENT: &str = "Update the agent on this router first, because it does not report \
                          everything about its Wi-Fi, such as a MAC filter";
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(15);
@@ -259,19 +266,6 @@ fn wifi_network<'a>(
     if let Some(protection) = protection {
         problem = format!("It has {protection}, which the Wi-Fi of a site cannot have");
     }
-    let options = sections.iter().flat_map(|s| &s.options);
-    let left: BTreeSet<&str> = options
-        .map(|o| o.name.as_str())
-        .filter(|name| !MOVED.contains(name))
-        .map(|name| match name {
-            "maxassoc" => "the client limit",
-            name => name,
-        })
-        .collect();
-    if protection.is_none() && !left.is_empty() {
-        let left: Vec<_> = left.into_iter().collect();
-        detail.push(format!("not taken over: {}", left.join(", ")));
-    }
     let on = |option: &str| sections.iter().any(|s| scalar(s, option) == "1");
     let wanted = known.cloned().unwrap_or(Wifi {
         ssid: ssid.into(),
@@ -279,8 +273,24 @@ fn wifi_network<'a>(
         bands: bands.iter().map(|b| *b as i32).collect(),
         hidden: on("hidden"),
         isolate: on("isolate"),
+        fast_roaming: security != Security::Open && on("ieee80211r"),
         ..Default::default()
     });
+    let options = sections.iter().flat_map(|s| &s.options);
+    let left: BTreeSet<&str> = options
+        .map(|o| o.name.as_str())
+        .filter(|name| !MOVED.contains(name))
+        .filter(|name| !(wanted.fast_roaming && ROAMING.contains(name)))
+        .map(|name| match name {
+            "maxassoc" => "the client limit",
+            "ieee80211r" => "fast roaming",
+            name => name,
+        })
+        .collect();
+    if protection.is_none() && !left.is_empty() {
+        let left: Vec<_> = left.into_iter().collect();
+        detail.push(format!("not taken over: {}", left.join(", ")));
+    }
     let what = What::Wifi(sections, wanted);
     let mut found = Found::new(ImportKind::Wifi, ssid, ssid, detail.join(", "), what);
     found.item.in_site = known.is_some();
@@ -830,6 +840,10 @@ mod tests {
         set(1, "wmm");
         set(1, "key");
         set(2, "macfilter");
+        for own in &mut router.other_wifi[..2] {
+            let roaming = section("", "", &[("ieee80211r", "1"), ("mobility_domain", "4f57")]);
+            own.options.extend(roaming.options);
+        }
         let (site, device) = Default::default();
         let found = items(&site, &device, &router);
         let find = |name: &str| found.iter().find(|i| i.name == name).unwrap();
@@ -837,6 +851,9 @@ mod tests {
         let left = "not taken over: the client limit, wmm";
         assert!(find("Home").detail.ends_with(left), "{found:?}");
         assert!(find("Visitors").problem.contains("a MAC filter"));
+        let home = [find("Home").key.clone()];
+        let (merged, _) = merge(&site, &device, &router, &home, &secrets(&router)).unwrap();
+        assert!(merged.wifi[0].fast_roaming);
 
         router.other_wifi[2].options.pop();
         let passwords = section("", "", &[("wifi_station", "")]).options;

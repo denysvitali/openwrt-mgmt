@@ -287,7 +287,7 @@ Status: Google login, orgs, roles and API keys work. Left: roles per site, the r
 Status: works on the VM, including the installation of Tailscale, and in tests with routers set up like a real pair without a `lan`. The small Tailscale
 also works on an emulated big-endian MIPS with 128 MB of RAM and 8 MB of JFFS2, as an exit node in a tailnet of Headscale. Left: a change on a real router, and a login to a real tailnet.
 
-**Not now:** firmware upgrades (later through `owut`), WireGuard mesh, RADIUS, captive portal, topology map, OpenWISP import.
+**Not now:** 802.11v (the default `wpad` cannot do it), firmware upgrades (later through `owut`), WireGuard mesh, RADIUS, captive portal, topology map, OpenWISP import.
 
 ## Testing
 

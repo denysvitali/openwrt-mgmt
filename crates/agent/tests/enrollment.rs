@@ -825,6 +825,17 @@ async fn old_agents_get_no_options_they_refuse(db: PgPool) {
     let wireless = agent.config("wireless");
     assert!(wireless.contains("bridge_isolate '1'"), "{wireless}");
 
+    server.change_wifi(|w| w.fast_roaming = true).await;
+    let change = server.preview().await.changes.remove(0);
+    assert_eq!(
+        change.summary,
+        ["Changes the fast roaming of the Wi-Fi Guests"]
+    );
+    assert!(change.warnings[0].contains("older devices"));
+    server.apply(false).await;
+    server.wait_for_config(id, ConfigState::Unspecified).await;
+    assert!(agent.config("wireless").contains("ieee80211r '1'"));
+
     let _dir = agent.stop();
     server.wait_for_device("offline", false, true).await;
     sqlx::query("UPDATE device SET protocol_version = 4")

@@ -264,6 +264,13 @@ impl<'a> Reviewer<'a> {
             )),
             _ => {}
         }
+        let roams = |s| scalar(s, "ieee80211r") == "1";
+        if roams(new) && !roams(old) {
+            self.warn(format!(
+                "Some older devices cannot join {name} with fast roaming. If one is missing \
+                 afterwards, turn it off in the settings of the site."
+            ));
+        }
         let (from, to) = (scalar(old, "network"), scalar(new, "network"));
         if from != to {
             let (from, to) = (self.network_name(from), self.network_name(to));
@@ -654,6 +661,7 @@ fn wifi_option(name: &str) -> &str {
         "encryption" => "security",
         "hidden" => "visibility",
         "isolate" | "bridge_isolate" => "isolation",
+        "ieee80211r" | "ieee80211k" => "fast roaming",
         name => name,
     }
 }

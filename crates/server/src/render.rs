@@ -104,6 +104,7 @@ pub fn check_site(mut new: SiteSettings, old: &SiteSettings) -> Result<SiteSetti
         }
         if w.security() == Security::Open {
             w.password.clear();
+            w.fast_roaming = false;
         } else if w.password.is_empty() {
             let known = old.wifi.iter().find(|o| o.id == w.id);
             w.password = known.map(|o| o.password.clone()).unwrap_or_default();
@@ -678,6 +679,11 @@ fn add_radio(
         if w.security() != Security::Open {
             options.push(("key", one(&w.password)));
         }
+        if w.fast_roaming {
+            // The rest follows from the name and password, so all routers agree.
+            options.push(("ieee80211r", one(1)));
+            options.push(("ieee80211k", one(1)));
+        }
         if w.hidden {
             options.push(("hidden", one(1)));
         }
@@ -1132,6 +1138,22 @@ mod tests {
         assert!(!config.contains("mgw") && !config.contains("radio1.disabled"));
         device.radios[0].transmit_power = "99".into();
         assert!(check_device(&mut device, &Default::default(), &site).is_err());
+    }
+
+    #[test]
+    fn fast_roaming_needs_a_password() {
+        let mut site = site();
+        let roams = |site: &SiteSettings| {
+            let site = check_site(site.clone(), site).unwrap();
+            let packages = render(&site, &Default::default(), &router(), &[], 1).unwrap();
+            let config = text(&packages);
+            ["ieee80211r", "ieee80211k"].map(|o| config.matches(o).count())
+        };
+        assert_eq!(roams(&site), [0, 0]);
+        site.wifi[0].fast_roaming = true;
+        assert_eq!(roams(&site), [1, 1]);
+        site.wifi[0].security = Security::Open.into();
+        assert_eq!(roams(&site), [0, 0]);
     }
 
     #[test]
