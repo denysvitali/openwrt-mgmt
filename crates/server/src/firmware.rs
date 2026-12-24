@@ -10,7 +10,7 @@ use crate::auth::{Access, DeviceId};
 use crate::device::Event;
 use crate::events::{self, About};
 use crate::http::{Body, Result, refuse};
-use crate::{rollout, updates};
+use crate::{fleet, rollout, updates};
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::post;
@@ -50,7 +50,8 @@ async fn check_agent(app: &App, id: i64) -> Result<()> {
     if protocol < MIN_PROTOCOL {
         return Err(refuse("Update the agent on this router first"));
     }
-    Ok(())
+    let report = app.0.online.report(id).unwrap_or_default();
+    fleet::check_control(&report).map_err(refuse)
 }
 
 /// Has the router look for a newer version. What it finds is in its reports.

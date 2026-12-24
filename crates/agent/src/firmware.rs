@@ -252,7 +252,7 @@ impl Manager {
         });
     }
 
-    fn fail(&mut self, why: String) {
+    pub fn fail(&mut self, why: String) {
         eprintln!("cannot upgrade OpenWrt: {why}");
         let _ = fs::remove_file(self.image_file());
         self.status = FirmwareStatus {

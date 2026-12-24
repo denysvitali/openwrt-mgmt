@@ -4,6 +4,7 @@ mod conn;
 mod firmware;
 mod fsops;
 mod identity;
+mod limits;
 mod log;
 mod luci;
 mod metrics;

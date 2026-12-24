@@ -1161,6 +1161,56 @@ async fn a_router_brings_its_config_to_the_site(db: PgPool) {
 }
 
 #[sqlx::test(migrator = "MIGRATOR")]
+async fn a_router_decides_what_the_server_may_do(db: PgPool) {
+    let (server, ca) = setup(db).await;
+    let wireless = (WIRELESS.replace("\toption disabled '1'\n", ""))
+        .replace("'none'", "'psk2'\n\toption key 'only here'");
+    let dir = router_dir(&ca, &wireless);
+    let limit = |config: &std::path::Path, limits: &[&str]| {
+        let limits: String = (limits.iter())
+            .map(|l| format!("\toption {l} '1'\n"))
+            .collect();
+        let text = format!("config agent 'agent'\n\toption enabled '1'\n{limits}");
+        fs::write(config.join("config/openwrt-mgmt"), text).unwrap();
+    };
+    limit(dir.path(), &["only_monitor", "no_wifi_passwords"]);
+    let (agent, id) = server.enroll(dir).await;
+    let limits = async || server.detail(id).await.report.and_then(|r| r.limits);
+    server
+        .wait(|all| all.iter().any(|d| d.summary.is_some()))
+        .await;
+    assert!(limits().await.unwrap().only_monitor);
+    // What is on by default is no reason to complain.
+    server.wait_for_config(id, ConfigState::Unspecified).await;
+    server.save_wifi("Home", "correct horse").await;
+    server.wait_for_config(id, ConfigState::Blocked).await;
+    assert!(
+        server.preview().await.changes[0]
+            .problem
+            .contains("only allows monitoring")
+    );
+    let path = format!("/api/devices/{id}/restart");
+    let refused = server.send(Method::POST, &path, ()).await;
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+    let path = format!("/api/devices/{id}/import");
+    let found: Import = decode(server.send(Method::GET, &path, ()).await).await;
+    assert!(found.items[0].problem.contains("passwords"));
+
+    // The server does not know about new limits yet, so the router has to refuse.
+    limit(agent.dir.path(), &[]);
+    let agent = Agent::start(agent.stop(), server.port, "");
+    server.wait_for_config(id, ConfigState::Changed).await;
+    limit(agent.dir.path(), &["only_monitor"]);
+    server.apply(false).await;
+    server.wait_for_config(id, ConfigState::Blocked).await;
+    let last = &server.detail(id).await.revisions[0];
+    assert_eq!(last.state(), RevisionState::Failed);
+    assert!(last.reason.contains("only allows monitoring"), "{last:?}");
+    assert_eq!(agent.config("wireless"), wireless);
+    agent.stop();
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
 async fn a_failure_stops_the_rollout(db: PgPool) {
     let (server, ca) = setup(db).await;
     // The agent does not touch what somebody else called like a section of the site.

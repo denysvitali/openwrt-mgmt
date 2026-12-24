@@ -17,8 +17,8 @@
 //! Everything is written before the config is touched; from then on, going
 //! forward or back is only renames and cannot fail because flash is full.
 
-use crate::fsops;
 use crate::uci::{Document, Section, Value};
+use crate::{fsops, limits};
 use openwrt_mgmt_proto::v1::{
     Apply, Failure, FailureKind, Section as PbSection, Tailscale, option,
 };
@@ -260,6 +260,7 @@ impl Store {
                 self.highest_revision()
             )));
         }
+        limits::check(apply, limits::read(self)).map_err(reject)?;
         policy::check(apply).map_err(reject)?;
 
         let owned = by_package(&self.applied);

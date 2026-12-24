@@ -55,6 +55,7 @@ export function Tailscale({ device, detail, act }: TabProps) {
   const wanted = detail.settings?.tailscale;
   const status = detail.report?.tailscale ?? create(TailscaleStatusSchema);
   const noRoom = detail.tailscaleProblem;
+  const isForbidden = !!detail.report?.limits?.noTailscale;
   const { busy, error, run } = useAction();
   const set = (change: (old: Wanted) => Wanted | undefined) =>
     run(() =>
@@ -72,7 +73,7 @@ export function Tailscale({ device, detail, act }: TabProps) {
       variant={wanted ? "light" : "filled"}
       leftSection={wanted && <IconPencil size={18} />}
       style={{ flexShrink: 0 }}
-      disabled={!detail.fullControl}
+      disabled={!detail.fullControl || isForbidden}
       onClick={() => setEditing(true)}
     >
       {wanted ? "Edit" : "Set up Tailscale"}
@@ -138,11 +139,13 @@ export function Tailscale({ device, detail, act }: TabProps) {
             icon={<IconTopologyStar3 />}
             title={noRoom ? NO_ROOM : "Reach this router from anywhere"}
             description={
-              noRoom
-                ? `${noRoom} Another router of the site can offer its networks instead.`
-                : detail.fullControl
-                  ? `Tailscale connects your devices over an encrypted private network, without opening ports. ${installs(status)}`
-                  : "Update the agent of this router to set up Tailscale from here."
+              isForbidden
+                ? "This router does not allow it. Only someone on the router itself can change that."
+                : noRoom
+                  ? `${noRoom} Another router of the site can offer its networks instead.`
+                  : detail.fullControl
+                    ? `Tailscale connects your devices over an encrypted private network, without opening ports. ${installs(status)}`
+                    : "Update the agent of this router to set up Tailscale from here."
             }
           >
             {!noRoom && <EmptyState.Actions>{edit}</EmptyState.Actions>}

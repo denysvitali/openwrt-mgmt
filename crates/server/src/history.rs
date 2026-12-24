@@ -111,6 +111,7 @@ pub async fn restore(
 /// Brings a router back to a revision. 0 is before the first one.
 pub async fn change_to(app: &App, id: i64, number: i64, overwrite: bool) -> Result<Change> {
     let device = load_device(app, id).await?;
+    fleet::check_control(&device.report).map_err(refuse)?;
     let step = step(app, id, number, &device.report).await?;
     Ok(Change {
         device: id,

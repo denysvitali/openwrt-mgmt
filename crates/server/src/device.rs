@@ -388,6 +388,7 @@ async fn store_report(app: &App, device: i64, agent: &str, report: Report) -> Re
         packages: report.packages.clone(),
         https: report.https,
         radio_channels: report.radio_channels.clone(),
+        limits: report.limits,
         ..Default::default()
     };
     sqlx::query(

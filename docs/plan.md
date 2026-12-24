@@ -420,6 +420,8 @@ A compromised server can reconfigure every router, so limit what it can ask for:
 
 - No remote shell and no arbitrary exec in the protocol. It can only have Tailscale installed, from OpenWrt's own repositories or this one's releases, and a newer OpenWrt of the same release line, from its build service.
 - It could still open the firewall, ask for Wi-Fi passwords, or bring routers into a tailnet of its own. That is the price of managing these.
+- Someone on the router can forbid all changes, Tailscale, or handing out Wi-Fi passwords, in its `/etc/config/openwrt-mgmt` (`limits.rs`). The agent
+  enforces that and the server only knows it, to say so earlier. If the file cannot be read, everything is forbidden. A test that is running still ends as usual.
 - The agent has its own allowlist of UCI packages **and options**. Some UCI options run scripts (firewall includes, for example), so a package allowlist alone is not enough.
 - Settings and revisions contain passwords and keys. They are encrypted like webhooks, with `ENCRYPTION_KEY` held outside the database, and the portal never gets the keys back, not even in diffs.
   The key can be changed while the server runs (`rekey.rs`), which knows every encrypted column.

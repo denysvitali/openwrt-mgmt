@@ -211,5 +211,17 @@ The agent survives an upgrade of OpenWrt that keeps the settings, also from LuCI
 are free. Otherwise, only the settings and the router's identity stay, so install it again. `apk` does not know the agent
 afterwards, until its next update. To remove it before that, install it again first.
 
+To try this out, or if you do not want to trust the server with everything, set limits on the router. They are options of
+`openwrt-mgmt.agent`, count at once, and nothing the server sends can change them:
+
+```sh
+uci set openwrt-mgmt.agent.only_monitor=1      # no config, no restart, no upgrade of OpenWrt
+uci set openwrt-mgmt.agent.no_tailscale=1      # also leaves the tailnet if it joined through the portal
+uci set openwrt-mgmt.agent.no_wifi_passwords=1 # they stay on the router when it is imported
+uci commit openwrt-mgmt
+```
+
+The agent still updates itself, unless that is turned off for the site. The server still sees the config without passwords, and who is connected.
+
 Within a release line, a router can also be upgraded from the portal, on its page under "System". It then asks OpenWrt's build
 service for an image with its packages. To use another one, set `openwrt-mgmt.agent.builds` on the router to its address.

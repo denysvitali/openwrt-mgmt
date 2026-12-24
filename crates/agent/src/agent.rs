@@ -8,7 +8,7 @@ use crate::scan::Scanner;
 use crate::store::Store;
 use crate::system::ubus;
 use crate::tailscale::{self, Change, Step};
-use crate::{firmware, log, luci, report, upgrade};
+use crate::{firmware, limits, log, luci, report, upgrade};
 use openwrt_mgmt_proto::v1::{
     Apply, RestartAnswer, Status, UpgradeProgress, UpgradeStep, agent_message, server_message::Body,
 };
@@ -140,7 +140,9 @@ impl Agent {
                 connection.send_body(agent_message::Body::UpgradeProgress(progress))?;
             }
             if connection.approved {
-                match self.tailscale.tick(self.store.tailscale()) {
+                let limits = limits::read(&self.store);
+                let wanted = self.store.tailscale().filter(|_| !limits.no_tailscale);
+                match self.tailscale.tick(wanted) {
                     Step::Nothing => {}
                     Step::Changed => reported = None,
                     Step::Verify(change) => {
@@ -211,7 +213,10 @@ impl Agent {
                     continue;
                 }
                 Some(Body::InstallFirmware(wanted)) => {
-                    self.firmware.begin(&wanted.version, &wanted.image);
+                    match limits::read(&self.store).only_monitor {
+                        true => self.firmware.fail(limits::ONLY_MONITOR.into()),
+                        false => self.firmware.begin(&wanted.version, &wanted.image),
+                    }
                     reported = None;
                     continue;
                 }
@@ -282,6 +287,9 @@ impl Agent {
     /// Starts to restart the router, or says why not. No config is being tested, as this
     /// comes over a connection that is not used for that.
     fn restart(&self) -> Result<(), String> {
+        if limits::read(&self.store).only_monitor {
+            return Err(limits::ONLY_MONITOR.into());
+        }
         if self.upgrades.step() != UpgradeStep::Unspecified {
             return Err("Its agent is being updated".into());
         }

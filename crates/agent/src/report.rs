@@ -1,9 +1,9 @@
 //! What the router looks like right now: radios, clients, leases and the rest of
 //! the system.
 
-use crate::channels;
 use crate::store::Store;
 use crate::uci::{Document, Section, Value};
+use crate::{channels, limits};
 use openwrt_mgmt_proto::v1::{
     AccessPoint, Lease, Option as PbOption, Report, Section as PbSection, Station, StringList,
     Survey, WifiSecrets, option,
@@ -28,6 +28,7 @@ const MAX_OUTPUT: u64 = 512 * 1024;
 pub fn collect(store: &Store) -> Report {
     let mut report = Report {
         local_changes: store.local_changes(),
+        limits: Some(limits::read(store)),
         leases: leases(&read("/tmp/dhcp.leases")),
         access_points: access_points(),
         uplink_device: uplink(&read("/proc/net/route")),
@@ -93,6 +94,9 @@ fn other_wifi(store: &Store, wireless: &Document) -> Vec<PbSection> {
 
 /// The Wi-Fi networks the server did not create, with their passwords.
 pub fn wifi_secrets(store: &Store) -> WifiSecrets {
+    if limits::read(store).no_wifi_passwords {
+        return WifiSecrets::default();
+    }
     let Ok(wireless) = store.read("wireless") else {
         return WifiSecrets::default();
     };

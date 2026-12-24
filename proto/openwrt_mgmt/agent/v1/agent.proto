@@ -132,6 +132,18 @@ message Report {
   FirmwareStatus firmware = 19;
   // Of the radios above that have hardware. Since protocol version 7.
   repeated RadioChannels radio_channels = 20;
+  // Since protocol version 8.
+  Limits limits = 21;
+}
+
+// What the router refuses, whoever asks. Only someone on the router itself can
+// change this, in its /etc/config/openwrt-mgmt.
+message Limits {
+  // Takes no config, no restart and no upgrade of OpenWrt. It still updates its agent.
+  bool only_monitor = 1;
+  bool no_tailscale = 2;
+  // Does not answer ReadWifi with any.
+  bool no_wifi_passwords = 3;
 }
 
 // The channels a radio may use.

@@ -30,6 +30,10 @@ pub const FULL_CONTROL: i64 = 3;
 /// and refuse `bridge_isolate`.
 pub const ALL_WIFI_OPTIONS: i64 = 5;
 const TOO_OLD: &str = "Update the agent on this router to configure it";
+const ONLY_MONITOR: &str =
+    "This router only allows monitoring. Only someone on the router itself can change that.";
+const NO_TAILSCALE: &str = "This router does not allow Tailscale. Remove its settings, or allow it \
+    on the router itself.";
 const KEEP_REVISIONS: i64 = 50;
 
 pub const NO_KEY: &str = "The server needs ENCRYPTION_KEY to store settings, see the README";
@@ -107,6 +111,15 @@ pub fn is_access_point(settings: &DeviceSettings, report: &Report) -> bool {
     let uplink = &report.uplink_device;
     settings.access_point
         || !uplink.is_empty() && Own::new(settings, report).lan_device() == uplink.as_str()
+}
+
+/// Whether the router lets the server change it at all. It refuses by itself, this only
+/// says so earlier.
+pub fn check_control(report: &Report) -> Result<(), String> {
+    match report.limits.is_some_and(|l| l.only_monitor) {
+        true => Err(ONLY_MONITOR.into()),
+        false => Ok(()),
+    }
 }
 
 pub fn site_place(site: i64) -> String {
@@ -276,7 +289,8 @@ fn plan(
         // What is on by default is no reason to complain about a router.
         let ready =
             app.0.vault.is_some() && device.protocol_version >= MIN_PROTOCOL && inventory.is_some();
-        if untouched && !ready && !unknown && current == Apply::default() {
+        let limits = (inventory.as_ref().and_then(|i| i.limits)).unwrap_or_default();
+        if untouched && (!ready || limits.only_monitor) && !unknown && current == Apply::default() {
             return Ok(Apply::default());
         }
         if device.protocol_version < MIN_PROTOCOL {
@@ -284,6 +298,10 @@ fn plan(
         }
         let inventory = (inventory.as_ref())
             .ok_or("This router has not reported its radios and networks yet")?;
+        check_control(inventory)?;
+        if limits.no_tailscale && settings.tailscale.is_some() {
+            return Err(NO_TAILSCALE.into());
+        }
         if !new_agent && !(settings.edits.is_empty() && settings.tailscale.is_none()) {
             return Err("Update the agent on this router to change its own config".into());
         }

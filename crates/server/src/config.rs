@@ -612,6 +612,8 @@ async fn restart(
     Extension(access): Extension<Access>,
     DeviceId(id): DeviceId,
 ) -> Result<StatusCode> {
+    let report = app.0.online.report(id).unwrap_or_default();
+    fleet::check_control(&report).map_err(refuse)?;
     // The router would go back to its old config, or to its old agent.
     let testing: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT FROM revision WHERE device_id = $1 AND state = 'sent')",

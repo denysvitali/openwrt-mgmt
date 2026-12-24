@@ -47,6 +47,8 @@ const ROAMING: [&str; 4] = [
 ];
 const OLD_AGENT: &str = "Update the agent on this router first, because it does not report \
                          everything about its Wi-Fi, such as a MAC filter";
+const KEEPS_PASSWORDS: &str = "The router does not give out Wi-Fi passwords. Only someone on the \
+                               router itself can change that.";
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Something the router has, and what becomes of it. Without an id, the site
@@ -499,12 +501,16 @@ pub async fn list(State(app): State<App>, DeviceId(id): DeviceId) -> Result<Prot
     let device = load_device(&app, id).await?;
     let (_, sealed, _) = load_site(&app, device.site).await?;
     let site = fleet::open_site(&app, device.site, sealed.as_deref()).map_err(refuse)?;
+    let limits = device.report.limits.unwrap_or_default();
     let items = match device.full_control {
         true => find(&site, &Own::new(&device.settings, &device.report))
             .into_iter()
             .map(|mut f| {
                 if matches!(f.what, What::Wifi(..)) && !device.all_wifi_options {
                     f.item.problem = OLD_AGENT.into();
+                }
+                if matches!(f.what, What::Wifi(..)) && limits.no_wifi_passwords {
+                    f.item.problem = KEEPS_PASSWORDS.into();
                 }
                 f.item
             })
@@ -531,6 +537,10 @@ pub async fn import(
     let has_wifi = request.keys.iter().any(wifi);
     if has_wifi && !device.all_wifi_options {
         return Err(refuse(OLD_AGENT));
+    }
+    let limits = device.report.limits.unwrap_or_default();
+    if has_wifi && limits.no_wifi_passwords {
+        return Err(refuse(KEEPS_PASSWORDS));
     }
     let secrets = match has_wifi {
         true => {

@@ -1,7 +1,10 @@
 import { Group, ScrollArea, SimpleGrid, Text, TextInput } from "@mantine/core";
 import { IconSearch } from "@tabler/icons-react";
 import { type ReactNode, useState } from "react";
-import { Https } from "../../gen/openwrt_mgmt/agent/v1/agent_pb";
+import {
+  Https,
+  type Limits as RouterLimits,
+} from "../../gen/openwrt_mgmt/agent/v1/agent_pb";
 import type { Device } from "../../gen/openwrt_mgmt/portal/v1/portal_pb";
 import { dateTime } from "../format";
 import { Openwrt } from "../Openwrt";
@@ -14,12 +17,15 @@ export function System(props: TabProps & { devices: Device[] }) {
   const { report } = props.detail;
   return (
     <>
-      <Openwrt
-        device={props.device}
-        status={report?.firmware}
-        others={props.devices.some((d) => d.openwrtSilent)}
-        act={props.act}
-      />
+      <Limits limits={report?.limits} />
+      {!report?.limits?.onlyMonitor && (
+        <Openwrt
+          device={props.device}
+          status={report?.firmware}
+          others={props.devices.some((d) => d.openwrtSilent)}
+          act={props.act}
+        />
+      )}
       <EntryCard
         {...props}
         title="Identity"
@@ -154,6 +160,28 @@ export function System(props: TabProps & { devices: Device[] }) {
         }))}
       />
     </>
+  );
+}
+
+/** What this server may not do here, whatever is set in the portal. */
+function Limits({ limits }: { limits?: RouterLimits }) {
+  const all = [
+    limits?.onlyMonitor && "It only allows monitoring and updates of its agent",
+    limits?.noTailscale && "It does not allow Tailscale",
+    limits?.noWifiPasswords && "It does not give out its Wi-Fi passwords",
+  ].filter(Boolean);
+  if (all.length === 0) return null;
+  return (
+    <Section
+      title="Limits"
+      about="Set on the router itself, and only to be changed there"
+    >
+      {all.map((limit) => (
+        <Status key={String(limit)} color="gray">
+          {limit}
+        </Status>
+      ))}
+    </Section>
   );
 }
 
