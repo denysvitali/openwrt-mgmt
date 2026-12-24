@@ -156,7 +156,8 @@ function All({
       <Chart
         title="Delay"
         about="How long an answer takes on average."
-        lines={targets(data, "ping.time.average")}
+        // The next chart has the longest. Bands on top of each other make mud.
+        lines={targets(data, "ping.time.average", line)}
         {...time}
         format={milliseconds}
       />
@@ -224,9 +225,9 @@ const TARGETS: Record<string, string> = {
 };
 
 /** What the router pings. */
-const targets = (data: Metrics, name: string) =>
+const targets = (data: Metrics, name: string, read = withHighest) =>
   Object.entries(TARGETS).flatMap(([target, label]) =>
     named(data, name)
       .filter((s) => s.attributes["ping.target"] === target)
-      .map((s) => withHighest(s, label)),
+      .map((s) => read(s, label)),
   );
