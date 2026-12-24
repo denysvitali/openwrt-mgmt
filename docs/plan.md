@@ -278,6 +278,16 @@ repositories once a config needs it. The server cannot ask for it in any other w
 - **Upgrades of OpenWrt:** an image from the portal has it, as it has all packages. After any other upgrade, the agent installs it again once the server
   can be reached, and tries every ten minutes.
 
+### Traffic shaping
+
+SQM with cake, which is two numbers for an admin: a bit less than what the line can do in each direction. It is a `queue` in `/etc/config/sqm`, changed like
+the rest of a router's own config, so review, trial and going back are the same. The scripts of SQM put its options on command lines and run what `script`
+names. So the agent checks the values too, and only takes `piece_of_cake.qos`, as well as at least 500 kbit/s in each direction: with less, hardly
+anything gets through, and the router could still reach the server. `overhead` is always 44, which is a bit too much for most lines and enough for all but old ATM.
+
+Connections that are offloaded pass by it. So the portal turns flow offloading off in the same change, and the review warns if it is on. It stays off
+without shaping, like any change that is dropped. Small routers cannot shape fast lines, which the review says too.
+
 ### Rolling out
 
 Saving settings changes no router. An admin reviews what would change on each one, in plain words and with a warning if devices may not be able to

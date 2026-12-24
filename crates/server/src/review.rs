@@ -2,6 +2,7 @@
 //! for people who do not know UCI.
 
 use crate::channels::{self, Verdict};
+use crate::edits;
 use crate::exposure::Firewall;
 use crate::import;
 use crate::own::{Own, from_site, is_from_site};
@@ -94,6 +95,7 @@ pub fn review(
     reviewer.radios();
     reviewer.own_config(device);
     reviewer.firewall();
+    reviewer.shaping();
     reviewer.tailscale(before.tailscale.as_ref(), wanted.tailscale.as_ref());
     if reviewer.out.summary.is_empty() && !reviewer.changed.is_empty() {
         reviewer.say("Updates some details".into());
@@ -729,7 +731,7 @@ impl<'a> Reviewer<'a> {
             let Some(kind) = new.or(old).map(|s| s.r#type.as_str()) else {
                 continue;
             };
-            if is_from_site(name) || kind == "wifi-device" {
+            if is_from_site(name) || ["wifi-device", "queue"].contains(&kind) {
                 continue;
             }
             let mut edits = device.edits.iter();
@@ -814,6 +816,65 @@ impl<'a> Reviewer<'a> {
         lines.into_iter().for_each(|line| self.warn(line));
     }
 
+    fn shaping(&mut self) {
+        let router = self.router;
+        let get = |section: &'a Section, option: &str| -> &'a str {
+            let own = original(router, "sqm", section).filter(|_| section.patch);
+            match (is_set(section, option), own) {
+                (false, Some(own)) => scalar(own, option),
+                _ => scalar(section, option),
+            }
+        };
+        // Of what, down and up, if it is on.
+        let line = |section: Option<&&'a Section>| {
+            let section = section.filter(|s| !s.remove && get(s, "enabled") != "0")?;
+            Some(["interface", "download", "upload"].map(|o| get(section, o)))
+        };
+        let changed: Vec<_> = (self.changed.iter().copied())
+            .filter(|(package, _)| *package == "sqm")
+            .collect();
+        let mut is_new = false;
+        for key in changed {
+            let speeds = |down: &str, up: &str| format!("{} down and {} up", mbit(down), mbit(up));
+            match (line(self.old.get(&key)), line(self.new.get(&key))) {
+                (old, Some([device, down, up])) if old != Some([device, down, up]) => {
+                    is_new = true;
+                    let speeds = speeds(down, up);
+                    self.say(format!(
+                        "Shapes the traffic of {device} to {speeds}, so that nobody else lags when \
+                         someone uses all of the line"
+                    ));
+                }
+                (Some([device, ..]), None) => self.say(format!(
+                    "Turns off traffic shaping for {device}. Its software stays on the router"
+                )),
+                _ => {}
+            }
+        }
+        if !is_new {
+            return;
+        }
+        let package = policy::Feature::Shaping.package();
+        if !self.router.packages.iter().any(|p| p.name == package) {
+            self.say(format!(
+                "Installs {package} from OpenWrt before anything else changes, which takes a few \
+                 minutes"
+            ));
+        }
+        let new = self.new.values().copied();
+        let own = edits::sections(self.router, "firewall");
+        // The new one counts, if it says anything about it.
+        let defaults = new.chain(own).filter(|s| s.r#type == "defaults");
+        let mut defaults = defaults.filter(|s| is_set(s, "flow_offloading"));
+        if defaults.next().is_some_and(|s| is_on(s, "flow_offloading")) {
+            self.warn(
+                "Flow offloading is on, and traffic shaping does not see these connections. Turn \
+                 it off under Firewall."
+                    .into(),
+            );
+        }
+    }
+
     fn tailscale(&mut self, old: Option<&Tailscale>, new: Option<&Tailscale>) {
         let routes = |t: &Tailscale| t.advertise_routes.join(" and ");
         let line = match (old, new) {
@@ -857,6 +918,50 @@ impl<'a> Reviewer<'a> {
         };
         self.say(line);
     }
+}
+
+/// What to know before a router shapes its traffic, going by what it said last.
+pub fn about_shaping(router: &Report, wanted: &Apply) -> Vec<String> {
+    let mut notes = Vec::new();
+    let (Some(system), [feature, ..]) = (&router.system, &*policy::features(&wanted.packages))
+    else {
+        return notes;
+    };
+    let is_there = (router.packages.iter()).any(|p| p.name == feature.package());
+    if !is_there && system.storage_total > 0 && system.storage_available < feature.storage() {
+        notes.push(
+            "There is not enough storage left on this router for traffic shaping, so it will \
+             refuse this."
+                .into(),
+        );
+    }
+    let queues = wanted.packages.iter().filter(|p| p.name == "sqm");
+    let speed = |s: &Section| {
+        let of = |option| scalar(s, option).parse().unwrap_or(0u32);
+        of("download").saturating_add(of("upload"))
+    };
+    let fastest = (queues.flat_map(|p| &p.sections)).map(speed).max();
+    // Roughly what others have measured, in kbit/s. Each packet goes through the
+    // processor, and it is worse without flow offloading.
+    let name = system.processor.to_lowercase();
+    let limit = match name.as_str() {
+        n if ["mips", "atheros", "mt762"].iter().any(|m| n.contains(m)) => 150_000,
+        n if n.contains("armv7") => 400_000,
+        _ => u32::MAX,
+    };
+    if fastest > Some(limit) {
+        notes.push(format!(
+            "Routers with this processor often cannot shape more than about {}, and the internet \
+             gets slower than the line. Watch its load, and choose less if it is high.",
+            mbit(&limit.to_string())
+        ));
+    }
+    notes
+}
+
+/// From kbit/s.
+fn mbit(speed: &str) -> String {
+    format!("{} Mbit/s", speed.parse().unwrap_or(0.0) / 1000.0)
 }
 
 /// What to know before Tailscale gets onto a router where OpenWrt's package does not
@@ -1010,7 +1115,9 @@ mod tests {
     use openwrt_mgmt_proto::settings::{
         Action, BlockedDevice, Edit, Network, OwnNetwork, Port, Radio, Reservation, Security, Wifi,
     };
-    use openwrt_mgmt_proto::v1::{Package, RadioChannels, System, TailscaleStatus};
+    use openwrt_mgmt_proto::v1::{
+        InstalledPackage, Package, RadioChannels, System, TailscaleStatus,
+    };
 
     fn site() -> SiteSettings {
         let wifi = |id, ssid: &str, bands: &[Band], network| Wifi {
@@ -1119,6 +1226,98 @@ mod tests {
         site.paused.clear();
         let summary = of(&site, &device, &router, &now).summary;
         assert_eq!(summary, ["Lets 02:00:00:00:00:03 reach the internet again"]);
+    }
+
+    #[test]
+    fn says_what_shaping_does_and_what_is_in_its_way() {
+        let (site, mut router) = (SiteSettings::default(), gateway());
+        let mut device = DeviceSettings::default();
+        let shape = |down, enabled| {
+            let options = [
+                ("interface", "eth1"),
+                ("download", down),
+                ("upload", "9500"),
+                ("script", "piece_of_cake.qos"),
+                ("enabled", enabled),
+            ];
+            edit(Action::Add, ("sqm", "queue"), "mgx1", &options)
+        };
+        let package = |name: &str, section| Package {
+            name: name.into(),
+            sections: vec![section],
+        };
+        let offload = section("defaults", "", &[("flow_offloading", "1")]);
+        router.config.push(package("firewall", offload.clone()));
+        device.edits = vec![shape("95000", "1")];
+        let first = of(&site, &device, &router, &NEW);
+        assert!(
+            first.summary[0].contains("eth1 to 95 Mbit/s down and 9.5 Mbit/s up"),
+            "{first:?}"
+        );
+        assert!(first.summary[1].contains("Installs sqm-scripts"));
+        assert!(first.warnings[0].contains("Flow offloading is on"));
+
+        // With it turned off in the same change, and everything installed.
+        let mut off = edit(
+            Action::Change,
+            ("firewall", "defaults"),
+            "mgx2",
+            &[("flow_offloading", "0")],
+        );
+        off.origin = edits::reference(&offload);
+        device.edits.push(off);
+        router.packages = vec![InstalledPackage {
+            name: "sqm-scripts".into(),
+            ..Default::default()
+        }];
+        let second = of(&site, &device, &router, &NEW);
+        assert_eq!(second.summary.len(), 2, "{second:?}");
+        assert!(second.warnings.is_empty(), "{second:?}");
+
+        let now = wanted(&site, &device, &router, &NEW);
+        for (package, section) in now.packages.iter().flat_map(|p| {
+            let sections = p.sections.iter();
+            sections.map(|s| (p.name.clone(), s.clone()))
+        }) {
+            router.config.retain(|p| p.name != package);
+            router.config.push(Package {
+                name: package,
+                sections: vec![section],
+            });
+        }
+        assert!(of(&site, &device, &router, &now).summary.is_empty());
+        device.edits[0] = shape("95000", "0");
+        let third = of(&site, &device, &router, &now);
+        assert!(third.summary[0].contains("Turns off traffic shaping for eth1"));
+        device.edits.clear();
+        let gone = of(&site, &device, &router, &now).summary;
+        assert!(
+            gone.iter().any(|l| l.contains("Turns off traffic shaping")),
+            "{gone:?}"
+        );
+
+        // What the router can do.
+        let mut system = System {
+            processor: "Qualcomm Atheros QCA9558 ver 1 rev 0".into(),
+            storage_total: 9_000_000,
+            storage_available: 1_000_000,
+            ..Default::default()
+        };
+        let about = |system: &System| {
+            let router = Report {
+                system: Some(system.clone()),
+                ..Default::default()
+            };
+            about_shaping(&router, &now)
+        };
+        assert!(about(&system)[0].contains("not enough storage") && about(&system).len() == 1);
+        system.storage_available = 5_000_000;
+        assert!(about(&system).is_empty());
+        let mut fast = now.clone();
+        let sqm = fast.packages.iter_mut().find(|p| p.name == "sqm").unwrap();
+        sqm.sections[0].options[1] = section("", "", &[("download", "500000")]).options.remove(0);
+        router.system = Some(system);
+        assert!(about_shaping(&router, &fast)[0].contains("more than about 150 Mbit/s"));
     }
 
     #[test]

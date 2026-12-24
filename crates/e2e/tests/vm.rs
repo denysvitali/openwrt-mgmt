@@ -401,12 +401,32 @@ fn wait_for_login(vm: &mut Vm, server: &FakeServer) -> TailscaleStatus {
     tailscale
 }
 
+/// Together with traffic shaping, which needs packages before it is tried.
 fn sets_up_tailscale(vm: &mut Vm, server: &FakeServer) {
+    let queue = [
+        ("enabled", "1"),
+        ("interface", "eth1"),
+        ("download", "50000"),
+        ("upload", "20000"),
+        ("qdisc", "cake"),
+        ("script", "piece_of_cake.qos"),
+        ("linklayer", "ethernet"),
+        ("overhead", "44"),
+    ];
     let with = Apply {
         revision: 4,
+        packages: vec![Package {
+            name: "sqm".into(),
+            sections: vec![section("queue", "mgxqueue", &queue)],
+        }],
         ..Default::default()
     };
+    vm.ok("! apk info -e sqm-scripts");
     server.desire(with_tailscale(with), true);
+    server.wait_for(INSTALL, |s| s.applied_revision == 4);
+    vm.ok("apk info -e sqm-scripts");
+    vm.eventually("tc qdisc show dev eth1 | grep 'cake .*bandwidth 20Mbit'");
+    vm.eventually("tc qdisc show dev ifb4eth1 | grep 'cake .*bandwidth 50Mbit'");
     assert!(!wait_for_login(vm, server).small);
     vm.ok("ls /etc/rc.d/S*tailscale");
 
@@ -416,6 +436,7 @@ fn sets_up_tailscale(vm: &mut Vm, server: &FakeServer) {
     };
     server.desire(without, true);
     server.wait_for(APPLY, |s| s.applied_revision == 5);
+    vm.eventually("! tc qdisc | grep cake");
     vm.eventually("! pidof tailscaled && ! ls /etc/rc.d/S*tailscale");
     vm.eventually("grep -x off /etc/openwrt-mgmt/tailscale");
 }

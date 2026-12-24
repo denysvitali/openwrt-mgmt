@@ -1026,6 +1026,68 @@ async fn the_routers_own_config_can_be_changed(db: PgPool) {
     agent.stop();
 }
 
+/// Has one package to offer.
+const APK: &str = r#"#!/bin/sh
+installed="${0%/bin/apk}/installed"
+case "$*" in
+"info -e sqm-scripts") [ -e "$installed" ] ;;
+*update) ;;
+*"add sqm-scripts") touch "$installed" ;;
+*) exit 1 ;;
+esac"#;
+const STORAGE: &str = r#"#!/bin/sh
+[ "$2 $3" != "system info" ] || echo '{"root": {"total": 20000, "avail": 9000}}'"#;
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn a_router_shapes_its_traffic(db: PgPool) {
+    let (server, ca) = setup(db.clone()).await;
+    let dir = router_dir(&ca, WIRELESS);
+    add_program(&dir, "apk", APK);
+    add_program(&dir, "ubus", STORAGE);
+    let (agent, id) = server.enroll(dir).await;
+    server
+        .wait(|all| all.iter().any(|d| d.summary.is_some()))
+        .await;
+    assert!(server.detail(id).await.can_shape);
+    let options = [
+        ("interface", "wan"),
+        ("download", "50000"),
+        ("upload", "10000"),
+        ("script", "piece_of_cake.qos"),
+    ];
+    let settings = DeviceSettings {
+        edits: vec![Edit {
+            action: Action::Add.into(),
+            package: "sqm".into(),
+            r#type: "queue".into(),
+            options: options.map(|(k, v)| option(k, v)).into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let path = format!("/api/devices/{id}/settings");
+    server.change(Method::PUT, &path, settings).await;
+    let set = async |protocol: &str| {
+        let query = format!("UPDATE device SET protocol_version = {protocol}");
+        let query = sqlx::AssertSqlSafe(query);
+        sqlx::query(query).execute(&db).await.unwrap();
+    };
+    // It would refuse this.
+    set("8").await;
+    let blocked = server.wait_for_config(id, ConfigState::Blocked).await;
+    assert!(blocked.config_message.contains("Update the agent"));
+    set("9").await;
+    server.wait_for_config(id, ConfigState::Changed).await;
+    server.apply(false).await;
+    server.wait_for_config(id, ConfigState::Unspecified).await;
+    assert!(agent.dir.path().join("installed").exists());
+    assert!(agent.config("sqm").contains("option download '50000'"));
+
+    server.go_back(id, 0, false).await;
+    server.wait_for_config(id, ConfigState::Changed).await;
+    assert!(!agent.config("sqm").contains("queue"));
+}
+
 /// As OpenWrt comes with it, but shorter, and with a port that is free here too.
 const UHTTPD: &str = "# Server configuration\nconfig uhttpd main\n\n\t# HTTP listen addresses, multiple allowed\n\tlist listen_http\t0.0.0.0:80\n\tlist listen_http\t[::]:80\n\n\tlist listen_https\t0.0.0.0:1\n\tlist listen_https\t[::]:1\n\n\t# Redirect HTTP requests to HTTPS if possible\n\toption redirect_https\t0\n\n\toption home\t\t/www\n\tlist lua_prefix\t\t\"/cgi-bin/luci=/usr/lib/lua/luci/sgi/uhttpd.lua\"\n#\toption realm\tOpenWrt\n\n\toption cert\t\t/etc/uhttpd.crt\n\toption key\t\t/etc/uhttpd.key\n\nconfig cert defaults\n\toption commonname\t'OpenWrt'\n";
 

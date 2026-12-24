@@ -211,7 +211,11 @@ fn check_edit(edit: &mut Edit, old: Option<&Edit>) -> Result<()> {
             }
         }
     }
-    let has = |name: &str| edit.options.iter().any(|o| o.name == name);
+    let has = |name: &str| {
+        edit.options
+            .iter()
+            .any(|o| o.name == name && o.value.is_some())
+    };
     if action == Action::Add {
         let needed: &[&str] = match edit.r#type.as_str() {
             "interface" => &["proto"],
@@ -222,6 +226,7 @@ fn check_edit(edit: &mut Edit, old: Option<&Edit>) -> Result<()> {
             "host" => &["mac", "ip"],
             "domain" => &["name", "ip"],
             "route" | "route6" => &["interface", "target"],
+            "queue" => &policy::QUEUE_NEEDS,
             _ => &[],
         };
         if let Some(name) = needed.iter().find(|n| !has(n)) {
@@ -256,6 +261,7 @@ fn is_valid(kind: &str, option: &str, value: &str) -> bool {
         matches!((parse(first), parse(last)), (Some(a), Some(b)) if 0 < a && a <= b)
     };
     match (kind, option) {
+        ("queue", _) => policy::is_valid_queue(option, value),
         (
             _,
             "enabled" | "disabled" | "masq" | "masq6" | "mtu_fix" | "syn_flood"
@@ -601,6 +607,17 @@ mod tests {
             let result = change(kind, name, &[options]);
             assert!(result.is_ok(), "{options:?} {result:?}");
         }
+        let shape = |speed| {
+            let options = [
+                ("interface", "eth0.2"),
+                ("download", speed),
+                ("upload", "900"),
+                ("script", "piece_of_cake.qos"),
+            ];
+            let options = options.map(|(k, v)| option(k, Some(v))).into();
+            checked(vec![edit(Action::Add, ("sqm", "queue"), "", options)])
+        };
+        assert!(shape("50000").is_ok() && shape("50").is_err());
         let twice = edit(
             Action::Change,
             LAN,

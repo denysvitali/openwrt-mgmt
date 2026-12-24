@@ -341,7 +341,13 @@ const STATES = {
 } as const;
 
 /** What is waiting to be applied, and what the site decides. */
-const EntryBadge = ({ entry, device }: { entry: Entry; device: Device }) => {
+export const EntryBadge = ({
+  entry,
+  device,
+}: {
+  entry: Entry;
+  device: Device;
+}) => {
   if (entry.fromSite)
     return (
       <Badge

@@ -7,7 +7,7 @@ use crate::fleet::{self, Change, Plan, Start};
 use crate::http::{Body, Error, Proto, Result, missing, refuse};
 use crate::orgs::check_name;
 use crate::own::Own;
-use crate::review::{review, room_for_tailscale};
+use crate::review::{about_shaping, review, room_for_tailscale};
 use crate::telemetry::Subject;
 use crate::vault::Vault;
 use crate::{
@@ -18,7 +18,6 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post, put};
 use axum::{Extension, Router};
-use openwrt_mgmt_proto::Message;
 use openwrt_mgmt_proto::portal::{
     ApplyRequest, ConfigState, DeviceDetail, DiffLine, EventKind, Metrics, Neighborhood,
     PlannedChange, Preview, Revision, RevisionState, Role, SaveSiteRequest, SiteDetail,
@@ -26,6 +25,7 @@ use openwrt_mgmt_proto::portal::{
 };
 use openwrt_mgmt_proto::settings::{DeviceSettings, Network, SiteSettings};
 use openwrt_mgmt_proto::v1::{Apply, Report, SystemLog};
+use openwrt_mgmt_proto::{Message, policy};
 use std::collections::HashMap;
 use std::time::Duration;
 use tokio::sync::oneshot;
@@ -312,6 +312,7 @@ pub async fn preview_of(app: &App, ids: &[i64]) -> Result<Proto<Preview>> {
                             .warnings
                             .extend(note.map(|n| n.unwrap_or_else(|e| e)));
                     }
+                    change.warnings.extend(about_shaping(&now, wanted));
                     if !site.blocked.is_empty() && plan.cannot_block() {
                         let note = "Blocked devices can still join here, until the agent of this \
                                     router is updated.";
@@ -418,6 +419,7 @@ pub struct LoadedDevice {
     pub report: Report,
     pub full_control: bool,
     pub all_wifi_options: bool,
+    pub can_shape: bool,
 }
 
 type DeviceRow = (i64, i64, Vec<u8>, Option<Vec<u8>>, Option<Vec<u8>>);
@@ -440,6 +442,7 @@ pub async fn load_device(app: &App, id: i64) -> Result<LoadedDevice> {
         report: app.0.online.report(id).or_else(stored).unwrap_or_default(),
         full_control: protocol >= fleet::FULL_CONTROL,
         all_wifi_options: protocol >= fleet::ALL_WIFI_OPTIONS,
+        can_shape: protocol >= i64::from(policy::FEATURES),
     })
 }
 
@@ -517,6 +520,7 @@ async fn device(
         settings: Some(settings),
         report: Some(report),
         full_control: device.full_control,
+        can_shape: device.can_shape,
         revisions: revisions.into_iter().map(revision).collect(),
         networks,
         lan_zone,

@@ -37,6 +37,7 @@ import {
 } from "./config";
 import { EntryList, type Field, save, type TabProps } from "./Edit";
 import { Ports } from "./Ports";
+import { Shaping } from "./Shaping";
 
 const PROTOCOLS: Record<string, string> = {
   static: "Fixed address",
@@ -305,6 +306,7 @@ export function Network(props: TabProps) {
           },
         ]}
       />
+      <Shaping {...props} />
       {report && <Ports report={report} />}
       <EntryList
         {...props}

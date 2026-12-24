@@ -422,8 +422,12 @@ fn fit_edit(edit: &Edit, old: &DeviceSettings, router: &Report) -> Option<Edit> 
         }
     }
     // Ports have other names on another model.
-    let ports = (edit.options.iter())
-        .filter(|o| edit.package == "network" && ["device", "ifname", "ports"].contains(&&*o.name));
+    let names: &[&str] = match &*edit.package {
+        "network" => &["device", "ifname", "ports"],
+        "sqm" => &["interface"],
+        _ => &[],
+    };
+    let ports = (edit.options.iter()).filter(|o| names.contains(&&*o.name));
     let mut devices = ports.flat_map(|o| match &o.value {
         Some(Value::Scalar(value)) => value.split_whitespace().collect(),
         Some(Value::List(list)) => list.values.iter().map(String::as_str).collect(),
@@ -538,6 +542,7 @@ mod tests {
             report,
             full_control: true,
             all_wifi_options: true,
+            can_shape: true,
         }
     }
 
@@ -591,6 +596,10 @@ mod tests {
         );
         gone.origin = vec![2; 32];
         gone.label = "Allow-Tuesday".into();
+        let shaping = |name: &str, device| {
+            let options = [("interface", device), ("download", "50000")];
+            edit(Action::Add, ("sqm", "queue"), name, &options)
+        };
         let settings = DeviceSettings {
             access_point: true,
             left_out_wifi: vec![4],
@@ -617,6 +626,8 @@ mod tests {
                     &[("proto", "none"), ("device", "eth4")],
                 ),
                 edit(Action::Remove, INTERFACE, "nothere", &[]),
+                shaping("mgx00000004", "eth1"),
+                shaping("mgx00000005", "eth4"),
             ],
             radios: ["radio0", "radio1"]
                 .map(|name| Radio {
@@ -643,7 +654,8 @@ mod tests {
         let (new, place) = take_over(&loaded(settings, old), &router);
         assert!(new.access_point && new.left_out_wifi == [4]);
         let kept: Vec<&str> = new.edits.iter().map(|e| e.name.as_str()).collect();
-        assert_eq!(kept, ["mgx00000001", "mgx00000002", "lan", "cams"]);
+        let all = ["mgx00000001", "mgx00000002", "lan", "cams", "mgx00000004"];
+        assert_eq!(kept, all);
         assert_eq!(new.edits[0], ping_edit);
         // The one there is, although it had another name.
         let system = edits::sections(&router, "system").next().unwrap();
@@ -657,6 +669,7 @@ mod tests {
             [
                 "The change to Allow-Tuesday (firewall, rule)",
                 "The change to modem (network, interface)",
+                "The change to mgx00000005 (sqm, queue)",
                 "Channel and power of its radio radio1, 6g",
                 "What its network modem is for, as there is none",
                 "The network on its port lan9, as there is none",

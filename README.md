@@ -169,6 +169,10 @@ takes 4 MB of flash and about 15 MB of memory. With less than 6.3 MB of free sto
 after each restart. Use an auth key, or log in with the link that shows up after applying. If the router loses this server because of it, it turns
 Tailscale off again.
 
+Traffic shaping, under "Network" of a router, keeps calls from lagging while someone else uses all of the line. It takes two numbers, a bit below what a
+speed test shows. The router first installs `sqm-scripts` from OpenWrt, for which it needs about 4.5 MB of free storage, as half of that stays free for
+agent updates. The package stays when you turn shaping off. To get rid of it, use `apk del sqm-scripts` on the router.
+
 ## Notifications
 
 Under Settings, an admin of an organization can choose where to send messages: a topic of ntfy, a channel in Slack or Discord, or any program that

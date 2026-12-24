@@ -15,6 +15,7 @@ use openwrt_mgmt_proto::Message;
 use openwrt_mgmt_proto::portal::EventKind;
 use openwrt_mgmt_proto::settings::{DeviceSettings, SiteSettings};
 use openwrt_mgmt_proto::v1::{Apply, Confirm, Report, Status, server_message::Body};
+use openwrt_mgmt_proto::{Message, policy};
 use ring::hmac;
 use sqlx::AssertSqlSafe;
 use std::collections::HashMap;
@@ -31,6 +32,7 @@ pub const FULL_CONTROL: i64 = 3;
 pub const ALL_WIFI_OPTIONS: i64 = 5;
 /// Agents before this version refuse `macfilter`.
 const BLOCKING: i64 = 8;
+const NO_FEATURES: &str = "Update the agent on this router, it cannot shape traffic yet";
 const TOO_OLD: &str = "Update the agent on this router to configure it";
 const ONLY_MONITOR: &str =
     "This router only allows monitoring. Only someone on the router itself can change that.";
@@ -62,6 +64,13 @@ pub struct Row {
     done_config: Option<Vec<u8>>,
     /// The router just said that the last one works.
     confirming: bool,
+}
+
+impl Row {
+    /// The agent installs what some config needs, see `policy::Feature`.
+    fn has_features(&self) -> bool {
+        self.protocol_version >= i64::from(policy::FEATURES)
+    }
 }
 
 /// What a router should have, compared to what it has.
@@ -315,6 +324,9 @@ fn plan(
         let mut packages = render::render(site, &settings, inventory, &current.packages, gateways)?;
         if !new_agent && edits::needs_new_agent(&packages, None) {
             return Err(TOO_OLD.into());
+        }
+        if !device.has_features() && !policy::features(&packages).is_empty() {
+            return Err(NO_FEATURES.into());
         }
         for (since, options) in [
             (ALL_WIFI_OPTIONS, &["bridge_isolate"][..]),
