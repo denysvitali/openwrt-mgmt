@@ -91,11 +91,11 @@ function Place({
   onClose: () => void;
   children: ReactNode;
 }) {
-  const [chosen, setChosen] = useState(choices[0]?.value ?? "");
-  // What was chosen may be back online by now.
-  const target = BigInt(
-    choices.find((c) => c.value === chosen)?.value ?? choices[0]?.value ?? 0,
+  const [chosen, setChosen] = useState(
+    choices.length === 1 ? choices[0]?.value : undefined,
   );
+  // What was chosen may be back online by now. Never take another one instead.
+  const target = BigInt(choices.find((c) => c.value === chosen)?.value ?? 0);
   const { data, error } = useLoad(
     async () => ({
       target,
@@ -110,7 +110,8 @@ function Place({
       save={save}
       act={act}
       action={async () => {
-        if (!target) throw new Error(nothing);
+        if (!target)
+          throw new Error(choices.length === 0 ? nothing : "Choose one first");
         await api.take(device.id, how, target);
       }}
       onClose={onClose}
@@ -121,9 +122,13 @@ function Place({
       ) : (
         <NativeSelect
           label={label}
-          value={String(target)}
+          required
+          value={target ? String(target) : ""}
           onChange={(e) => setChosen(e.target.value)}
-          data={choices}
+          data={[
+            { value: "", label: "Choose one", disabled: true },
+            ...choices,
+          ]}
         />
       )}
       <Text size="sm">{children}</Text>

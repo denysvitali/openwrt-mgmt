@@ -188,7 +188,7 @@ if the network devices in it exist. The rest is listed, as is what was set up on
 The old one has to be offline, or two routers could have the same addresses. It goes to the archive: `archived_at` is set and `approved` is not,
 so that nothing counts on it anymore, also on an older server. It keeps its events, outages and measurements, and cannot connect: with its old config,
 it would do the same job as the new one. Moving to another site drops what refers to networks and Wi-Fi of the old site by number.
-Neither works while a change is on its way, or may still go back.
+Neither works while a change is on its way to the router, or may still go back on it. Whether the broken one still had to go back does not matter.
 
 ### Tailscale
 

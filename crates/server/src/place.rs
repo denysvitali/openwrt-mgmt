@@ -106,7 +106,8 @@ async fn replace(
 
 async fn replace_by(app: &App, org: i64, actor: &str, id: i64, old: i64) -> Result<()> {
     let takeover = plan_replace(app, org, id, old).await?;
-    rollout::check_decided(app, org, &[id, old]).await?;
+    // Not of the old one: if it broke before it could go back, it never will.
+    rollout::check_decided(app, org, &[id]).await?;
     let mut tx = app.0.db.begin().await?;
     let moves = takeover.new.site != takeover.old.site;
     prepare(&mut tx, id, moves).await?;
@@ -718,6 +719,14 @@ mod tests {
         let count = "SELECT count(*) FROM event";
         assert_eq!(find(count).await, 0);
 
+        // It broke while its last change was about to go back.
+        let undone = "INSERT INTO rollout (id, org_id, held, works_since, undone_by)
+            SELECT 7, org_id, false, now(), 'ann' FROM device WHERE id = $1";
+        sqlx::query(undone).bind(old).execute(&db).await.unwrap();
+        let applied = "INSERT INTO revision (org_id, device_id, number, rollout, first, state, overwrite, config)
+            SELECT org_id, id, 1, 7, true, 'applied', false, '' FROM device WHERE id = $1";
+        sqlx::query(applied).bind(old).execute(&db).await.unwrap();
+        assert!(!why(rollout::check_decided(&app, org, &[old]).await).is_empty());
         assert_eq!(why(replace_with(old).await), "");
         assert_eq!(
             load_device(&app, new).await.map(|d| d.site).ok(),
