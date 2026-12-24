@@ -101,6 +101,15 @@ curl -H "Authorization: Bearer owm_..." -H "Accept: application/json" https://mg
 curl -H "Authorization: Bearer owm_..." -H "Content-Type: application/json" -d '{"name": "Office"}' https://mgmt.example.com/api/sites
 ```
 
+The second one answers with the new site and its `id`. If something is refused, the status is 4xx and the body says why. For an image of OpenWrt that has the
+agent, make a token for many routers, here or in the settings of the site. The answer has a `config`, which belongs into the image as
+`/etc/config/openwrt-mgmt`. Each router then asks to join, and you approve it. `GET /api/tokens` lists the tokens, and `DELETE /api/tokens/<id>` revokes one.
+
+```sh
+curl -H "Authorization: Bearer owm_..." -H "Accept: application/json" -H "Content-Type: application/json" \
+  -d '{"name": "Image for shops", "days": 90, "maxRouters": 50}' https://mgmt.example.com/api/sites/1/token | jq -r .config
+```
+
 [portal.proto](proto/openwrt_mgmt/portal/v1/portal.proto) lists all requests. JSON follows the usual rules for protobuf: names in
 camelCase, and 64-bit numbers as strings.
 

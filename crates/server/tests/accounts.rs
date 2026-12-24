@@ -11,7 +11,7 @@ use base64::prelude::BASE64_URL_SAFE_NO_PAD as BASE64;
 use http_body_util::BodyExt;
 use openwrt_mgmt_proto::Message;
 use openwrt_mgmt_proto::portal::{
-    EventKind, Events, Members, Overview, Role, SaveMemberRequest, Session,
+    EventKind, Events, Members, Overview, Role, SaveMemberRequest, Session, Tokens,
 };
 use openwrt_mgmt_server::{App, Config, MIGRATOR, Provider, router};
 use serde_json::{Value, json};
@@ -407,7 +407,9 @@ async fn orgs_cannot_reach_each_other(db: PgPool) {
          INSERT INTO blueprint (org_id, name) VALUES ({ours}, 'Shared'), ({theirs}, 'Shared');
          INSERT INTO awaited_client (device_id, mac, wifi) SELECT id, 'x', true FROM device;
          INSERT INTO api_key (org_id, sha256, name, role, created_by)
-             VALUES ({ours}, 'x', 'ours', 'viewer', '');"
+             VALUES ({ours}, 'x', 'ours', 'viewer', '');
+         INSERT INTO enrollment_token (sha256, org_id, site_id, expires_at, name)
+             SELECT id::text::bytea, org_id, id, now() + interval '1 day', 'Image' FROM site;"
     )))
     .execute(&db)
     .await
@@ -422,6 +424,8 @@ async fn orgs_cannot_reach_each_other(db: PgPool) {
     let blueprint = one(&query).await;
     let ann_id = one("SELECT id FROM account WHERE email = 'ann@example.com'").await;
     let key = one("SELECT id FROM api_key").await;
+    let query = format!("SELECT id FROM enrollment_token WHERE org_id = {ours}");
+    let token = one(&query).await;
     let invitation = one("SELECT id FROM invitation WHERE email = 'open@example.com'").await;
     let state = async || -> String {
         sqlx::query_scalar(
@@ -464,12 +468,19 @@ async fn orgs_cannot_reach_each_other(db: PgPool) {
     assert!(text.contains("org=\"Theirs\"") && !text.contains("org=\"Ours\""));
     assert!(!text.contains(&format!("{{id=\"{device}\"")));
     assert_eq!(metrics(ours).await.0, StatusCode::FORBIDDEN);
+    let tokens = server.send(Method::GET, "/api/tokens", &eve, theirs, ());
+    let tokens: Tokens = decode(tokens.await).await;
+    assert_eq!(tokens.tokens.len(), 1);
+    assert_ne!(tokens.tokens[0].id, token);
+    let revoke = format!("/api/tokens/{token}");
+    let revoke = server.send(Method::DELETE, &revoke, &eve, theirs, ()).await;
+    assert_eq!(revoke.status(), StatusCode::NOT_FOUND);
     // Inviting her was an event there, and one in the other org.
     let events = server.send(Method::GET, "/api/events", &eve, theirs, ());
     let events: Events = decode(events.await).await;
     assert_eq!(events.events.len(), 2, "{events:?}");
     assert!(events.events.iter().all(|e| !e.detail.contains("ann")));
-    for path in ["/api/events", "/api/outages/24"] {
+    for path in ["/api/events", "/api/outages/24", "/api/tokens"] {
         let peek = server.send(Method::GET, path, &eve, ours, ()).await;
         assert_eq!(peek.status(), StatusCode::FORBIDDEN);
     }
@@ -554,7 +565,7 @@ async fn orgs_cannot_reach_each_other(db: PgPool) {
 #[sqlx::test(migrator = "MIGRATOR")]
 async fn every_change_leaves_an_event_in_its_org(db: PgPool) {
     use openwrt_mgmt_proto::portal::{
-        AddBlueprintRequest, AddSiteRequest, ApplyRequest, CopySettingsRequest,
+        AddBlueprintRequest, AddSiteRequest, AddTokenRequest, ApplyRequest, CopySettingsRequest,
         CreateApiKeyRequest, FollowRequest, ImportRequest, JoinBlueprintRequest, Preview,
         RestoreRequest, SaveOrgRequest, SaveSiteRequest, SaveWebhookRequest, Window,
         apply_request::Item,
@@ -737,6 +748,18 @@ async fn every_change_leaves_an_event_in_its_org(db: PgPool) {
     )
     .await;
     let path = |of: &str, what: &str| format!("{of}/{what}");
+    let token = AddTokenRequest {
+        name: "Image".into(),
+        days: 30,
+        max_routers: 5,
+    };
+    let token = token.encode_to_vec();
+    ann(post(), &path(&site, "token"), token, EventKind::TokenAdded).await;
+    let path_of = format!(
+        "/api/tokens/{}",
+        id_of("SELECT id FROM enrollment_token").await
+    );
+    ann(delete(), &path_of, none(), EventKind::TokenRemoved).await;
     for (method, what, kind) in [
         (post(), "token", EventKind::TokenAdded),
         (delete(), "auto-update", EventKind::AutoUpdateOff),
@@ -1148,11 +1171,33 @@ async fn api_keys_do_what_they_may(db: PgPool) {
 
     // Without an Origin, which only browsers send, and without naming the org.
     let site = json!({ "name": "Zürich" });
-    let ok = StatusCode::NO_CONTENT;
-    let added = server
+    let (status, added) = server
         .program(&editor, Method::POST, "/api/sites", site.clone())
         .await;
-    assert_eq!(added.0, ok);
+    assert_eq!(status, StatusCode::OK);
+    let added: Value = serde_json::from_str(&added).unwrap();
+    let (status, why) = server
+        .program(&editor, Method::POST, "/api/sites", site.clone())
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(why, "There is a site with this name already");
+    // Everything for an image of routers that join by themselves.
+    let path = format!("/api/sites/{}/token", added["id"].as_str().unwrap());
+    let nameless = json!({ "days": 30 });
+    let (status, _) = server.program(&editor, Method::POST, &path, nameless).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let image = json!({ "name": "Image", "days": 30, "maxRouters": 20 });
+    let (_, token) = server.program(&editor, Method::POST, &path, image).await;
+    let token: Value = serde_json::from_str(&token).unwrap();
+    let line = format!("option token '{}'", token["token"].as_str().unwrap());
+    let config = token["config"].as_str().unwrap();
+    assert!(config.contains(&line) && config.contains("option enabled '1'"));
+    let (_, tokens) = server
+        .program(&viewer, Method::GET, "/api/tokens", json!(null))
+        .await;
+    assert!(!tokens.contains(token["token"].as_str().unwrap()));
+    let tokens: Value = serde_json::from_str(&tokens).unwrap();
+    assert_eq!(tokens["tokens"][0]["maxRouters"], 20);
     let (_, overview) = server
         .program(&viewer, Method::GET, "/api/overview", json!(null))
         .await;

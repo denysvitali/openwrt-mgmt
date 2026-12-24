@@ -488,16 +488,51 @@ message WifiLink {
   uint64 upload_bitrate = 8;
 }
 
-// POST /api/sites
+// POST /api/sites. The answer is a Site, or 409 if there is one with this name.
 message AddSiteRequest {
   string name = 1;
 }
 
-// Response of POST /api/sites/{id}/token
+// POST /api/sites/{id}/token. Without anything in here, it is for a router that is
+// set up now: good for an hour, and gone if one that used it is removed.
+message AddTokenRequest {
+  // For one that is good for longer.
+  string name = 1;
+  // Up to 366.
+  uint32 days = 2;
+  // How many routers may join with it, 0 for any number.
+  uint32 max_routers = 3;
+}
+
+// Shown only this once.
 message EnrollmentToken {
   string token = 1;
   // What the agent connects to.
   string url = 2;
+  // For an image that has the agent: its file /etc/config/openwrt-mgmt. Routers
+  // that start with it ask to join.
+  string config = 3;
+}
+
+// GET /api/tokens: those that are still good, the newest first.
+// DELETE /api/tokens/{id} revokes one. Routers that joined with it stay.
+message Tokens {
+  repeated Token tokens = 1;
+}
+
+message Token {
+  int64 id = 1;
+  int64 site_id = 2;
+  // Empty for those that are good for an hour.
+  string name = 3;
+  string created_by = 4;
+  // Unix time.
+  int64 created_at = 5;
+  int64 expires_at = 6;
+  // 0 for any number.
+  uint32 max_routers = 7;
+  // How many joined with it, also if they were removed since.
+  uint32 routers = 8;
 }
 
 // GET /api/sites/{id}
@@ -925,7 +960,7 @@ enum EventKind {
   EVENT_KIND_SITE_ADDED = 30;
   EVENT_KIND_SITE_REMOVED = 31;
   EVENT_KIND_SITE_SAVED = 32;
-  // Made a token to add routers.
+  // Made a token to add routers. The detail is its name, if it has one.
   EVENT_KIND_TOKEN_ADDED = 33;
   EVENT_KIND_AUTO_UPDATE_ON = 34;
   EVENT_KIND_AUTO_UPDATE_OFF = 35;
@@ -940,6 +975,8 @@ enum EventKind {
   EVENT_KIND_BLUEPRINT_FOLLOWED = 41;
   EVENT_KIND_WINDOW_SAVED = 42;
   EVENT_KIND_WINDOW_REMOVED = 43;
+  // Revoked the token in the detail, or one that is good for an hour.
+  EVENT_KIND_TOKEN_REMOVED = 44;
 
   // About a blueprint. The detail says how many sites have it.
   EVENT_KIND_BLUEPRINT_ADDED = 50;

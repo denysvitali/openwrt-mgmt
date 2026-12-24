@@ -1,14 +1,14 @@
 //! The portal's files and the API behind it.
 
-use crate::auth::{self, Access, DeviceId, SiteId};
+use crate::auth::{self, Access, DeviceId};
 use crate::device::Event;
 use crate::events::{self, About};
 use crate::fleet;
 use crate::glance::{self, Glance};
-use crate::http::{self, Body, Proto, Result, refuse};
+use crate::http::{self, Body, Error, Proto, Result, refuse};
 use crate::{
     App, awaited, blueprint, cables, clients, config, daily, firmware, hex, metrics, oidc, orgs,
-    outages, place, random, rollout, silent, updates, webhook, window,
+    outages, place, rollout, silent, tokens, updates, webhook, window,
 };
 use axum::Extension;
 use axum::Router;
@@ -18,8 +18,7 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use openwrt_mgmt_proto::portal::{
-    AddSiteRequest, AgentUpdate, ArchivedDevice, Blueprint, Device, EnrollmentToken, EventKind,
-    Overview, Site,
+    AddSiteRequest, AgentUpdate, ArchivedDevice, Blueprint, Device, EventKind, Overview, Site,
 };
 use ring::digest;
 use std::collections::HashMap;
@@ -57,7 +56,6 @@ pub fn routes(app: App) -> Router<App> {
         .route("/api/devices/{id}", delete(remove))
         .route("/api/devices/{id}/approve", post(approve))
         .route("/api/sites", post(add_site))
-        .route("/api/sites/{id}/token", post(add_token))
         .merge(blueprint::routes())
         .merge(clients::routes())
         .merge(config::routes())
@@ -67,6 +65,7 @@ pub fn routes(app: App) -> Router<App> {
         .merge(orgs::org_routes())
         .merge(outages::routes())
         .merge(place::routes())
+        .merge(tokens::routes())
         .merge(webhook::routes())
         .merge(window::routes())
         .layer(middleware::from_fn_with_state(
@@ -323,14 +322,7 @@ async fn remove(
     let mut tx = app.0.db.begin().await?;
     let kind = EventKind::Removed;
     events::record(&mut tx, About::Device(id), kind, &access.actor.name, "").await?;
-    // Its token has to go as well, or the router would be back at once.
-    sqlx::query(
-        "WITH removed AS (DELETE FROM device WHERE id = $1 RETURNING enrollment_token)
-         DELETE FROM enrollment_token WHERE sha256 IN (SELECT enrollment_token FROM removed)",
-    )
-    .bind(id)
-    .execute(&mut *tx)
-    .await?;
+    tokens::remove_router(&mut tx, id).await?;
     fleet::drop_orphans(&mut *tx).await?;
     tx.commit().await?;
     app.0.online.disconnect(id);
@@ -341,54 +333,38 @@ async fn add_site(
     State(app): State<App>,
     Extension(access): Extension<Access>,
     Body(request): Body<AddSiteRequest>,
-) -> Result<StatusCode> {
+) -> Result<Proto<Site>> {
+    let name = orgs::check_name(&request.name)?;
     let mut tx = app.0.db.begin().await?;
-    let added: Option<i64> = sqlx::query_scalar(
-        "INSERT INTO site (org_id, name) SELECT $1, $2
-         WHERE (SELECT count(*) FROM site WHERE org_id = $1) < $3 ON CONFLICT DO NOTHING
-         RETURNING id",
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM site WHERE org_id = $1")
+        .bind(access.org)
+        .fetch_one(&mut *tx)
+        .await?;
+    if count >= MAX_SITES {
+        return Err(refuse(format!(
+            "An organization can have {MAX_SITES} sites"
+        )));
+    }
+    let added: Option<(i64, bool)> = sqlx::query_as(
+        "INSERT INTO site (org_id, name) VALUES ($1, $2) ON CONFLICT DO NOTHING
+         RETURNING id, auto_update",
     )
     .bind(access.org)
-    .bind(orgs::check_name(&request.name)?)
-    .bind(MAX_SITES)
+    .bind(name)
     .fetch_optional(&mut *tx)
     .await?;
-    if let Some(id) = added {
-        let kind = EventKind::SiteAdded;
-        events::record(&mut tx, About::Site(id), kind, &access.actor.name, "").await?;
-    }
+    let (id, auto_update) = added.ok_or(Error::Refused(
+        StatusCode::CONFLICT,
+        "There is a site with this name already".into(),
+    ))?;
+    let kind = EventKind::SiteAdded;
+    events::record(&mut tx, About::Site(id), kind, &access.actor.name, "").await?;
     tx.commit().await?;
-    Ok(StatusCode::NO_CONTENT)
-}
-
-async fn add_token(
-    State(app): State<App>,
-    Extension(access): Extension<Access>,
-    SiteId(site): SiteId,
-) -> Result<Proto<EnrollmentToken>> {
-    let token = hex(&random::<20>());
-    sqlx::query("DELETE FROM enrollment_token WHERE expires_at < now()")
-        .execute(&app.0.db)
-        .await?;
-    let mut tx = app.0.db.begin().await?;
-    let added = sqlx::query(
-        "INSERT INTO enrollment_token (sha256, org_id, site_id, expires_at)
-         SELECT $1, org_id, id, now() + interval '1 hour' FROM site WHERE id = $2",
-    )
-    .bind(auth::hash(&token))
-    .bind(site)
-    .execute(&mut *tx)
-    .await?;
-    if added.rows_affected() == 0 {
-        return Err(refuse("This site does not exist"));
-    }
-    let kind = EventKind::TokenAdded;
-    events::record(&mut tx, About::Site(site), kind, &access.actor.name, "").await?;
-    tx.commit().await?;
-    let host = app.0.origin.trim_start_matches("https://");
-    Ok(Proto(EnrollmentToken {
-        token,
-        url: format!("wss://{host}/agent"),
+    Ok(Proto(Site {
+        id,
+        name: name.into(),
+        auto_update,
+        ..Default::default()
     }))
 }
 

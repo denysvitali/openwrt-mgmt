@@ -37,6 +37,7 @@ mod rollout;
 mod samples;
 mod silent;
 mod telemetry;
+mod tokens;
 mod updates;
 mod vault;
 mod webhook;

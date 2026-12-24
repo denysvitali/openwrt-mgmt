@@ -68,7 +68,9 @@ Changes are additive. The agent reports its protocol version, and the server mus
 ### Identity: device keys, not mTLS
 
 1. The agent generates an Ed25519 key on first start. The private key never leaves the router.
-2. Enrollment sends the public key with a short-lived, single-site token. An admin approves the device.
+2. Enrollment sends the public key with a single-site token. An admin approves the device.
+   The token is good for an hour, or has a name and limits (`tokens.rs`): for prepared images, up to a year and so many routers. It lies on many
+   routers, so someone will read it, and can only ask to join with it. A router that was removed cannot use the same one again.
 3. On each connect the agent signs a server nonce plus the server hostname, so another server cannot pass the answer on.
 
 The server runs behind a reverse proxy that terminates TLS. It runs as one instance, because it keeps the live connections in memory.

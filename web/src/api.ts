@@ -9,6 +9,7 @@ import { SystemLogSchema } from "../gen/openwrt_mgmt/agent/v1/agent_pb";
 import {
   AddBlueprintRequestSchema,
   AddSiteRequestSchema,
+  AddTokenRequestSchema,
   ApiKeysSchema,
   ApplyRequestSchema,
   BlueprintDetailSchema,
@@ -46,6 +47,7 @@ import {
   SaveWebhookRequestSchema,
   SessionSchema,
   SiteDetailSchema,
+  TokensSchema,
   TrafficSchema,
   WebhookSchema,
   WindowSchema,
@@ -126,8 +128,24 @@ export const addSite = (name: string) =>
     toBinary(AddSiteRequestSchema, create(AddSiteRequestSchema, { name })),
   );
 
-export const addToken = async (site: bigint) =>
-  read(EnrollmentTokenSchema, await send("POST", `sites/${site}/token`));
+/** For one router within the next hour, or for several with a name and limits. */
+export const addToken = async (
+  site: bigint,
+  limits: { name?: string; days?: number; maxRouters?: number } = {},
+) =>
+  read(
+    EnrollmentTokenSchema,
+    await send(
+      "POST",
+      `sites/${site}/token`,
+      toBinary(AddTokenRequestSchema, create(AddTokenRequestSchema, limits)),
+    ),
+  );
+
+export const tokens = async () =>
+  read(TokensSchema, await send("GET", "tokens"));
+
+export const removeToken = (id: bigint) => send("DELETE", `tokens/${id}`);
 
 export const site = async (id: bigint) =>
   read(SiteDetailSchema, await send("GET", `sites/${id}`));

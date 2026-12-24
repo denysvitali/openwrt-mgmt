@@ -256,10 +256,14 @@ async fn greet(app: &App, socket: &mut WebSocket) -> Result<Option<(Known, Statu
     let token = digest::digest(&digest::SHA256, hello.enrollment_token.as_bytes());
     let mut tx = app.0.db.begin().await?;
     let added: Option<i64> = sqlx::query_scalar(
-        "INSERT INTO device (org_id, site_id, public_key, enrollment_token, hostname)
-         SELECT org_id, site_id, $2, sha256, $4 FROM enrollment_token
-         WHERE sha256 = $1 AND expires_at > now() AND $3 >
-             (SELECT count(*) FROM device WHERE device.org_id = enrollment_token.org_id)
+        "WITH used AS (UPDATE enrollment_token t SET routers = routers + 1
+             WHERE sha256 = $1 AND expires_at > now()
+             AND (max_routers IS NULL OR routers < max_routers)
+             AND $3 > (SELECT count(*) FROM device WHERE device.org_id = t.org_id)
+             AND NOT EXISTS (SELECT FROM refused_key WHERE token = $1 AND public_key = $2)
+             RETURNING org_id, site_id, sha256)
+         INSERT INTO device (org_id, site_id, public_key, enrollment_token, hostname)
+         SELECT org_id, site_id, $2, sha256, $4 FROM used
          ON CONFLICT (public_key) DO NOTHING RETURNING id",
     )
     .bind(token.as_ref())
@@ -879,6 +883,10 @@ mod tests {
 
     /// Connects like an agent does, and does not wait for the answer.
     fn say_hello(server: SocketAddr, key: &Ed25519KeyPair, status: Status) -> Client {
+        join(server, key, status, "")
+    }
+
+    fn join(server: SocketAddr, key: &Ed25519KeyPair, status: Status, token: &str) -> Client {
         let stream = TcpStream::connect(server).unwrap();
         let (mut client, _) = tungstenite::client(format!("ws://{server}/agent"), stream).unwrap();
         let Some(server_message::Body::Challenge(challenge)) = hear(&mut client) else {
@@ -889,6 +897,7 @@ mod tests {
             public_key: key.public_key().as_ref().into(),
             signature: key.sign(&content).as_ref().into(),
             status: Some(status),
+            enrollment_token: token.into(),
             ..Default::default()
         };
         tell(&mut client, agent_message::Body::Hello(hello));
@@ -927,6 +936,56 @@ mod tests {
         let query = "SELECT count(*) FROM writes WHERE device = $1";
         let query = sqlx::query_scalar(query).bind(device);
         query.fetch_one(db).await.unwrap()
+    }
+
+    #[sqlx::test]
+    async fn a_token_is_only_good_for_so_many_routers(db: sqlx::PgPool) {
+        let server = run_server(&db).await;
+        let add = async |token: &str, name: &str, max: Option<i32>| {
+            let query = "INSERT INTO enrollment_token (sha256, org_id, site_id, expires_at, name, max_routers)
+                SELECT $1, org_id, id, now() + interval '1 hour', $2, $3 FROM site";
+            let query = sqlx::query(query).bind(crate::auth::hash(token));
+            query.bind(name).bind(max).execute(&db).await.unwrap();
+        };
+        let key = || {
+            let key = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap();
+            Arc::new(Ed25519KeyPair::from_pkcs8(key.as_ref()).unwrap())
+        };
+        let gets_in = async |key: &Arc<Ed25519KeyPair>, token: &'static str| {
+            let key = key.clone();
+            let answer = spawn_blocking(move || {
+                let mut client = join(server, &key, Status::default(), token);
+                hear(&mut client)
+            });
+            answer.await.unwrap().is_some()
+        };
+        // As an admin does it, who does not want this router.
+        let remove = async |key: &Arc<Ed25519KeyPair>| {
+            let query = "SELECT id FROM device WHERE public_key = $1";
+            let query = sqlx::query_scalar(query).bind(key.public_key().as_ref());
+            let id: i64 = query.fetch_one(&db).await.unwrap();
+            let mut db = db.acquire().await.unwrap();
+            crate::tokens::remove_router(&mut db, id).await.unwrap();
+        };
+
+        add("image", "Image", Some(2)).await;
+        let [first, second, third] = [key(), key(), key()];
+        assert!(gets_in(&first, "image").await);
+        // Known by its key from now on.
+        assert!(gets_in(&first, "image").await);
+        assert!(gets_in(&second, "image").await);
+        assert!(!gets_in(&third, "image").await);
+        remove(&first).await;
+        let more = "UPDATE enrollment_token SET max_routers = NULL";
+        sqlx::query(more).execute(&db).await.unwrap();
+        assert!(!gets_in(&first, "image").await, "it was removed");
+        assert!(gets_in(&third, "image").await, "the others still can");
+
+        // For a single router, it is gone as well. That one may try again with another one.
+        add("now", "", None).await;
+        assert!(gets_in(&first, "now").await);
+        remove(&first).await;
+        assert!(!gets_in(&key(), "now").await);
     }
 
     #[sqlx::test]

@@ -163,7 +163,7 @@ export function Sites({
         </Section>
       )}
       {adding === "site" && (
-        <AddSite sites={sites} act={act} onClose={() => setAdding(undefined)} />
+        <AddSite act={act} onClose={() => setAdding(undefined)} />
       )}
       {adding === "blueprint" && (
         <AddBlueprint
@@ -218,27 +218,14 @@ export function Health({ devices }: { devices: Device[] }) {
   );
 }
 
-function AddSite({
-  sites,
-  act,
-  onClose,
-}: {
-  sites: Site[];
-  act: Act;
-  onClose: () => void;
-}) {
+function AddSite({ act, onClose }: { act: Act; onClose: () => void }) {
   const [name, setName] = useState("");
   return (
     <FormDialog
       title="Add site"
       save="Add site"
       act={act}
-      action={async () => {
-        // The server ignores a name it already has, without an error.
-        if (sites.some((s) => s.name === name.trim()))
-          throw new Error("You already have a site with this name");
-        await api.addSite(name.trim());
-      }}
+      action={() => api.addSite(name.trim())}
       onClose={onClose}
       onSaved={onClose}
     >

@@ -62,6 +62,7 @@ import { Outages } from "./Outages";
 import { Rollout } from "./Rollout";
 import { Shared } from "./Shared";
 import { Health } from "./Sites";
+import { TokenSection } from "./Tokens";
 import {
   CanEdit,
   type Column,
@@ -289,6 +290,7 @@ export function Site({
             )}
             <Updates site={site} rollingAgent={rollingAgent} act={act} />
             <WindowSection site={site} act={act} />
+            <TokenSection site={site} act={act} />
           </>
         );
       default:
