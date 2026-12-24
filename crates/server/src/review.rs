@@ -12,7 +12,9 @@ use crate::render::{
 };
 use openwrt_mgmt_proto::settings::{Band, DeviceSettings, SiteSettings};
 use openwrt_mgmt_proto::v1::{Apply, Https, Report, Section, Tailscale};
-use openwrt_mgmt_proto::{TAILSCALE_IMAGE, TAILSCALE_MEMORY, TAILSCALE_STORAGE, policy};
+use openwrt_mgmt_proto::{
+    STORAGE_FOR_UPDATES, TAILSCALE_IMAGE, TAILSCALE_MEMORY, TAILSCALE_STORAGE, policy,
+};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Default)]
@@ -969,7 +971,8 @@ pub fn about_software(router: &Report, wanted: &Apply) -> Vec<String> {
     let mut missing = policy::features(&wanted.packages);
     missing.retain(|f| !is_there(f.package()));
     let needed: u64 = missing.iter().map(|f| f.storage()).sum();
-    if system.storage_total > 0 && system.storage_available < needed {
+    let needed = needed + STORAGE_FOR_UPDATES;
+    if !missing.is_empty() && system.storage_total > 0 && system.storage_available < needed {
         let missing: Vec<_> = missing.iter().map(|f| f.package()).collect();
         notes.push(format!(
             "There is not enough storage left on this router for {}, so it will refuse this.",
@@ -1342,7 +1345,8 @@ mod tests {
         let mut system = System {
             processor: "Qualcomm Atheros QCA9558 ver 1 rev 0".into(),
             storage_total: 9_000_000,
-            storage_available: 1_000_000,
+            // Enough for it, but not for an update of the agent after that.
+            storage_available: 4_000_000,
             ..Default::default()
         };
         let about = |system: &System| {

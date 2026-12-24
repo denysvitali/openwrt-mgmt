@@ -16,7 +16,7 @@ use crate::report::{read, run as output_of};
 use crate::system::{free_memory, free_storage, total_memory};
 use crate::tailscale::{COMMAND_TIMEOUT, INSTALL_TIMEOUT, execute};
 use crate::upgrade::{Source, hash_of};
-use openwrt_mgmt_proto::{TAILSCALE_IMAGE, TAILSCALE_MEMORY, parse_version};
+use openwrt_mgmt_proto::{STORAGE_FOR_UPDATES, TAILSCALE_IMAGE, TAILSCALE_MEMORY, parse_version};
 use serde_json::json;
 use std::error::Error;
 use std::fs::{self, DirBuilder, File};
@@ -56,9 +56,6 @@ const MEMORY_TO_RUN: u64 = 22 * MB;
 const STORAGE_FOR_MODULES: u64 = MB;
 /// About what an image takes. Its real size decides where it goes.
 const IMAGE_SIZE: u64 = 3_900_000;
-/// An update of the agent needs 2.1 MB for a while: for the old package, and for the
-/// new program next to the old one.
-pub const STORAGE_FOR_UPDATES: u64 = 9 * MB / 4;
 const STOP_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long memory and flash may stay in use after what they were in use for.
 const SETTLE_TIME: Duration = Duration::from_secs(10);

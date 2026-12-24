@@ -13,7 +13,8 @@
 
 use crate::system::{free_storage, ubus};
 use crate::tailscale::{INSTALL_TIMEOUT, execute};
-use crate::tailscaled::{STORAGE_FOR_UPDATES, enough};
+use crate::tailscaled::enough;
+use openwrt_mgmt_proto::STORAGE_FOR_UPDATES;
 use openwrt_mgmt_proto::policy::{Feature, features};
 use openwrt_mgmt_proto::v1::{Apply, Software};
 use std::process::{Command, Stdio};
