@@ -126,6 +126,7 @@ fn start() -> Result<(), Box<dyn Error>> {
                 metrics,
                 scanner: Default::default(),
                 tailscale,
+                installing: None,
             }
             .run()
         }

@@ -178,7 +178,8 @@ router, checks it against the published checksums and refuses anything older. So
 whoever can publish releases of this repository can. The work is done by a copy of the old agent as a service of its own:
 
 1. Put the current version on flash as a fallback. Without space for it, there is no upgrade.
-2. Install the new one. Its package restarts the agent.
+2. Install the new one. Its package restarts the agent, which would revert a config that is being tested. So this waits for such a test, 10 minutes at
+   most, and from then on the agent takes no config until the update is over. It then sends its status, and the server sends the config again.
 3. If it has not sent a report after 3 minutes, install the fallback. After a power cut, the boot script does. Connecting is not enough:
    collecting a report is where a new version may trip over what it finds on a router.
 

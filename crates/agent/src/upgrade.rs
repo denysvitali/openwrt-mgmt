@@ -13,6 +13,7 @@
 
 use crate::agent::VERSION;
 use crate::fsops;
+use crate::store::is_applying;
 use crate::system::free_storage;
 use openwrt_mgmt_proto::parse_version;
 use openwrt_mgmt_proto::v1::{UpgradeFailure, UpgradeStep};
@@ -33,6 +34,11 @@ pub const DIR: &str = "/tmp/openwrt-mgmt";
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(300);
 const INSTALL_TIMEOUT: Duration = Duration::from_secs(120);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(180);
+/// How long to wait for the test of a config. Most take two minutes at most.
+const APPLY_TIMEOUT: Duration = Duration::from_secs(600);
+/// How long `UpgradeStep::Installing` takes at most, so that a process that died
+/// does not keep the router from getting its config.
+pub const HOLD_TIMEOUT: Duration = Duration::from_secs(1800);
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -93,8 +99,8 @@ impl Source {
         step.unwrap_or_default()
     }
 
-    /// Only for show, so it does not matter if this fails.
-    fn set_step(&self, step: UpgradeStep) {
+    /// Except for `Installing`, only for show, so it does not matter if this fails.
+    pub fn set_step(&self, step: UpgradeStep) {
         let _ = match step {
             UpgradeStep::Unspecified => fs::remove_file(self.temporary("step")),
             _ => fs::write(self.temporary("step"), (step as i32).to_string()),
@@ -185,7 +191,16 @@ impl Source {
 
     fn replace(&self, version: &str) -> Result<()> {
         fsops::remove_file(&self.failure_file())?;
-        let (new, old) = match self.prepare(version) {
+        let prepared = self.prepare(version).and_then(|(new, old)| {
+            // The agent begins no other revision from here on.
+            self.set_step(UpgradeStep::Installing);
+            let ready = self.wait_for_config(APPLY_TIMEOUT);
+            if ready.is_err() {
+                let _ = fs::remove_file(&old);
+            }
+            ready.map(|()| (new, old))
+        });
+        let (new, old) = match prepared {
             Ok(packages) => packages,
             Err(e) => {
                 let _ = fs::remove_file(self.temporary("new.apk"));
@@ -197,7 +212,6 @@ impl Source {
         self.write_failure(version, false, "it was interrupted")?;
         fsops::rename(&old, &self.fallback())?;
 
-        self.set_step(UpgradeStep::Installing);
         let result = self.install(&new, version);
         let _ = fs::remove_file(&new);
         if let Err(e) = result {
@@ -214,11 +228,23 @@ impl Source {
         Ok(())
     }
 
+    /// Installing restarts the agent, which would revert it.
+    fn wait_for_config(&self, timeout: Duration) -> Result<()> {
+        if self.step() != UpgradeStep::Installing {
+            return Err("no memory is free".into());
+        }
+        let deadline = Instant::now() + timeout;
+        while is_applying(&self.state) {
+            if Instant::now() > deadline {
+                return Err("a config is being applied".into());
+            }
+            sleep(Duration::from_secs(1));
+        }
+        Ok(())
+    }
+
     /// Gets both packages. The old one ends up on flash.
     fn prepare(&self, version: &str) -> Result<(PathBuf, PathBuf)> {
-        if self.state.join("txn").exists() {
-            return Err("a config is being applied".into());
-        }
         fs::create_dir_all(&self.run_dir)?;
         let arch = fs::read_to_string("/etc/apk/arch")?;
         let arch = arch.lines().next().unwrap_or_default().trim();
@@ -372,6 +398,32 @@ mod tests {
         assert_eq!(source.failure(), Some(failure));
         fs::write(source.fallback(), "").unwrap();
         assert_eq!(source.failure(), None);
+    }
+
+    #[test]
+    fn waits_for_a_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = Source {
+            url: String::new(),
+            state: dir.path().into(),
+            run_dir: dir.path().into(),
+        };
+        let wait = |seconds| source.wait_for_config(Duration::from_secs(seconds));
+        assert!(wait(0).is_err(), "the agent does not know");
+        source.set_step(UpgradeStep::Installing);
+        wait(0).unwrap();
+        for name in ["txn.new", "txn"] {
+            let txn = dir.path().join(name);
+            fs::create_dir(&txn).unwrap();
+            assert!(wait(0).is_err());
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    sleep(Duration::from_millis(200));
+                    fs::remove_dir(&txn).unwrap();
+                });
+                wait(20).unwrap();
+            });
+        }
     }
 
     #[test]

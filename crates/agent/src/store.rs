@@ -40,6 +40,12 @@ pub struct Store {
     _lock: File,
 }
 
+/// Whether a revision is being staged or tested, possibly by another process.
+pub fn is_applying(state: &Path) -> bool {
+    // In this order, as the first one becomes the second.
+    ["txn.new", "txn"].iter().any(|d| state.join(d).exists())
+}
+
 /// How a file changes.
 struct Planned {
     /// `None` if there is no such file.
@@ -112,6 +118,12 @@ impl Store {
             }
         }
         changed
+    }
+
+    /// Leaves a sign that a revision is about to begin. `begin` and `recover`
+    /// take care of it.
+    pub fn reserve(&self) -> io::Result<()> {
+        fs::create_dir_all(self.state.join("txn.new"))
     }
 
     /// Makes `apply` live but unconfirmed. On `Failure` the config is untouched

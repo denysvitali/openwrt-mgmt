@@ -1,7 +1,7 @@
 //! Runs the agent on this machine against temporary directories.
 
 use openwrt_mgmt_e2e::{FakeServer, section};
-use openwrt_mgmt_proto::v1::{Apply, FailureKind, Package};
+use openwrt_mgmt_proto::v1::{Apply, FailureKind, Package, UpgradeStep};
 use std::fs;
 use std::path::Path;
 use std::process::{Child, Command};
@@ -190,6 +190,21 @@ fn crash_before_confirmation_is_reverted() {
     agent.start();
     agent.server.wait_for(WAIT, |s| s.last_failure.is_some());
     assert_eq!(agent.dhcp(), DHCP);
+}
+
+#[test]
+fn config_waits_for_an_upgrade() {
+    let agent = Agent::new();
+    agent.server.wait_for(WAIT, |_| true);
+    let step = agent.dir.path().join("run/step");
+    fs::create_dir_all(step.parent().unwrap()).unwrap();
+    fs::write(&step, (UpgradeStep::Installing as i32).to_string()).unwrap();
+    agent.server.desire(host(1, "10.0.0.1"), true);
+    sleep(Duration::from_secs(3));
+    assert_eq!(agent.dhcp(), DHCP);
+    assert!(!agent.dir.path().join("state/txn.new").exists());
+    fs::remove_file(step).unwrap();
+    agent.server.wait_for(WAIT, |s| s.applied_revision == 1);
 }
 
 #[test]

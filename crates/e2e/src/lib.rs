@@ -184,6 +184,8 @@ fn serve(
                     _ => continue,
                 };
                 state.lock().unwrap().statuses.push(status.clone());
+                // Like the real server, which sends what is missing after each.
+                sent = 0;
                 latest = Some(status);
             }
             Ok(_) => {}

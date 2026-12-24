@@ -51,6 +51,8 @@ pub struct Agent {
     pub metrics: Collector,
     pub scanner: Scanner,
     pub tailscale: tailscale::Manager,
+    /// Since when this agent is about to be replaced.
+    pub installing: Option<Instant>,
 }
 
 impl Agent {
@@ -112,7 +114,12 @@ impl Agent {
         let mut reported: Option<Instant> = None;
         let mut works = false;
         let mut shown = UpgradeStep::Unspecified;
+        let mut held_back = false;
         loop {
+            if !self.is_installing() && std::mem::take(&mut held_back) {
+                // The server answers with what the router should have.
+                connection.send(self.status(None))?;
+            }
             self.reload.retry();
             let step = self.upgrades.step();
             if connection.approved && step != shown {
@@ -192,6 +199,15 @@ impl Agent {
                 }
                 _ => continue,
             };
+            // First, or the upgrade could miss it and restart us in the middle.
+            // If this fails, so does the revision.
+            let _ = self.store.reserve();
+            if self.is_installing() {
+                eprintln!("revision {} waits for the upgrade", apply.revision);
+                settled(self.store.recover());
+                held_back = true;
+                continue;
+            }
             eprintln!("applying revision {}", apply.revision);
             let begun = self.store.begin(&apply, |files| self.reload.owe(files));
             match settled(begun) {
@@ -210,6 +226,21 @@ impl Agent {
                 }
             }
         }
+    }
+
+    /// Whether the package manager may restart this agent at any moment.
+    fn is_installing(&mut self) -> bool {
+        if self.upgrades.step() != UpgradeStep::Installing {
+            self.installing = None;
+            return false;
+        }
+        let since = *self.installing.get_or_insert_with(Instant::now);
+        if since.elapsed() > upgrade::HOLD_TIMEOUT {
+            eprintln!("the upgrade is gone");
+            self.upgrades.set_step(UpgradeStep::Unspecified);
+            return false;
+        }
+        true
     }
 
     /// Commits the live revision if the server confirms it over a new

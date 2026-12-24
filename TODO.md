@@ -19,9 +19,8 @@ Found by reading and checked in the code, but not reproduced. Each starts with a
       any that is not in `policy.rs`, such as `noscan` or `distance`. So every revision with Wi-Fi fails on that router. Send radios as
       a `patch` with only what we set. Routers that are managed already must not show a change because of it.
       *Done when* a radio with an unknown option can be changed and reverted, and keeps the option.
-- [ ] **A config sent during an agent update is reverted** (M, agent). Installing the package restarts the agent in the middle of the
-      confirmation, and the failure cancels the rollout for all others. The agent has to look for `txn/` again right before it installs,
-      and `fleet::next` has to wait while an update runs, for a limited time.
+- [ ] **A config sent during an agent update waits on the router** (S). The agent holds it back while it is replaced, but older ones revert it,
+      and the failure cancels the rollout for all others. `fleet::next` has to wait while an update runs, for a limited time.
 - [ ] **The review does not say what a firewall change opens** (S). It shows "Adds the port forward X", without port or target, and never warns.
       Going back does not help, as the router still reaches us. Say "Lets the internet reach 192.168.1.20 on TCP 443", and warn about access
       to the router itself, a WAN zone that accepts everything, and guests who reach the LAN.
