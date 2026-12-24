@@ -87,7 +87,6 @@ What would make people choose this, in the order to build it. The first one make
 - [ ] **Guide new admins** (M). Add a router, choose its role, import or add Wi-Fi, review. Only the README explains this order.
 - [ ] **Accessibility** (M). Why a version is orange is only in a tooltip that phones never show. Lists lose their table roles on phones, charts need a pointer, all routers have the same page title.
 - [ ] **Lists that sort** (M). What needs attention first, weakest signal, most traffic. Render 100 rows first.
-- [ ] **Install on a phone, survive a crash** (S). A manifest and icons, an error boundary, a note when the server was updated. No service worker, an old cached portal is a footgun.
 - [ ] **How routers are connected** (M). A tree with ports, not a free map. The bridge tables are there. Reverses "Not now: topology map".
 - [ ] **Open LuCI** (S). A link to the address in the tailnet or LAN. Never a proxy through the server: LuCI is a root shell.
 

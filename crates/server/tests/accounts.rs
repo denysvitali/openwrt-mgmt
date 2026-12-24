@@ -636,3 +636,16 @@ async fn a_new_password_ends_sessions(db: PgPool) {
     let new = start("staple correct horse");
     assert_eq!(new.session(&session).await.user, "");
 }
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn every_file_of_the_portal_is_served(db: PgPool) {
+    let server = Server::start(db, false).await;
+    let files = std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../web/dist")).unwrap();
+    let names = files.map(|f| f.unwrap().file_name().into_string().unwrap());
+    for name in names.filter(|n| !n.ends_with(".gz") && n != "index.html") {
+        let request = Request::get(format!("/{name}")).body(Body::empty());
+        let response = server.request(request.unwrap()).await;
+        assert_eq!(response.status(), StatusCode::OK, "{name}");
+        assert!(response.headers().contains_key("portal-build"));
+    }
+}

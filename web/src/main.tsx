@@ -2,6 +2,7 @@ import { MantineProvider } from "@mantine/core";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
+import { Crash } from "./Crash";
 import { theme } from "./theme";
 import { restoreTarget } from "./view";
 import "@mantine/core/styles.css";
@@ -11,7 +12,9 @@ restoreTarget();
 createRoot(document.getElementById("root") as HTMLElement).render(
   <StrictMode>
     <MantineProvider theme={theme} defaultColorScheme="auto">
-      <App />
+      <Crash>
+        <App />
+      </Crash>
     </MantineProvider>
   </StrictMode>,
 );

@@ -25,6 +25,7 @@ import {
   IconLogout,
   IconMapPin,
   IconMapPinOff,
+  IconRefresh,
   IconRouter,
   IconSettings,
 } from "@tabler/icons-react";
@@ -46,6 +47,7 @@ import {
 import { type Adding, AddRouter } from "./AddRouter";
 import * as api from "./api";
 import { Clients } from "./Clients";
+import { Crash } from "./Crash";
 import { Devices } from "./Devices";
 import { Login } from "./Login";
 import { Waiting } from "./Review";
@@ -409,6 +411,20 @@ function Portal({
                 . {loadError}
               </Alert>
             )}
+            {/* Read with each answer of the server, which all draw this again. */}
+            {api.outdated && (
+              <Alert
+                icon={<IconRefresh size={20} />}
+                title="The portal was updated"
+              >
+                <Group justify="space-between">
+                  This page is still the old one.
+                  <Button size="xs" onClick={() => location.reload()}>
+                    Reload
+                  </Button>
+                </Group>
+              </Alert>
+            )}
             {session.invitations.map((invitation) => (
               <Invited
                 key={invitation.id}
@@ -422,7 +438,7 @@ function Portal({
               ) : (
                 <Loading />
               ))}
-            {overview && content(overview)}
+            {overview && <Crash view={view.path}>{content(overview)}</Crash>}
             {overview && (
               <Waiting
                 devices={overview.devices}

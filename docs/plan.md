@@ -265,6 +265,9 @@ org, as people can belong to several. What is not in the org looks the same whet
 Filters are in the hash too. An open dialog has an entry of its own in the history (`back.ts`), so that the back button only closes it, and a form
 asks before it throws away what was typed.
 
+It can be installed on a phone, but there is no service worker: an old portal from a cache would talk to a new server. After an update of the
+server, an open page says that it is old, by the `portal-build` header.
+
 ### Access
 
 - An `invitation` is for an address, an `account` for a person, known by Google's id. Only a login with the address, after it was invited,

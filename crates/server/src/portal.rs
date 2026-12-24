@@ -16,10 +16,19 @@ use axum::routing::{delete, get, post};
 use openwrt_mgmt_proto::portal::{
     AddSiteRequest, AgentUpdate, Device, EnrollmentToken, Overview, Site,
 };
+use ring::digest;
 use std::collections::HashMap;
+use std::sync::LazyLock;
 
 /// Of one org. Far more than anyone needs, but tenants share a server.
 const MAX_SITES: i64 = 500;
+
+/// Changes with the portal, so that an open one notices that it is an old one.
+static BUILD: LazyLock<HeaderValue> = LazyLock::new(|| {
+    let app = include_bytes!("../../../web/dist/app.js.gz");
+    let hash = hex(&digest::digest(&digest::SHA256, app).as_ref()[..8]);
+    HeaderValue::from_str(&hash).expect("hex")
+});
 
 /// Includes a file that `mise run web` builds.
 macro_rules! asset {
@@ -66,6 +75,11 @@ pub fn routes(app: App) -> Router<App> {
         .route("/app.css", asset!("text/css", "app.css"))
         .route("/app.woff2", asset!("font/woff2", "app.woff2"))
         .route("/icon.svg", asset!("image/svg+xml", "icon.svg"))
+        .route("/icon.png", asset!("image/png", "icon.png"))
+        .route(
+            "/manifest.webmanifest",
+            asset!("application/manifest+json", "manifest.webmanifest"),
+        )
         // The largest site needs about half of it. As JSON, it can take 50 times
         // as much memory.
         .layer(DefaultBodyLimit::max(256 * 1024))
@@ -97,6 +111,7 @@ async fn protect(State(app): State<App>, request: Request, next: Next) -> Respon
         header::CONTENT_SECURITY_POLICY,
         HeaderValue::from_static(policy),
     );
+    headers.insert("portal-build", BUILD.clone());
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     headers.insert(
         header::X_CONTENT_TYPE_OPTIONS,

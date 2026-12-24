@@ -41,6 +41,11 @@ export function chooseOrg(id: bigint) {
   org = id;
 }
 
+/** The one that was there when the page was opened. */
+let build: string | null = null;
+/** Whether the server has a newer portal than this one. */
+export let outdated = false;
+
 async function send(
   method: string,
   path: string,
@@ -55,6 +60,9 @@ async function send(
   }).catch(() => {
     throw new Error("Cannot reach the server");
   });
+  const current = response.headers.get("portal-build");
+  build ??= current;
+  outdated = current !== null && current !== build;
   if (response.ok) return response;
   // A reverse proxy answers with a whole page.
   const isText = response.headers.get("content-type")?.startsWith("text/plain");
