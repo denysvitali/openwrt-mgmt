@@ -17,6 +17,7 @@ import {
   CopySettingsRequestSchema,
   CreateApiKeyRequestSchema,
   CreatedApiKeySchema,
+  DailySchema,
   DeviceDetailSchema,
   EnrollmentTokenSchema,
   EventsSchema,
@@ -347,6 +348,10 @@ export const traffic = async (site: bigint, hours: number) =>
 /** `of` is a router or a site such as "sites/1", or empty for all routers. */
 export const outages = async (of: string, hours: number) =>
   read(OutagesSchema, await send("GET", `${of && `${of}/`}outages/${hours}`));
+
+/** `of` is a router or a site such as "sites/1". */
+export const daily = async (of: string) =>
+  read(DailySchema, await send("GET", `${of}/daily`));
 
 /** `of` is a router such as "devices/1", or empty for everything. */
 export const events = async (of: string, before?: bigint) =>

@@ -55,6 +55,7 @@ import {
 import { type Act, Loading } from "./App";
 import { Archive } from "./Archived";
 import * as api from "./api";
+import { Months } from "./Daily";
 import { RouterList } from "./Devices";
 import { Guide, useGuide } from "./Guide";
 import { Outages } from "./Outages";
@@ -311,11 +312,14 @@ export function Site({
               />
             )}
             {routers.some((d) => d.approved) && (
-              <Outages
-                of={`sites/${id}`}
-                devices={routers}
-                loadedAt={loadedAt}
-              />
+              <>
+                <Outages
+                  of={`sites/${id}`}
+                  devices={routers}
+                  loadedAt={loadedAt}
+                />
+                <Months of={`sites/${id}`} name={site.name} many />
+              </>
             )}
             <Archive
               routers={archived.filter((d) => d.siteId === id)}

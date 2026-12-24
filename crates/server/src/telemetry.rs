@@ -1,7 +1,7 @@
 //! Stores the OpenTelemetry metrics of routers and answers questions about them.
 
 use crate::device::clean;
-use crate::{App, events};
+use crate::{App, daily, events};
 use openwrt_mgmt_proto::Message;
 use openwrt_mgmt_proto::otel::{
     AggregationTemporality, MetricsData, NumberDataPoint, any_value, metric, number_data_point,
@@ -58,6 +58,7 @@ pub struct Recorder {
     ids: HashMap<Key, i32>,
     looked_up: Option<Instant>,
     last: Option<(Instant, Vec<(Key, f64)>)>,
+    line: Option<daily::Line>,
 }
 
 impl Recorder {
@@ -100,12 +101,19 @@ impl Recorder {
             numbers.push(*value);
         }
         let mut tx = begin_unhurried(app).await?;
+        let line = self.line(&values, uplink);
+        let before = match (&line, &self.line) {
+            (Some(now), Some(old)) if now.uplink == old.uplink => Some(old.bytes),
+            (Some(now), _) => daily::last(&mut tx, device, now.series).await?,
+            _ => None,
+        };
         // The time is ours: routers without a clock battery start in the past.
+        let mut counted = false;
         for (table, (series, numbers)) in TABLES.into_iter().zip(rows) {
             if series.is_empty() {
                 continue;
             }
-            sqlx::query(AssertSqlSafe(format!(
+            let added = sqlx::query(AssertSqlSafe(format!(
                 "INSERT INTO {table} (device_id, series, value) SELECT id, $2, $3::float8[]
                  FROM device WHERE id = $1 AND NOT EXISTS (SELECT FROM {table}
                      WHERE device_id = $1 AND at > now() - interval '20 seconds')
@@ -116,8 +124,21 @@ impl Recorder {
             .bind(numbers)
             .execute(&mut *tx)
             .await?;
+            // Otherwise, the next one counts from the same sample.
+            if table == TABLES[0]
+                && added.rows_affected() > 0
+                && let Some(line) = &line
+            {
+                if let Some(before) = before {
+                    daily::count(&mut tx, device, before, line.bytes).await?;
+                }
+                counted = true;
+            }
         }
         tx.commit().await?;
+        if counted {
+            self.line = line;
+        }
         let summary = summarize(
             &values,
             uplink,
@@ -125,6 +146,25 @@ impl Recorder {
         );
         self.last = Some((now, values));
         Ok(Some(summary))
+    }
+
+    /// The counters of the interface towards the internet.
+    fn line(&self, values: &[(Key, f64)], uplink: &str) -> Option<daily::Line> {
+        let counter = |direction: &str| {
+            let (key, bytes) = values.iter().find(|(k, _)| {
+                k.counter
+                    && k.name == "system.network.io"
+                    && k.attribute("network.interface.name") == uplink
+                    && k.attribute("network.io.direction") == direction
+            })?;
+            Some((*self.ids.get(key)?, *bytes))
+        };
+        let (received, sent) = (counter("receive")?, counter("transmit")?);
+        Some(daily::Line {
+            uplink: uplink.into(),
+            series: [received.0, sent.0],
+            bytes: [received.1, sent.1],
+        })
     }
 }
 
@@ -547,6 +587,9 @@ pub async fn clean_up(app: App) {
             if let Err(e) = sqlx::query(query).execute(&app.0.db).await {
                 tracing::error!("cannot clean up: {e}");
             }
+        }
+        if let Err(e) = daily::settle(&app).await {
+            tracing::error!("cannot sum up the day: {e}");
         }
         if let Err(e) = events::clean_up(&app).await {
             tracing::error!("cannot delete old events: {e}");

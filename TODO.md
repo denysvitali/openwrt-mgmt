@@ -31,10 +31,6 @@ What would make people choose this, in the order to build it.
 - [ ] **Traffic shaping against lag** (L, agent). SQM with cake: two numbers. We measure the delay already, this would fix it. *Decision B.*
 - [ ] **WireGuard** (L, agent). For those without Tailscale, single tunnels only. Keys are made on the router and in the browser. *Decision B.*
 
-## 5. Monitoring
-
-- [ ] **Daily totals for a year** (M). Data used per month, for LTE and metered lines, and availability for customers. CSV.
-
 ## 6. Running a fleet
 
 - [ ] **An API for scripts** (M). Adding a site returns nothing and ignores duplicates silently. Then tokens for several routers that can be revoked, and a file for prepared images. Approval stays.

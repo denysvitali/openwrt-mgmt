@@ -3,9 +3,10 @@ import { IconPlugConnected } from "@tabler/icons-react";
 import type { Report } from "../../gen/openwrt_mgmt/agent/v1/agent_pb";
 import type { Device } from "../../gen/openwrt_mgmt/portal/v1/portal_pb";
 import { Charts } from "../Charts";
+import { Months } from "../Daily";
 import { bitRate, bytes, downUp, duration, percent } from "../format";
 import { Outages } from "../Outages";
-import { Facts, Key, Section, Stat, Stats, Status } from "../ui";
+import { Facts, Key, nameOf, Section, Stat, Stats, Status } from "../ui";
 import type { TabProps } from "./Edit";
 import { Ports } from "./Ports";
 
@@ -39,6 +40,7 @@ export function Overview({
         loadedAt={loadedAt}
       />
       {device.online && outages}
+      <Months of={`devices/${device.id}`} name={nameOf(device)} />
       <Hardware device={device} detail={detail} />
     </>
   );

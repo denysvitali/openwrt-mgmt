@@ -10,6 +10,7 @@ mod cables;
 mod channels;
 mod clients;
 mod config;
+mod daily;
 mod device;
 mod edits;
 mod events;

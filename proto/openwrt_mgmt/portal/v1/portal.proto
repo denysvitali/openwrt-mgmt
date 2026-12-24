@@ -791,6 +791,25 @@ message ClientTraffic {
   uint64 uploaded_bytes = 3;
 }
 
+// GET /api/devices/{id}/daily and /api/sites/{id}/daily, for a year. The oldest
+// first. Days that nobody knows about are missing.
+message Daily {
+  repeated DailyTotal days = 1;
+}
+
+message DailyTotal {
+  // In UTC, such as "2026-12-24".
+  string day = 1;
+  // On the way to the internet. Unset if all of these routers only pass on the
+  // network of another one.
+  optional uint64 received_bytes = 2;
+  optional uint64 sent_bytes = 3;
+  // Of all routers together, up to about an hour ago: how long they were watched,
+  // and how much of that they were away. Not if this server was the cause.
+  uint64 known_secs = 4;
+  uint64 away_secs = 5;
+}
+
 // GET /api/outages/{hours}, /api/sites/{id}/outages/{hours} and
 // /api/devices/{id}/outages/{hours}: when routers were away for more than three
 // minutes, the newest first. The last 500 of up to 30 days.

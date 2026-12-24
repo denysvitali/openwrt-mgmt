@@ -350,6 +350,7 @@ the thing belongs to it. Queries for lists filter by org themselves. Updates of 
 - `webhook`, `alert`: where an org gets its messages, and which problems there are to tell.
 - `event`: what happened and who did it, for a year. Outlives the router or site it is about.
 - `sample`: one row per router and minute with all its measurements, kept for 30 days, about 20 MB per router. `series` says what they are.
+- `daily`: bytes over the line and time away, per router and day, for a bit more than a year.
 - `client_sample`: the same for its Wi-Fi clients, about 95 MB for 30 of them. Apart, so that the charts of a router need not read through them.
 
 ### Restarting a router
@@ -384,6 +385,10 @@ no internet traffic of its own, so it shows what goes over its Wi-Fi, and only g
 - **What runs full:** connections, storage and memory. A full table of connections looks like a dead line, as only new ones fail.
 - **Cables:** the speed of each port. There is only an alert for the port towards the internet (`cables.rs`), if it was faster within a week, because
   devices on the others slow down while they sleep.
+
+**Totals for a year** (`daily.rs`): each new sample adds what went over the line since the last one that is stored, to the day it arrives. So nothing is lost or
+counted twice when the server or the line was away, only when a router restarts, what came after its last sample. An access point has no line of its own. The time
+away is summed up every hour. Days are in UTC for all sites, so months can differ by an hour or two from those of a provider.
 
 ### Outages
 
