@@ -8,7 +8,7 @@ use openwrt_mgmt_proto::otel::{
 };
 use openwrt_mgmt_proto::portal::{Metrics, Series, Summary};
 use sqlx::{AssertSqlSafe, Postgres, Transaction};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::Semaphore;
@@ -83,18 +83,17 @@ impl Recorder {
             self.ids.clear();
             self.looked_up = Some(now);
         }
+        let keys = values.iter().map(|(key, _)| key);
+        let unknown: Vec<&Key> = keys.filter(|k| !self.ids.contains_key(*k)).collect();
+        if !unknown.is_empty() {
+            self.ids.extend(look_up(app, device, unknown).await?);
+        }
         // Of the router, and of its clients.
         let mut rows = [(Vec::new(), Vec::new()), (Vec::new(), Vec::new())];
         for (key, value) in &values {
-            let id = match self.ids.get(key) {
-                Some(id) => *id,
-                None => {
-                    let Some(id) = look_up(app, device, key).await? else {
-                        continue;
-                    };
-                    self.ids.insert(key.clone(), id);
-                    id
-                }
+            // Without one if there are too many already.
+            let Some(&id) = self.ids.get(key) else {
+                continue;
             };
             let (series, numbers) = &mut rows[usize::from(key.is_client())];
             series.push(id);
@@ -139,29 +138,54 @@ pub async fn begin_unhurried(app: &App) -> Result<Transaction<'static, Postgres>
     Ok(tx)
 }
 
-async fn look_up(app: &App, device: i64, key: &Key) -> Result<Option<i32>, sqlx::Error> {
-    sqlx::query_scalar(
-        "INSERT INTO series (device_id, name, attributes, counter)
-         SELECT id, $2, $3, $4 FROM device WHERE id = $1
-         AND ((SELECT count(*) FROM series
-                  WHERE device_id = $1 AND starts_with(name, $6) = starts_with($2, $6)) < $5
-              OR EXISTS (SELECT FROM series
-                  WHERE device_id = $1 AND name = $2 AND attributes = $3))
-         ON CONFLICT (device_id, name, attributes)
-         DO UPDATE SET last_used = current_date, counter = $4
-         RETURNING id",
+/// The ids of series, which are added as long as there is room. All in one query:
+/// after a restart of the server, every router asks for hundreds.
+async fn look_up(
+    app: &App,
+    device: i64,
+    mut keys: Vec<&Key>,
+) -> Result<HashMap<Key, i32>, sqlx::Error> {
+    let mut seen = HashSet::new();
+    keys.retain(|k| seen.insert((&k.name, &k.attributes)));
+    // In the same order as other connections, or two could wait for each other.
+    let found: Vec<(i64, i32)> = sqlx::query_as(
+        "WITH used AS MATERIALIZED (
+             SELECT id, name, attributes, starts_with(name, $5) AS client
+             FROM series WHERE device_id = $1),
+         wanted AS (
+             SELECT key.*, starts_with(key.name, $5) AS client, used.id IS NOT NULL AS known
+             FROM unnest($2::text[], $3::text[], $4::boolean[])
+                 WITH ORDINALITY AS key (name, attributes, counter, position)
+             LEFT JOIN used USING (name, attributes)),
+         numbered AS (
+             SELECT *, count(*) FILTER (WHERE NOT known)
+                 OVER (PARTITION BY client ORDER BY position) AS added
+             FROM wanted),
+         stored AS (
+             INSERT INTO series (device_id, name, attributes, counter)
+             SELECT device.id, name, attributes, counter FROM numbered, device
+             WHERE device.id = $1 AND (known
+                 OR added + (SELECT count(*) FROM used WHERE NOT client) <= $6 AND NOT client
+                 OR added + (SELECT count(*) FROM used WHERE client) <= $7 AND client)
+             ORDER BY name, attributes
+             ON CONFLICT (device_id, name, attributes)
+             DO UPDATE SET last_used = current_date, counter = excluded.counter
+             RETURNING id, name, attributes)
+         SELECT position, stored.id FROM stored JOIN wanted USING (name, attributes)",
     )
     .bind(device)
-    .bind(&key.name)
-    .bind(&key.attributes)
-    .bind(key.counter)
-    .bind(match key.is_client() {
-        true => MAX_CLIENT_SERIES,
-        false => MAX_SERIES,
-    })
+    .bind(keys.iter().map(|k| &*k.name).collect::<Vec<_>>())
+    .bind(keys.iter().map(|k| &*k.attributes).collect::<Vec<_>>())
+    .bind(keys.iter().map(|k| k.counter).collect::<Vec<_>>())
     .bind(CLIENT)
-    .fetch_optional(&app.0.db)
-    .await
+    .bind(MAX_SERIES)
+    .bind(MAX_CLIENT_SERIES)
+    .fetch_all(&app.0.db)
+    .await?;
+    let ids = found.into_iter();
+    Ok(ids
+        .map(|(position, id)| (keys[position as usize - 1].clone(), id))
+        .collect())
 }
 
 /// Gauges and cumulative counters with their attributes. Anything else is not
@@ -463,6 +487,7 @@ pub async fn clean_up(app: App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use openwrt_mgmt_proto::otel::{Gauge, Metric, ResourceMetrics, ScopeMetrics};
 
     fn point(at: i64, value: f64, counter: bool) -> Point {
         Point {
@@ -503,6 +528,74 @@ mod tests {
         let now = [air("phy0", 160.0, 65.0), air("phy1", 10.0, 9.0)].concat();
         assert_eq!(channel_use(&now, Some(&before)), Some(0.25));
         assert_eq!(channel_use(&now, None), None);
+    }
+
+    #[sqlx::test]
+    async fn series_are_looked_up_at_once(db: sqlx::PgPool) {
+        let device: i64 = sqlx::query_scalar(
+            "WITH home AS (INSERT INTO site (org_id, name)
+                 SELECT id, 'Home' FROM org RETURNING id, org_id)
+             INSERT INTO device (org_id, site_id, public_key)
+             SELECT org_id, id, '' FROM home RETURNING id",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        let config = crate::Config {
+            public_url: "https://portal.example".into(),
+            admin_password: Some("correct horse battery".into()),
+            ..Default::default()
+        };
+        let app = App::new(db.clone(), config).unwrap();
+        let record = async |names: &[String]| {
+            let metrics = names.iter().map(|name| Metric {
+                name: name.clone(),
+                data: Some(metric::Data::Gauge(Gauge {
+                    data_points: vec![NumberDataPoint {
+                        value: Some(number_data_point::Value::AsDouble(1.0)),
+                        ..Default::default()
+                    }],
+                })),
+                ..Default::default()
+            });
+            let scope = ScopeMetrics {
+                metrics: metrics.collect(),
+                ..Default::default()
+            };
+            let resource = ResourceMetrics {
+                scope_metrics: vec![scope],
+                ..Default::default()
+            };
+            let data = MetricsData {
+                resource_metrics: vec![resource],
+            }
+            .encode_to_vec();
+            let mut recorder = Recorder::default();
+            let summary = recorder.record(&app, device, "", &data);
+            assert!(summary.await.unwrap().is_some());
+            recorder.ids.len()
+        };
+        let names = |what: &str, count: i64| -> Vec<String> {
+            (0..count).map(|i| format!("{what}.{i}")).collect()
+        };
+        let router = names("router", MAX_SERIES - 1);
+        let twice = [&router[..], &router[..1]].concat();
+        assert_eq!(record(&twice).await, router.len());
+        let transactions = "SELECT count(DISTINCT xmin::text) FROM series";
+        let transactions = sqlx::query_scalar::<_, i64>(transactions).fetch_one(&db);
+        assert_eq!(transactions.await.unwrap(), 1);
+
+        // There is room for one more of the router. Clients have their own.
+        let more = [
+            names("new", 3),
+            names("wifi.client", 3),
+            router[..9].to_vec(),
+        ]
+        .concat();
+        assert_eq!(record(&more).await, 1 + 3 + 9);
+        let left_out = "SELECT count(*) FROM series WHERE name IN ('new.1', 'new.2')";
+        let left_out = sqlx::query_scalar::<_, i64>(left_out).fetch_one(&db);
+        assert_eq!(left_out.await.unwrap(), 0);
     }
 
     #[test]

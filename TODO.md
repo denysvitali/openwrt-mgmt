@@ -116,7 +116,6 @@ What would make people choose this, in the order to build it. The first one make
 
 ## 9. Engineering
 
-- [ ] **Look up series in one query** (S). After a restart of the server, each router causes about 200 commits before its first measurement is stored, in the same 10 connections that confirmations need.
 - [ ] **Do not plan all routers all the time** (M). Each open tab renders the config of the whole org every 5 s, and so does each scrape of `/metrics`, which does not need it. Previews and applying must stay fresh.
 - [ ] **A simulated fleet** (M). Nobody knows how many routers one server carries. 500 routers, a restart, the slowest confirmation, month charts. On demand, not before releases.
 - [ ] **Go back to the previous server** (M). It refuses to start after a newer migration. Allow it, and test old, new, old in CI.
