@@ -189,7 +189,7 @@ export function FormDialog({
               </Button>
             </Actions>
           ) : (
-            <Actions>
+            <Actions key="saving">
               {remove && (
                 <Button
                   variant="subtle"

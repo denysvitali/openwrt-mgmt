@@ -87,6 +87,9 @@ test("a new Wi-Fi network is reviewed and applied", async ({
   const dialog = page.getByRole("dialog");
   await dialog.getByLabel("Name (SSID)").fill("Guests");
   await dialog.getByRole("textbox", { name: "Password" }).fill("correct horse");
+  // What was typed is only thrown away on purpose.
+  await page.keyboard.press("Escape");
+  await dialog.getByRole("button", { name: "Keep editing" }).click();
   await dialog.getByRole("button", { name: "Save" }).click();
   await expect(page.getByRole("button", { name: "Edit Guests" })).toBeVisible();
   expect(server.settings.wifi[0]?.password).toBe("correct horse");
