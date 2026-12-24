@@ -252,7 +252,14 @@ impl Manager {
         });
     }
 
-    pub fn fail(&mut self, why: String) {
+    /// While the image is on its way, this has to wait until it is there.
+    pub fn refuse(&mut self, why: &str) {
+        if !self.is_busy() || self.ready {
+            self.fail(why.into());
+        }
+    }
+
+    fn fail(&mut self, why: String) {
         eprintln!("cannot upgrade OpenWrt: {why}");
         let _ = fs::remove_file(self.image_file());
         self.status = FirmwareStatus {
@@ -779,6 +786,13 @@ mod tests {
         });
         manager.begin("25.12.7", "cd");
         assert!(!manager.is_busy());
+
+        manager.asked = Some(Instant::now());
+        manager.refuse("no");
+        assert!(manager.is_busy(), "it is still being written");
+        manager.ready = true;
+        manager.refuse("no");
+        assert!(!manager.is_busy() && manager.status().failure == "no");
 
         // As if everything was checked.
         manager.asked = Some(Instant::now());

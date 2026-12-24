@@ -10,17 +10,20 @@ pub const ONLY_MONITOR: &str = "The router only allows monitoring, see /etc/conf
 const NO_TAILSCALE: &str = "The router does not allow Tailscale, see /etc/config/openwrt-mgmt";
 
 pub fn read(store: &Store) -> Limits {
+    // If nobody can tell what is allowed, nothing is.
+    known(store).unwrap_or(Limits {
+        only_monitor: true,
+        no_tailscale: true,
+        no_wifi_passwords: true,
+    })
+}
+
+/// `None` if the file cannot be read.
+pub fn known(store: &Store) -> Option<Limits> {
     if !store.config().join(FILE).exists() {
-        return Limits::default();
+        return Some(Limits::default());
     }
-    let Ok(document) = store.read(FILE) else {
-        // Nobody can tell what is allowed.
-        return Limits {
-            only_monitor: true,
-            no_tailscale: true,
-            no_wifi_passwords: true,
-        };
-    };
+    let document = store.read(FILE).ok()?;
     let is_on = |option: &str| {
         document.of_kind("agent").any(|(_, section)| {
             // As OpenWrt's own scripts read it.
@@ -28,11 +31,11 @@ pub fn read(store: &Store) -> Limits {
             ["1", "on", "true", "yes", "enabled"].contains(&value.as_str())
         })
     };
-    Limits {
+    Some(Limits {
         only_monitor: is_on("only_monitor"),
         no_tailscale: is_on("no_tailscale"),
         no_wifi_passwords: is_on("no_wifi_passwords"),
-    }
+    })
 }
 
 /// Whether the router may take this config.
@@ -73,6 +76,6 @@ mod tests {
         // Not even a config that the server is allowed to send.
         assert!(openwrt_mgmt_proto::policy::allowed(FILE, "agent").is_none());
         write("not a config");
-        assert_eq!(read(&store), all);
+        assert_eq!((read(&store), known(&store)), (all, None));
     }
 }

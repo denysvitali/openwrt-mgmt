@@ -141,9 +141,15 @@ impl Agent {
                 connection.send_body(agent_message::Body::UpgradeProgress(progress))?;
             }
             if connection.approved {
-                let limits = limits::read(&self.store);
-                let wanted = self.store.tailscale().filter(|_| !limits.no_tailscale);
-                match self.tailscale.tick(wanted) {
+                let step = match limits::known(&self.store) {
+                    Some(limits) => {
+                        let wanted = self.store.tailscale().filter(|_| !limits.no_tailscale);
+                        self.tailscale.tick(wanted)
+                    }
+                    // A typo must not turn it off: whoever made it may need it to get in.
+                    None => self.tailscale.finish().unwrap_or(Step::Nothing),
+                };
+                match step {
                     Step::Nothing => {}
                     Step::Changed => reported = None,
                     Step::Verify(change) => {
@@ -174,7 +180,11 @@ impl Agent {
                 connection.send_body(agent_message::Body::Metrics(metrics))?;
             }
             if connection.approved && self.firmware.is_installing() {
-                self.firmware.install();
+                // It took minutes to get here.
+                match limits::read(&self.store).only_monitor {
+                    true => self.firmware.refuse(limits::ONLY_MONITOR),
+                    false => self.firmware.install(),
+                }
                 reported = None;
                 continue;
             }
@@ -215,7 +225,7 @@ impl Agent {
                 }
                 Some(Body::InstallFirmware(wanted)) => {
                     match limits::read(&self.store).only_monitor {
-                        true => self.firmware.fail(limits::ONLY_MONITOR.into()),
+                        true => self.firmware.refuse(limits::ONLY_MONITOR),
                         false => self.firmware.begin(&wanted.version, &wanted.image),
                     }
                     reported = None;
