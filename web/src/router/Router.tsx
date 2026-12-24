@@ -48,6 +48,7 @@ import {
   Vulnerable,
 } from "../Devices";
 import { configText } from "../Review";
+import { Undecided, waitsForClients } from "../Rollout";
 import { ErrorNotice, FormDialog, nameOf, useAction, useLoad } from "../ui";
 import { replaceView } from "../view";
 import { Clients } from "./Clients";
@@ -83,11 +84,13 @@ const BASICS = ["overview", "wifi", "clients", "history"];
 
 export function Router({
   device,
+  devices,
   tab,
   loadedAt,
   act,
 }: {
   device: Device;
+  devices: Device[];
   /** From the URL. A link to "import" opens that dialog. */
   tab: string;
   /** When the device list was loaded. The details are loaded with it. */
@@ -227,7 +230,10 @@ export function Router({
               onLog={() => setShowingLog(true)}
               act={act}
             />
-            <Returned device={device} />
+            {device.rollout && (
+              <Undecided device={device} devices={devices} act={act} />
+            )}
+            {!waitsForClients(device) && <Returned device={device} />}
             <AgentNotice device={device} act={act} />
             {active.id === "overview" &&
               data?.fullControl &&

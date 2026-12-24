@@ -1,21 +1,39 @@
-import { Alert, Anchor, Progress, Stack, Text } from "@mantine/core";
+import {
+  Alert,
+  Anchor,
+  Button,
+  Group,
+  Progress,
+  Stack,
+  Text,
+} from "@mantine/core";
 import {
   IconAlertTriangle,
   IconCheck,
   IconGitCompare,
+  IconHistory,
 } from "@tabler/icons-react";
 import { useState } from "react";
 import {
   ConfigState,
   type Device,
+  RolloutState,
 } from "../gen/openwrt_mgmt/portal/v1/portal_pb";
-import { nameOf } from "./ui";
+import type { Act } from "./App";
+import * as api from "./api";
+import { duration } from "./format";
+import { ErrorNotice, nameOf, useAction } from "./ui";
 
 const routers = (count: number) =>
   `${count} ${count === 1 ? "router" : "routers"}`;
 
+/** Whether its rollout is held until the clients of the first router are back. */
+export const waitsForClients = ({ rollout }: Device) =>
+  rollout?.state === RolloutState.WAITING ||
+  rollout?.state === RolloutState.PAUSED;
+
 /** What became of the changes that were applied to the routers of a site. */
-export function Rollout({ devices }: { devices: Device[] }) {
+export function Rollout({ devices, act }: { devices: Device[]; act: Act }) {
   const sent = devices.filter((d) => d.config === ConfigState.SENT);
   const queued = devices.filter((d) => d.config === ConfigState.QUEUED);
   const failed = devices.filter((d) => d.config === ConfigState.FAILED);
@@ -35,9 +53,22 @@ export function Rollout({ devices }: { devices: Device[] }) {
   const all = devices.filter((d) => seen.ids.has(d.id));
   const done = all.filter((d) => d.config === ConfigState.UNSPECIFIED).length;
   const cancelled = all.some((d) => d.config === ConfigState.CHANGED);
+  // One for all routers that were changed together, and best the first of them.
+  const undecided = new Map<string, Device>();
+  for (const d of devices)
+    if (d.rollout) {
+      const { first, state } = d.rollout;
+      // Each goes back on its own.
+      const alone = [RolloutState.UNDOING, RolloutState.STUCK].includes(state);
+      const key = `${alone ? d.id : first} ${state}`;
+      if (!undecided.has(key) || first === d.id) undecided.set(key, d);
+    }
   return (
     <>
-      {running.length > 0 && (
+      {[...undecided].map(([key, device]) => (
+        <Undecided key={key} device={device} devices={devices} act={act} />
+      ))}
+      {running.some((d) => !waitsForClients(d)) && (
         <Alert
           color="blue"
           icon={<IconGitCompare size={20} />}
@@ -75,11 +106,14 @@ export function Rollout({ devices }: { devices: Device[] }) {
           </Stack>
         </Alert>
       )}
-      {running.length === 0 && all.length > 0 && done === all.length && (
-        <Alert color="green" icon={<IconCheck size={20} />} role="status">
-          {routers(done)} {done === 1 ? "has" : "have"} the changes.
-        </Alert>
-      )}
+      {running.length === 0 &&
+        undecided.size === 0 &&
+        all.length > 0 &&
+        done === all.length && (
+          <Alert color="green" icon={<IconCheck size={20} />} role="status">
+            {routers(done)} {done === 1 ? "has" : "have"} the changes.
+          </Alert>
+        )}
     </>
   );
 }
@@ -101,4 +135,115 @@ function explain(sent: Device[], queued: Device[]) {
   if (offline > 0)
     text += `${routers(offline)} ${offline === 1 ? "is offline and gets" : "are offline and get"} them later.`;
   return text;
+}
+
+/** Something is open about the last change of a router, and those changed with it. */
+export function Undecided({
+  device,
+  devices,
+  act,
+}: {
+  device: Device;
+  devices: Device[];
+  act: Act;
+}) {
+  const { busy, error, run } = useAction();
+  const { rollout } = device;
+  if (!rollout) return null;
+  const { state, revision, secondsLeft, problem } = rollout;
+  const first = devices.find((d) => d.id === rollout.first);
+  const name = first ? nameOf(first) : "the first router";
+  const decide = (what: "continue" | "keep" | "undo") =>
+    run(() => act(() => api.decide(device.id, revision, what)));
+
+  const stuck = state === RolloutState.STUCK;
+  const undoing = state === RolloutState.UNDOING;
+  const held = waitsForClients(device);
+  const left =
+    secondsLeft === undefined
+      ? ""
+      : secondsLeft < 60
+        ? "less than a minute"
+        : duration(secondsLeft);
+  const [color, title, text] = {
+    [RolloutState.UNSPECIFIED]: ["", "", ""],
+    [RolloutState.WAITING]: [
+      "blue",
+      `Waiting for the devices of ${name}`,
+      `${returned(first)} The other routers follow once at least half are.`,
+    ],
+    [RolloutState.PAUSED]: [
+      "orange",
+      `Paused, because devices did not come back to ${name}`,
+      `${returned(first)} Maybe they need another password, or a network that works. The other routers keep their old config until you continue.`,
+    ],
+    [RolloutState.TRIAL]: [
+      "blue",
+      `The last change goes back in ${left}`,
+      "Unless someone keeps it, every router that got it returns to what it had before.",
+    ],
+    [RolloutState.UNDOING]: [
+      "blue",
+      `${nameOf(device)} is going back`,
+      device.online
+        ? "It returns to what it had before the last change."
+        : "It is offline, and returns to what it had before the last change once it is back.",
+    ],
+    [RolloutState.STUCK]: [
+      "red",
+      `${nameOf(device)} still has the last change`,
+      problem,
+    ],
+  }[state];
+  return (
+    <Alert
+      color={color}
+      icon={<IconHistory size={20} />}
+      title={title}
+      role="status"
+    >
+      <Group justify="space-between" gap="sm">
+        <Text size="sm" flex="1 1 240px">
+          {text}
+          {held && left && ` Without a decision, it goes back in ${left}.`}
+        </Text>
+        {stuck && (
+          <Button component="a" href={`#routers/${device.id}/history`}>
+            Open history
+          </Button>
+        )}
+        {!stuck && !undoing && (
+          <Group gap="xs" className="edits">
+            <Button
+              variant="default"
+              disabled={busy}
+              onClick={() => decide("undo")}
+            >
+              Go back
+            </Button>
+            <Button
+              loading={busy}
+              onClick={() => decide(held ? "continue" : "keep")}
+            >
+              {held ? "Continue" : "Keep"}
+            </Button>
+          </Group>
+        )}
+      </Group>
+      {error && <ErrorNotice>{error}</ErrorNotice>}
+    </Alert>
+  );
+}
+
+/** Who is back on the first router. On another one, they say nothing about it. */
+function returned(first?: Device) {
+  const clients = first?.returnedClients;
+  if (!clients) return "Nobody knows which devices are back.";
+  const { before, back, here, cableBefore, cableBack } = clients;
+  const elsewhere = back - here;
+  let text = `${here} of ${before} devices that were on its Wi-Fi are back`;
+  if (elsewhere > 0) text += `, ${elsewhere} on another router`;
+  if (cableBefore > 0)
+    text += `. On a cable, it is ${cableBack} of ${cableBefore}, but many of those sleep`;
+  return `${text}.`;
 }

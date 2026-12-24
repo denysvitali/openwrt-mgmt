@@ -99,6 +99,9 @@ The page of a router shows all of its config, and changes it one option at a tim
 Undoing a change that was applied already does not bring back the old value. "History" does: there, a router goes back to any earlier
 state, also to the one before the first change. Only passwords cannot come back, because the server never gets to see them.
 
+A change reaches one router first. The others wait until at least half of the devices that were on its Wi-Fi are back, or until you press
+"Continue". If you could lock yourself out, let the change go back by itself when you apply it: it only stays if you press "Keep" in time.
+
 Tailscale is installed from OpenWrt's repositories if the router has 25 MB of free storage. Otherwise, the router gets a smaller build of it, which
 takes 4 MB of flash and about 15 MB of memory. With less than 6.3 MB of free storage, that build is in memory too, and the router downloads it again
 after each restart. Use an auth key, or log in with the link that shows up after applying. If the router loses this server because of it, it turns
@@ -107,8 +110,8 @@ Tailscale off again.
 ## Alerts
 
 Set `METRICS_LISTEN` to get Prometheus metrics. They need no login, so do not expose that address. If you use the Prometheus Operator, the Helm
-chart brings alerts for routers that are offline, hot or losing packets, changes and updates that failed, routers
-that did not come back after an update, and Wi-Fi that nobody came back to after a change.
+chart brings alerts for routers that are offline, hot or losing packets, changes and updates that failed, changes that wait for a
+decision, routers that did not come back after an update, and Wi-Fi that nobody came back to after a change.
 `openwrt_mgmt_router_open_to_internet` counts what a router's firewall lets in, if you want to notice new port forwards:
 
 ```yaml

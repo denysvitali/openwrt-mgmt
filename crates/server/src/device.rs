@@ -1,10 +1,10 @@
 //! Connections from routers.
 
-use crate::{App, fleet, random, telemetry, updates};
+use crate::{App, awaited, fleet, random, telemetry, updates};
 use axum::extract::State;
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade, close_code};
 use axum::response::Response;
-use openwrt_mgmt_proto::portal::{ReturnedClients, Summary};
+use openwrt_mgmt_proto::portal::Summary;
 use openwrt_mgmt_proto::v1::{
     AgentMessage, Challenge, Hello, ReadLog, ReadWifi, Report, Restart, ScanWifi, Section,
     ServerMessage, Status, SystemLog, UpgradeStep, Welcome, WifiScan, WifiSecrets, agent_message,
@@ -33,31 +33,15 @@ const SEEN_INTERVAL: Duration = Duration::from_secs(60);
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
 
-/// When a device that lost its Wi-Fi should be back, and when nobody cares anymore.
-pub const BACK_AFTER: Duration = Duration::from_secs(5 * 60);
-const FORGET_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
-
 /// The live connection of each router. Dropping the sender ends it.
 #[derive(Default)]
 pub struct Online {
     connections: Mutex<HashMap<i64, Live>>,
     next: AtomicU64,
-    awaited: Mutex<HashMap<i64, Awaited>>,
-}
-
-/// Who was on the Wi-Fi of a router before it got a new config. A router only
-/// notices by itself if the server is gone, not if a config locks them out.
-struct Awaited {
-    site: i64,
-    /// By MAC address: whether it is back, anywhere at the site.
-    back: HashMap<String, bool>,
-    /// Since the config works, as far as the router can tell.
-    since: Option<Instant>,
 }
 
 struct Live {
     id: u64,
-    site: i64,
     events: mpsc::UnboundedSender<Event>,
     report: Option<Report>,
     summary: Option<Summary>,
@@ -84,12 +68,11 @@ pub enum Event {
 
 impl Online {
     /// Replaces an older connection of the same router, which may be half dead.
-    fn add(&self, device: i64, site: i64) -> (u64, mpsc::UnboundedReceiver<Event>) {
+    fn add(&self, device: i64) -> (u64, mpsc::UnboundedReceiver<Event>) {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let (events, receiver) = mpsc::unbounded_channel();
         let live = Live {
             id,
-            site,
             events,
             report: None,
             summary: None,
@@ -118,74 +101,9 @@ impl Online {
     }
 
     fn set_report(&self, device: i64, report: Report) {
-        let mut connections = self.connections.lock().unwrap();
-        let Some(live) = connections.get_mut(&device) else {
-            return;
-        };
-        let mut awaited = self.awaited.lock().unwrap();
-        awaited.retain(|_, a| a.since.is_none_or(|s| s.elapsed() < FORGET_AFTER));
-        let of_site = awaited.values_mut();
-        for awaited in of_site.filter(|a| a.site == live.site && a.since.is_some()) {
-            for mac in stations(&report) {
-                if let Some(back) = awaited.back.get_mut(mac) {
-                    *back = true;
-                }
-            }
+        if let Some(live) = self.connections.lock().unwrap().get_mut(&device) {
+            live.report = Some(report);
         }
-        live.report = Some(report);
-    }
-
-    /// Remembers who is on the Wi-Fi of a router right before it changes.
-    pub fn sending_config(&self, device: i64) {
-        let connections = self.connections.lock().unwrap();
-        let Some(live) = connections.get(&device) else {
-            return;
-        };
-        let mut awaited = self.awaited.lock().unwrap();
-        let awaited = awaited.entry(device).or_insert_with(|| Awaited {
-            site: live.site,
-            back: HashMap::new(),
-            since: None,
-        });
-        awaited.since = None;
-        // Those that are missing since an earlier config still are.
-        awaited.back.retain(|_, back| !*back);
-        let now = live.report.iter().flat_map(stations);
-        awaited.back.extend(now.map(|mac| (mac.into(), false)));
-    }
-
-    pub fn config_works(&self, device: i64) {
-        if let Some(awaited) = self.awaited.lock().unwrap().get_mut(&device) {
-            awaited.since = Some(Instant::now());
-        }
-    }
-
-    pub fn config_failed(&self, device: i64) {
-        self.awaited.lock().unwrap().remove(&device);
-    }
-
-    pub fn returned_clients(&self, device: i64) -> Option<ReturnedClients> {
-        let awaited = self.awaited.lock().unwrap();
-        let awaited = awaited.get(&device).filter(|a| !a.back.is_empty())?;
-        Some(ReturnedClients {
-            before: awaited.back.len() as u32,
-            back: awaited.back.values().filter(|back| **back).count() as u32,
-            seconds: awaited.since?.elapsed().as_secs() as u32,
-        })
-    }
-
-    /// The MAC addresses that should be back at a site by now, and the router
-    /// each was on.
-    pub fn missing_clients(&self, site: i64) -> Vec<(String, i64)> {
-        let awaited = self.awaited.lock().unwrap();
-        let late =
-            |a: &Awaited| a.site == site && a.since.is_some_and(|s| s.elapsed() > BACK_AFTER);
-        let late = awaited.iter().filter(|(_, a)| late(a));
-        late.flat_map(|(device, a)| {
-            let missing = a.back.iter().filter(|(_, back)| !**back);
-            missing.map(|(mac, _)| (mac.clone(), *device))
-        })
-        .collect()
     }
 
     /// What the router said last, if it is connected.
@@ -232,24 +150,19 @@ impl Online {
     }
 }
 
-fn stations(report: &Report) -> impl Iterator<Item = &str> {
-    let stations = report.access_points.iter().flat_map(|a| &a.stations);
-    stations.map(|s| s.mac.as_str())
-}
-
 pub async fn connect(State(app): State<App>, upgrade: WebSocketUpgrade) -> Response {
     upgrade
         .max_message_size(MAX_MESSAGE)
         .max_frame_size(MAX_MESSAGE)
         .on_upgrade(async move |mut socket| {
             let greeted = timeout(HELLO_TIMEOUT, greet(&app, &mut socket)).await;
-            let ((device, site), status) = match greeted {
+            let (device, status) = match greeted {
                 Ok(Ok(Some(greeted))) => greeted,
                 Ok(Ok(None)) => return refuse(socket, "unknown router, or invalid token").await,
                 Ok(Err(e)) => return tracing::info!("handshake failed: {e}"),
                 Err(_) => return tracing::info!("handshake timed out"),
             };
-            let (id, events) = app.0.online.add(device, site);
+            let (id, events) = app.0.online.add(device);
             tracing::info!(device, "connected");
             let end = serve(&app, &mut socket, device, status, events).await;
             app.0.online.remove(device, id);
@@ -272,11 +185,8 @@ async fn refuse(mut socket: WebSocket, reason: &'static str) {
     let _ = timeout(HELLO_TIMEOUT, socket.send(Message::Close(Some(frame)))).await;
 }
 
-/// The ids of a router and its site.
-type Ids = (i64, i64);
-
 /// Finds out which router this is. `None` if it may not connect.
-async fn greet(app: &App, socket: &mut WebSocket) -> Result<Option<(Ids, Status)>, Error> {
+async fn greet(app: &App, socket: &mut WebSocket) -> Result<Option<(i64, Status)>, Error> {
     let nonce = random::<32>();
     let challenge = Challenge {
         nonce: nonce.to_vec(),
@@ -294,7 +204,7 @@ async fn greet(app: &App, socket: &mut WebSocket) -> Result<Option<(Ids, Status)
         .map_err(|_| "bad signature; does the router use the host name in PUBLIC_URL?")?;
 
     let status = hello.status.clone().unwrap_or_default();
-    let known = update(app, &hello).await?.map(|ids| (ids, status.clone()));
+    let known = update(app, &hello).await?.map(|id| (id, status.clone()));
     if known.is_some() || hello.enrollment_token.is_empty() {
         return Ok(known);
     }
@@ -314,15 +224,15 @@ async fn greet(app: &App, socket: &mut WebSocket) -> Result<Option<(Ids, Status)
     if added.rows_affected() == 0 {
         return Ok(None);
     }
-    Ok(update(app, &hello).await?.map(|ids| (ids, status)))
+    Ok(update(app, &hello).await?.map(|id| (id, status)))
 }
 
 /// Stores what a known router says about itself.
-async fn update(app: &App, hello: &Hello) -> Result<Option<Ids>, Error> {
+async fn update(app: &App, hello: &Hello) -> Result<Option<i64>, Error> {
     let info = hello.device.clone().unwrap_or_default();
-    let ids: Option<Ids> = sqlx::query_as(
+    let device: Option<i64> = sqlx::query_scalar(
         "UPDATE device SET hostname = $2, model = $3, openwrt_release = $4, openwrt_target = $5
-         WHERE public_key = $1 RETURNING id, site_id",
+         WHERE public_key = $1 RETURNING id",
     )
     .bind(&hello.public_key)
     .bind(clean(&info.hostname))
@@ -331,10 +241,10 @@ async fn update(app: &App, hello: &Hello) -> Result<Option<Ids>, Error> {
     .bind(clean(&info.openwrt_target))
     .fetch_optional(&app.0.db)
     .await?;
-    if let (Some((device, _)), Some(status)) = (ids, &hello.status) {
+    if let (Some(device), Some(status)) = (device, &hello.status) {
         store_status(app, device, status).await?;
     }
-    Ok(ids)
+    Ok(device)
 }
 
 async fn store_status(app: &App, device: i64, status: &Status) -> Result<(), Error> {
@@ -379,6 +289,7 @@ async fn store_report(app: &App, device: i64, agent: &str, report: Report) -> Re
     .bind(clean(agent))
     .execute(&app.0.db)
     .await?;
+    awaited::seen(&app.0.db, device, &report).await?;
     app.0.online.set_report(device, report);
     Ok(())
 }
@@ -744,66 +655,4 @@ async fn send(socket: &mut WebSocket, body: server_message::Body) -> Result<(), 
 /// Routers are not trusted to send sensible text. Postgres rejects NUL.
 pub fn clean(text: &str) -> String {
     text.chars().filter(|c| !c.is_control()).take(128).collect()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use openwrt_mgmt_proto::v1::{AccessPoint, Station};
-
-    #[tokio::test(start_paused = true)]
-    async fn waits_for_devices_to_come_back() {
-        let report = |macs: &[&str]| {
-            let station = |mac: &&str| Station {
-                mac: mac.to_string(),
-                ..Default::default()
-            };
-            let ap = AccessPoint {
-                stations: macs.iter().map(station).collect(),
-                ..Default::default()
-            };
-            Report {
-                access_points: vec![ap],
-                ..Default::default()
-            }
-        };
-        let minutes = |n: u64| tokio::time::advance(Duration::from_secs(n * 60));
-        let online = Online::default();
-        let _connections = [online.add(1, 7), online.add(2, 7), online.add(3, 8)];
-        let count = |device| {
-            let clients = online.returned_clients(device)?;
-            Some((clients.back, clients.before))
-        };
-
-        online.set_report(1, report(&["a", "b"]));
-        online.sending_config(1);
-        assert_eq!(count(1), None, "it may not even work");
-        online.config_works(1);
-        assert_eq!(count(1), Some((0, 2)));
-        assert!(online.missing_clients(7).is_empty(), "that takes a moment");
-        minutes(6).await;
-        assert_eq!(online.missing_clients(7).len(), 2);
-        assert!(online.missing_clients(8).is_empty());
-        // One moves to another router of the site. What others say does not count.
-        online.set_report(3, report(&["a", "b"]));
-        online.set_report(2, report(&["b", "c"]));
-        assert_eq!(count(1), Some((1, 2)));
-        assert_eq!(online.missing_clients(7), [("a".into(), 1)]);
-
-        // The next config does not make up for it.
-        online.set_report(1, report(&["d"]));
-        online.sending_config(1);
-        online.config_works(1);
-        online.set_report(1, report(&["d"]));
-        assert_eq!(count(1), Some((1, 2)));
-        minutes(24 * 60).await;
-        online.set_report(1, report(&[]));
-        assert_eq!(count(1), None);
-
-        // The router went back to what it had.
-        online.set_report(1, report(&["a"]));
-        online.sending_config(1);
-        online.config_failed(1);
-        assert_eq!(count(1), None);
-    }
 }

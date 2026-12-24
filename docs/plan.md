@@ -153,6 +153,7 @@ never shown as "safe". Access points without a way out of their own are left out
 
 A rollback by itself only helps if the router loses the server. A new Wi-Fi password can lock out everyone at the site while the router is fine.
 So the server remembers who was on the Wi-Fi before a change and says if they do not return, and an admin can go back.
+This is in the database, for a day. Devices on a cable are only shown, because many of them sleep.
 
 A revision only has what the server wanted, and that is not enough to undo it: the router's own Wi-Fi would stay off. So each revision keeps
 what it took from the router's own config, whole sections or single options. Going back sends the older revision together with what later
@@ -193,8 +194,23 @@ another one.
 Saving settings changes no router. An admin reviews what would change on each one, in plain words and with a warning if devices may not be able to
 join anymore, or if the firewall lets more in, because a router that still reaches the server does not go back by itself. Then the admin applies
 it. The config itself is one click away. The request carries a digest of what was shown.
-That creates one revision per router. The first one goes alone, preferably an online one. The others follow once it is confirmed, and
-are cancelled if it fails. The server confirms a revision only if it has sent it and not replaced it since.
+That creates one revision per router. The first one goes alone, preferably one that is online and has Wi-Fi clients. The others are
+cancelled if it fails. The server confirms a revision only if it has sent it and not replaced it since.
+
+The others follow once the first router confirmed it **and its clients are back** (`rollout.rs`): at least one, and at least half of those that
+were on its Wi-Fi. Those that moved to another router do not count, because that one still has the old config. After 5 minutes, the rollout is
+shown as paused, with an alert. It still goes on by itself if they come back within a day, or if an admin presses "Continue" or "Go back". With
+no clients before the change, such as at night in an office, there is nothing to wait for. Being on the Wi-Fi does not prove that the network behind it works.
+If the first router gets another change meanwhile, the others are cancelled, as what they waited for is gone.
+
+**Going back by itself** is only for those who ask for it when applying, because phones leave at night and get new addresses. It does not look at
+clients: someone has to press "Keep" within 15 minutes, an hour or a day, or all routers with the change go back and the others do not get it.
+
+- The time starts when the first router has the change, and again when the others get it. After a restart of the server, at least 5 minutes are left.
+- Until that is decided, another change for these routers is refused, or it would not be clear what to go back to.
+- Going back is a normal revision for each router, made once it is online and has reported what it has. Each is tried only once. If it is not
+  possible, or was edited on the router since, that is shown, with an alert. The review says before what cannot come back, such as passwords.
+- What was decided stays decided: pressing twice does nothing, and after "Keep", the history is the way back.
 
 A router may have another revision than the database knows, such as after restoring a backup. Then there is always something to apply, with a
 warning, and queued revisions with a number that the router has seen are dropped: it would refuse them, and has something else under that number.
@@ -247,6 +263,7 @@ the thing belongs to it. Queries for lists filter by org themselves. Updates of 
 
 - `site.settings` and `device.sealed_settings` are protobuf messages (`settings.proto`), encrypted and always edited as a whole. They are stored, so changes are additive only. `device.settings` is what older versions saved.
 - `revision`: immutable rendered config per device, with its state and what it replaced. Doubles as the audit log.
+- `rollout`: what is still open about revisions that were created together. Without a row, nothing is.
 - `device`: applied and failed revision, last seen, model, OpenWrt version, and its radios and LAN as last reported.
 - Clients and leases are kept in memory for connected routers only, and put together when someone looks: the gateway knows names and addresses, an access point who is on its Wi-Fi.
 - `sample`: one row per router and minute with all its measurements, kept for 30 days, about 20 MB per router. `series` says what they are.

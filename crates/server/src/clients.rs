@@ -5,7 +5,7 @@ use crate::auth::Access;
 use crate::http::{Proto, Result};
 use crate::own::{Own, from_site};
 use crate::render::Subnet;
-use crate::{App, fleet};
+use crate::{App, awaited, fleet};
 use axum::extract::State;
 use axum::routing::get;
 use axum::{Extension, Router};
@@ -45,7 +45,7 @@ async fn list(
             .collect();
         // They know the names.
         routers.sort_by_key(|r| r.access_point);
-        let missing = app.0.online.missing_clients(site);
+        let missing = awaited::missing(&app.0.db, site).await?;
         clients.extend(join(site, &settings, &routers, missing));
     }
     Ok(Proto(Clients { clients }))

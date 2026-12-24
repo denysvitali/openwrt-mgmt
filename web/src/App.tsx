@@ -277,6 +277,7 @@ function Portal({
           <Router
             key={device.id}
             device={device}
+            devices={devices}
             tab={view.tab}
             loadedAt={loadedAt}
             act={act}

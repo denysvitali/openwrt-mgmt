@@ -131,11 +131,15 @@ export const preview = async (site: bigint) =>
 
 export const apply = (
   items: { deviceId: bigint; digest: Uint8Array; overwrite: boolean }[],
+  undoMinutes: number,
 ) =>
   send(
     "POST",
     "apply",
-    toBinary(ApplyRequestSchema, create(ApplyRequestSchema, { items })),
+    toBinary(
+      ApplyRequestSchema,
+      create(ApplyRequestSchema, { items, undoMinutes }),
+    ),
   );
 
 export const device = async (id: bigint) =>
@@ -164,6 +168,13 @@ export const importToSite = (device: bigint, keys: string[]) =>
 
 export const cancel = (device: bigint) =>
   send("POST", `devices/${device}/cancel`);
+
+/** Decides about the last change, for all routers that were changed with this one. */
+export const decide = (
+  device: bigint,
+  revision: bigint,
+  what: "continue" | "keep" | "undo",
+) => send("POST", `devices/${device}/revisions/${revision}/${what}`);
 
 export const revision = async (device: bigint, number: bigint) =>
   read(

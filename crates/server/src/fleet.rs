@@ -3,12 +3,13 @@
 //! Saving settings changes no router. An admin looks at what would change and
 //! applies it, which creates one revision per router. The first router goes
 //! alone; the others follow once it works, and stay as they are if it does not.
+//! `rollout.rs` decides when that is.
 
 use crate::App;
 use crate::device::Event;
 use crate::own::Own;
 use crate::vault::Vault;
-use crate::{edits, render, updates};
+use crate::{awaited, edits, render, rollout, updates};
 use openwrt_mgmt_proto::Message;
 use openwrt_mgmt_proto::settings::{DeviceSettings, SiteSettings};
 use openwrt_mgmt_proto::v1::{Apply, Confirm, Report, Status, server_message::Body};
@@ -296,11 +297,22 @@ pub struct Change {
     pub overwrite: bool,
 }
 
-/// Queues one revision per router and starts with the first.
-pub async fn roll_out(app: &App, mut changes: Vec<Change>, author: &str) -> Result<(), Error> {
+/// Queues one revision per router and starts with the first. They go back after
+/// `undo_minutes` unless someone keeps them.
+pub async fn roll_out(
+    app: &App,
+    mut changes: Vec<Change>,
+    author: &str,
+    undo_minutes: Option<i32>,
+) -> Result<(), Error> {
     let vault = app.0.vault.as_ref().ok_or(NO_KEY)?;
-    // An offline router in front would hold up the others.
-    changes.sort_by_key(|c| !app.0.online.contains(c.device));
+    // An offline router in front would hold up the others, and one without
+    // clients could not show whether they are locked out.
+    changes.sort_by_cached_key(|c| {
+        let report = app.0.online.report(c.device);
+        let has_clients = report.is_some_and(|r| awaited::has_wifi_clients(&r));
+        (!app.0.online.contains(c.device), !has_clients)
+    });
     let mut tx = app.0.db.begin().await?;
     let rollout: i64 = sqlx::query_scalar("SELECT nextval('rollout_id')")
         .fetch_one(&mut *tx)
@@ -312,6 +324,30 @@ pub async fn roll_out(app: &App, mut changes: Vec<Change>, author: &str) -> Resu
         .bind(&ids)
         .execute(&mut *tx)
         .await?;
+    // Those that wait for the clients of one of these would wait for something
+    // else now.
+    sqlx::query(
+        "WITH ended AS (UPDATE rollout SET held = false WHERE held AND works_since IS NOT NULL
+             AND id IN (SELECT rollout FROM revision WHERE first AND device_id = ANY($1))
+             RETURNING id)
+         UPDATE revision SET state = 'cancelled', reason = 'The first router got another change'
+         WHERE state = 'queued' AND rollout IN (SELECT id FROM ended)",
+    )
+    .bind(&ids)
+    .execute(&mut *tx)
+    .await?;
+    if changes.len() > 1 || undo_minutes.is_some() {
+        sqlx::query(
+            "INSERT INTO rollout (id, org_id, held, undo_minutes)
+             SELECT $1, org_id, $2, $3 FROM device WHERE id = $4",
+        )
+        .bind(rollout)
+        .bind(changes.len() > 1)
+        .bind(undo_minutes)
+        .bind(ids[0])
+        .execute(&mut *tx)
+        .await?;
+    }
     for (i, change) in changes.iter().enumerate() {
         // The router refuses numbers it has seen, also ones this database does
         // not know, such as after restoring a backup.
@@ -380,26 +416,26 @@ pub async fn drop_orphans(db: impl sqlx::PgExecutor<'_>) -> Result<(), sqlx::Err
 pub async fn react(app: &App, device: i64, status: &Status) -> Result<Option<Body>, Error> {
     let db = &app.0.db;
     let applied = i64::try_from(status.applied_revision)?;
-    let rollout: Option<i64> = sqlx::query_scalar(
+    let mut tx = db.begin().await?;
+    lock(&mut tx, device).await?;
+    let works: Option<(i64, bool)> = sqlx::query_as(
         // It may have been cancelled while the confirmation was on its way.
         "UPDATE revision SET state = 'applied', reason = '' WHERE device_id = $1 AND number = $2
-         AND state IN ('sent', 'cancelled') RETURNING rollout",
+         AND state IN ('sent', 'cancelled') RETURNING rollout, first",
     )
     .bind(device)
     .bind(applied)
-    .fetch_optional(db)
+    .fetch_optional(&mut *tx)
     .await?;
-    if let Some(rollout) = rollout {
-        app.0.online.config_works(device);
-        let waiting: Vec<i64> = sqlx::query_scalar(
-            "SELECT device_id FROM revision WHERE rollout = $1 AND state = 'queued'",
-        )
-        .bind(rollout)
-        .fetch_all(db)
-        .await?;
-        for other in waiting {
-            app.0.online.send(other, Event::Config);
+    if let Some((id, first)) = works {
+        awaited::config_works(&mut tx, device).await?;
+        if first {
+            rollout::first_works(&mut tx, id, device).await?;
         }
+    }
+    tx.commit().await?;
+    if let Some((id, true)) = works {
+        rollout::wake(app, id).await?;
     }
 
     let failure = status.last_failure.clone().unwrap_or_default();
@@ -415,7 +451,7 @@ pub async fn react(app: &App, device: i64, status: &Status) -> Result<Option<Bod
     .fetch_optional(&mut *tx)
     .await?;
     if let Some(rollout) = rollout {
-        app.0.online.config_failed(device);
+        awaited::config_failed(&mut tx, device).await?;
         // Those sent may not have arrived. A router that has it live already
         // gets no confirmation and goes back.
         sqlx::query(
@@ -456,6 +492,15 @@ pub async fn react(app: &App, device: i64, status: &Status) -> Result<Option<Bod
     next(app, device, applied.max(failed), status.protocol_version).await
 }
 
+/// Comes before its revisions, as in `roll_out`, or both could wait forever.
+async fn lock(db: &mut sqlx::PgConnection, device: i64) -> Result<(), sqlx::Error> {
+    sqlx::query("SELECT FROM device WHERE id = $1 FOR UPDATE")
+        .bind(device)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
 /// The revision to send now, if any. None while the agent is being updated. Sent
 /// ones are sent again: if the router had received it, it would be applied,
 /// failed or pending.
@@ -469,7 +514,8 @@ async fn next(
         "SELECT number, overwrite, config FROM revision r WHERE device_id = $1 AND number > $2
          AND state IN ('queued', 'sent')
          AND (first OR EXISTS (SELECT FROM revision f
-             WHERE f.rollout = r.rollout AND f.first AND f.state = 'applied'))
+             WHERE f.rollout = r.rollout AND f.first AND f.state = 'applied')
+             AND NOT EXISTS (SELECT FROM rollout WHERE id = r.rollout AND held))
          ORDER BY number DESC LIMIT 1",
     )
     .bind(device)
@@ -511,6 +557,7 @@ async fn next(
         return Ok(None);
     }
     let mut tx = app.0.db.begin().await?;
+    lock(&mut tx, device).await?;
     // It may have been cancelled or replaced since.
     let sent = sqlx::query(
         "UPDATE revision SET state = 'sent'
@@ -532,8 +579,9 @@ async fn next(
     .execute(&mut *tx)
     .await?;
     drop_orphans(&mut *tx).await?;
+    let report = app.0.online.report(device).unwrap_or_default();
+    awaited::remember(&mut tx, device, &report).await?;
     tx.commit().await?;
-    app.0.online.sending_config(device);
     tracing::info!(device, revision = number, "sending config");
     Ok(Some(Body::Apply(Apply {
         revision: number.try_into()?,

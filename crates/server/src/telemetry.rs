@@ -482,9 +482,15 @@ pub async fn clean_up(app: App) {
                 tracing::error!("cannot delete old metrics: {e}");
             }
         }
-        let query = "DELETE FROM session WHERE expires_at < now()";
-        if let Err(e) = sqlx::query(query).execute(&app.0.db).await {
-            tracing::error!("cannot delete old sessions: {e}");
+        for query in [
+            "DELETE FROM session WHERE expires_at < now()",
+            "DELETE FROM awaited_client USING device
+             WHERE device.id = device_id AND awaited_since < now() - interval '1 day'",
+            "DELETE FROM rollout WHERE NOT EXISTS (SELECT FROM revision WHERE rollout = rollout.id)",
+        ] {
+            if let Err(e) = sqlx::query(query).execute(&app.0.db).await {
+                tracing::error!("cannot clean up: {e}");
+            }
         }
     }
 }

@@ -3,6 +3,7 @@
 //! Runs as a single instance: which routers are online is kept in memory.
 
 mod auth;
+mod awaited;
 mod clients;
 mod config;
 mod device;
@@ -19,6 +20,7 @@ mod own;
 mod portal;
 pub mod render;
 mod review;
+mod rollout;
 #[cfg(test)]
 mod samples;
 mod telemetry;
@@ -166,6 +168,7 @@ pub fn router(app: App) -> Router {
 
 pub use google::Google;
 pub use metrics::routes as metrics;
+pub use rollout::watch as watch_rollouts;
 pub use telemetry::clean_up;
 
 fn random<const N: usize>() -> [u8; N] {

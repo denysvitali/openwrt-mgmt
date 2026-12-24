@@ -10,7 +10,7 @@ use crate::fleet::{self, Change};
 use crate::http::{Body, Error, Proto, Result, missing, refuse};
 use crate::render::{original, scalar};
 use crate::review::{describe, review};
-use crate::{App, render};
+use crate::{App, render, rollout};
 use axum::Extension;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
@@ -100,18 +100,24 @@ pub async fn restore(
     Path((_, number)): Path<(i64, i64)>,
     Body(request): Body<RestoreRequest>,
 ) -> Result<StatusCode> {
-    let device = load_device(&app, id).await?;
-    let step = step(&app, id, number, &device.report).await?;
-    let change = Change {
-        device: id,
-        replaced: render::replaced(&step.current, &step.config, &device.report),
-        config: step.config,
-        overwrite: request.overwrite,
-    };
-    fleet::roll_out(&app, vec![change], &access.actor.name)
+    rollout::check_decided(&app, access.org, &[id]).await?;
+    let change = change_to(&app, id, number, request.overwrite).await?;
+    fleet::roll_out(&app, vec![change], &access.actor.name, None)
         .await
         .map_err(Error::Internal)?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Brings a router back to a revision. 0 is before the first one.
+pub async fn change_to(app: &App, id: i64, number: i64, overwrite: bool) -> Result<Change> {
+    let device = load_device(app, id).await?;
+    let step = step(app, id, number, &device.report).await?;
+    Ok(Change {
+        device: id,
+        replaced: render::replaced(&step.current, &step.config, &device.report),
+        config: step.config,
+        overwrite,
+    })
 }
 
 /// Adds what the router had itself to the config of a revision. `replaced` is

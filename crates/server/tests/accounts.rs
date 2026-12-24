@@ -332,6 +332,9 @@ async fn orgs_cannot_reach_each_other(db: PgPool) {
              SELECT org_id, id, sha256(id::text::bytea), true, 2, 'router' FROM site;
          INSERT INTO revision (org_id, device_id, number, rollout, first, overwrite, config)
              SELECT org_id, id, 1, id, true, false, '' FROM device;
+         INSERT INTO rollout (id, org_id, works_since, held, undo_minutes, undo_at)
+             SELECT id, org_id, now(), true, 15, now() + interval '1 hour' FROM device;
+         INSERT INTO awaited_client (device_id, mac, wifi) SELECT id, 'x', true FROM device;
          INSERT INTO api_key (org_id, sha256, name, role, created_by)
              VALUES ({ours}, 'x', 'ours', 'viewer', '');"
     )))
@@ -352,6 +355,8 @@ async fn orgs_cannot_reach_each_other(db: PgPool) {
             "SELECT concat((SELECT string_agg(s::text, ';' ORDER BY id) FROM site s),
                  (SELECT string_agg(d::text, ';' ORDER BY id) FROM device d),
                  (SELECT string_agg(r::text, ';' ORDER BY device_id, number) FROM revision r),
+                 (SELECT string_agg(o::text, ';' ORDER BY id) FROM rollout o),
+                 (SELECT string_agg(a::text, ';' ORDER BY device_id) FROM awaited_client a),
                  (SELECT string_agg(m::text, ';' ORDER BY account_id, org_id) FROM member m),
                  (SELECT string_agg(i::text, ';' ORDER BY id) FROM invitation i),
                  (SELECT string_agg(k::text, ';' ORDER BY id) FROM api_key k),
@@ -417,6 +422,9 @@ async fn orgs_cannot_reach_each_other(db: PgPool) {
         ),
         (Method::GET, format!("{device}/revisions/1")),
         (Method::POST, format!("{device}/revisions/1/restore")),
+        (Method::POST, format!("{device}/revisions/1/continue")),
+        (Method::POST, format!("{device}/revisions/1/keep")),
+        (Method::POST, format!("{device}/revisions/1/undo")),
     ];
     for (method, path) in &things {
         // As her own org, the things do not exist. As theirs, she has no access.
@@ -431,7 +439,10 @@ async fn orgs_cannot_reach_each_other(db: PgPool) {
         device_id: device,
         ..Default::default()
     };
-    let apply = ApplyRequest { items: vec![item] };
+    let apply = ApplyRequest {
+        items: vec![item],
+        ..Default::default()
+    };
     let apply = server
         .send(Method::POST, "/api/apply", &eve, theirs, apply)
         .await;

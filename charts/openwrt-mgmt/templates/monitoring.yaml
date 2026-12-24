@@ -51,8 +51,18 @@ spec:
           annotations:
             summary: {{ `A change did not work on {{ $labels.router }} in {{ $labels.site }}` | quote }}
             description: {{ printf "The router kept its old config, or went back to it. The reason is on its page. %s%s" $page $org | quote }}
+        # After a restart of the server, routers need a moment to say who is there.
+        - alert: OpenWrtRolloutWaits
+          expr: max by (id, org, site, router) (openwrt_mgmt_router_rollout_waits{job="{{ $job }}"}) == 1
+          for: 2m
+          labels:
+            severity: warning
+          annotations:
+            summary: {{ `The last change of {{ $labels.router }} in {{ $labels.site }} needs a decision` | quote }}
+            description: {{ printf "Devices did not come back to its Wi-Fi, so the other routers wait, or it cannot go back. Its page says more. %s%s" $page $org | quote }}
         - alert: OpenWrtClientsMissing
           expr: max by (id, org, site, router) (openwrt_mgmt_router_missing_clients{job="{{ $job }}"}) > 0
+          for: 2m
           labels:
             severity: warning
           annotations:

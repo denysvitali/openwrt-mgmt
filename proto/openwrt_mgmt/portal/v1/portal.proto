@@ -180,6 +180,36 @@ message Device {
   // What the internet reaches through its firewall, the worst first. Judged by
   // the config it reported last.
   repeated Opening openings = 30;
+  // Unset if nothing is open about its last change.
+  Rollout rollout = 35;
+}
+
+// What is still open about the change a router got last, or waits for. It is
+// about all routers that were changed together.
+message Rollout {
+  RolloutState state = 1;
+  // Of this router. POST /api/devices/{id}/revisions/{number}/continue lets the
+  // others have it, /keep also keeps it for good, and /undo takes it back on
+  // every router that has it.
+  int64 revision = 2;
+  // The router that went first. 0 if it was removed.
+  int64 first = 3;
+  // Until it goes back by itself, unless someone keeps it. Unset if it does not.
+  optional uint32 seconds_left = 4;
+  // Why it cannot go back.
+  string problem = 5;
+}
+
+enum RolloutState {
+  ROLLOUT_STATE_UNSPECIFIED = 0;
+  // The others wait until enough clients of the first router are back on it.
+  ROLLOUT_STATE_WAITING = 1;
+  // They are not, so an admin has to look.
+  ROLLOUT_STATE_PAUSED = 2;
+  // Every router that is online has it, and an admin has to keep it.
+  ROLLOUT_STATE_TRIAL = 3;
+  ROLLOUT_STATE_UNDOING = 4;
+  ROLLOUT_STATE_STUCK = 5;
 }
 
 message Opening {
@@ -205,6 +235,13 @@ message ReturnedClients {
   uint32 back = 2;
   // Since the router has the config.
   uint32 seconds = 3;
+  // How many of `back` are on the router itself. Others may still have the old
+  // config. The rollout goes on once these are at least half of those that are
+  // not on another router.
+  uint32 here = 4;
+  // Devices on a cable. Many of them sleep, so this is only a hint.
+  uint32 cable_before = 5;
+  uint32 cable_back = 6;
 }
 
 // The last measurements in short. Bytes, degrees Celsius, seconds.
@@ -365,6 +402,8 @@ message PlannedChange {
   // Wi-Fi that would be on the air twice, because the router has one of its own
   // with the same name. For ImportRequest, which turns off the router's own.
   repeated string duplicates = 11;
+  // What the router cannot get back if this is undone.
+  repeated string lost = 12;
 }
 
 message DiffLine {
@@ -375,6 +414,9 @@ message DiffLine {
 // POST /api/apply
 message ApplyRequest {
   repeated Item items = 1;
+  // Goes back unless someone keeps it within this time, from 5 minutes to a day.
+  // 0 for never.
+  uint32 undo_minutes = 2;
 
   message Item {
     int64 device_id = 1;

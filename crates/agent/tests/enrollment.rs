@@ -10,17 +10,18 @@ use openwrt_mgmt_proto::portal::apply_request::Item;
 use openwrt_mgmt_proto::portal::{
     AddSiteRequest, AgentUpdate, ApplyRequest, ConfigState, Device, DeviceDetail, EnrollmentToken,
     Import, ImportRequest, LoginRequest, Metrics, Neighborhood, Overview, Preview, RestoreRequest,
-    RevisionDetail, RevisionState, SaveSiteRequest, Series, SiteDetail,
+    RevisionDetail, RevisionState, RolloutState, SaveSiteRequest, Series, SiteDetail,
 };
 use openwrt_mgmt_proto::settings::{
     Action, Band, DeviceSettings, Edit, OwnNetwork, Radio, Security, SiteSettings, Wifi,
 };
 use openwrt_mgmt_proto::v1::{
-    AgentMessage, Hello, Option as UciOption, Report, ServerMessage, Status, SystemLog,
-    UpgradeFailure, UpgradeProgress, UpgradeStep, agent_message, option::Value, server_message,
+    AccessPoint, AgentMessage, Hello, Option as UciOption, Report, ServerMessage, Station, Status,
+    SystemLog, UpgradeFailure, UpgradeProgress, UpgradeStep, agent_message, option::Value,
+    server_message,
 };
 use openwrt_mgmt_proto::{Message, signed_content};
-use openwrt_mgmt_server::{App, Config, MIGRATOR, metrics, router};
+use openwrt_mgmt_server::{App, Config, MIGRATOR, metrics, router, watch_rollouts};
 use ring::signature::{Ed25519KeyPair, KeyPair};
 use rustls::pki_types::{CertificateDer, pem::PemObject};
 use sqlx::PgPool;
@@ -82,6 +83,7 @@ struct Server {
     metrics: Router,
     cookie: String,
     task: JoinHandle<()>,
+    watch: JoinHandle<()>,
     sockets: Sockets,
 }
 
@@ -99,6 +101,8 @@ impl Server {
         };
         let port = listener.local_addr().unwrap().port();
         let app = App::new(db.clone(), config(port)).unwrap();
+        let every = Duration::from_millis(200);
+        let watch = tokio::spawn(watch_rollouts(app.clone(), every));
         let (router, metrics) = (router(app.clone()), metrics(app));
         let service = router.clone();
         let sockets = Sockets::default();
@@ -116,6 +120,7 @@ impl Server {
             metrics,
             cookie: String::new(),
             task,
+            watch,
             sockets,
         };
         let login = server.login(PASSWORD).await;
@@ -129,6 +134,7 @@ impl Server {
     async fn restart(self) -> Self {
         let Self { port, tls, db, .. } = self;
         self.task.abort();
+        self.watch.abort();
         let _ = self.task.await;
         // Connections run in tasks of their own, which outlive the listener.
         for socket in self.sockets.lock().unwrap().drain(..) {
@@ -281,6 +287,11 @@ struct Scripted {
 
 impl Scripted {
     fn connect(server: &Server, ca: &TempDir, token: &str, status: Status) -> Self {
+        Self::connect_as(7, server, ca, token, status)
+    }
+
+    /// With a key of its own, for tests with several.
+    fn connect_as(key: u8, server: &Server, ca: &TempDir, token: &str, status: Status) -> Self {
         let mut roots = rustls::RootCertStore::empty();
         let ca = CertificateDer::from_pem_file(ca.path().join("ca.pem")).unwrap();
         roots.add(ca).unwrap();
@@ -319,7 +330,7 @@ impl Scripted {
                 };
                 let body = ServerMessage::decode(bytes).unwrap().body.unwrap();
                 if let server_message::Body::Challenge(challenge) = &body {
-                    let key = Ed25519KeyPair::from_seed_unchecked(&[7; 32]).unwrap();
+                    let key = Ed25519KeyPair::from_seed_unchecked(&[key; 32]).unwrap();
                     let signature = key.sign(&signed_content("localhost", &challenge.nonce));
                     let hello = Hello {
                         public_key: key.public_key().as_ref().into(),
@@ -347,10 +358,23 @@ impl Scripted {
 
     /// Has a radio, so that there is something to configure.
     fn report(&self, upgrade_failure: Option<UpgradeFailure>) {
+        self.report_with(&[], upgrade_failure);
+    }
+
+    /// With these clients on its Wi-Fi.
+    fn report_with(&self, clients: &[&str], upgrade_failure: Option<UpgradeFailure>) {
+        let station = |mac: &&str| Station {
+            mac: mac.to_string(),
+            ..Default::default()
+        };
         let options = [("type", "mac80211"), ("band", "5g"), ("channel", "36")];
         let report = Report {
             radios: vec![section("wifi-device", "radio0", &options)],
             lan_device: "br-lan".into(),
+            access_points: vec![AccessPoint {
+                stations: clients.iter().map(station).collect(),
+                ..Default::default()
+            }],
             upgrade_failure,
             ..Default::default()
         };
@@ -636,6 +660,11 @@ impl Server {
 
     /// Looks at the changes again if a router has reported another config since.
     async fn apply(&self, overwrite: bool) {
+        self.apply_for(0, overwrite).await;
+    }
+
+    /// Goes back after some minutes, unless someone keeps it.
+    async fn apply_for(&self, undo_minutes: u32, overwrite: bool) {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             let items = self.preview().await.changes.into_iter();
@@ -649,6 +678,7 @@ impl Server {
             });
             let request = ApplyRequest {
                 items: items.collect(),
+                undo_minutes,
             };
             let response = self.send(Method::POST, "/api/apply", request).await;
             if response.status() == StatusCode::NO_CONTENT {
@@ -1514,6 +1544,351 @@ async fn shows_the_log_of_a_router(db: PgPool) {
     assert_eq!((log.lines.len(), log.lines[1].len()), (2, 400));
     assert_eq!(log.before_revert, kept.before_revert);
     assert_eq!(log.reverted_revision, 7);
+}
+
+/// Two routers of a site with a Wi-Fi that both can have, and a client on the second.
+struct Pair {
+    server: Server,
+    ca: TempDir,
+    /// With their ids.
+    routers: Vec<(Scripted, i64)>,
+}
+
+fn new_agent(applied: u64) -> Status {
+    Status {
+        protocol_version: 5,
+        agent_version: env!("CARGO_PKG_VERSION").into(),
+        applied_revision: applied,
+        ..Default::default()
+    }
+}
+
+impl Pair {
+    async fn start(db: PgPool) -> Self {
+        let (server, ca) = setup(db).await;
+        let mut routers: Vec<(Scripted, i64)> = Vec::new();
+        for key in 1..=2 {
+            let token = server.add_site_and_token().await;
+            let router = Scripted::connect_as(key, &server, &ca, &token, new_agent(0));
+            let is_new = |d: &Device| routers.iter().all(|(_, id)| *id != d.id);
+            let devices = server.wait(|all| all.iter().any(is_new)).await;
+            let id = devices.iter().find(|d| is_new(d)).unwrap().id;
+            let approve = format!("/api/devices/{id}/approve");
+            server.change(Method::POST, &approve, ()).await;
+            router
+                .wait(|b| matches!(b, server_message::Body::Welcome(w) if w.approved))
+                .await;
+            routers.push((router, id));
+        }
+        let pair = Self {
+            server,
+            ca,
+            routers,
+        };
+        pair.report(0, &[]);
+        pair.report(1, &["phone"]);
+        pair.server.save_wifi("One", "first password").await;
+        let changed = |d: &Device| d.config() == ConfigState::Changed;
+        pair.server.wait(|all| all.iter().all(changed)).await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        pair
+    }
+
+    fn report(&self, router: usize, clients: &[&str]) {
+        self.routers[router].0.report_with(clients, None);
+    }
+
+    /// The router gets this revision, and it works.
+    async fn takes(&self, router: usize, revision: u64) {
+        let (router, id) = &self.routers[router];
+        router.wait_for_config(revision).await;
+        router.say(agent_message::Body::Status(new_agent(revision)));
+        let applied = async || -> i64 {
+            let query = "SELECT count(*) FROM revision
+                 WHERE device_id = $1 AND number = $2 AND state = 'applied'";
+            let query = sqlx::query_scalar(query).bind(id).bind(revision as i64);
+            query.fetch_one(&self.server.db).await.unwrap()
+        };
+        while applied().await == 0 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    async fn wait_for(&self, states: [RolloutState; 2]) {
+        let has = |d: &Device| {
+            let router = self.routers.iter().position(|(_, id)| *id == d.id);
+            let state = d.rollout.as_ref().map(|r| r.state());
+            state.unwrap_or_default() == states[router.unwrap()]
+        };
+        self.server.wait(|all| all.iter().all(has)).await;
+    }
+
+    async fn set(&self, change: &str) {
+        let query = sqlx::AssertSqlSafe(format!("UPDATE rollout SET {change}"));
+        sqlx::query(query).execute(&self.server.db).await.unwrap();
+    }
+
+    /// Presses a button about the last change of a router.
+    async fn decide(&self, router: usize, revision: u64, what: &str) -> StatusCode {
+        let id = self.routers[router].1;
+        let path = format!("/api/devices/{id}/revisions/{revision}/{what}");
+        self.server.send(Method::POST, &path, ()).await.status()
+    }
+
+    async fn is_refused(&self) -> bool {
+        let items = self.server.preview().await.changes.into_iter();
+        let item = |c: openwrt_mgmt_proto::portal::PlannedChange| Item {
+            device_id: c.device_id,
+            digest: c.digest,
+            overwrite: false,
+        };
+        let request = ApplyRequest {
+            items: items.map(item).collect(),
+            ..Default::default()
+        };
+        assert!(!request.items.is_empty());
+        let response = self.server.send(Method::POST, "/api/apply", request).await;
+        let status = response.status();
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        status == StatusCode::BAD_REQUEST && body.starts_with(b"The last change may still go back")
+    }
+
+    /// The server forgets what it has in memory, and one of the routers is gone.
+    async fn restart(self, applied: [Option<u64>; 2]) -> Self {
+        let ids: Vec<i64> = self.routers.iter().map(|(_, id)| *id).collect();
+        drop(self.routers);
+        let server = self.server.restart().await;
+        let mut pair = Self {
+            server,
+            ca: self.ca,
+            routers: Vec::new(),
+        };
+        for ((key, id), applied) in (1..).zip(ids).zip(applied) {
+            pair.connect(key, id, applied).await;
+        }
+        pair
+    }
+
+    async fn connect(&mut self, key: u8, id: i64, applied: Option<u64>) {
+        let Some(applied) = applied else {
+            let (say, _) = mpsc::channel();
+            let heard = Default::default();
+            return self.routers.push((Scripted { say, heard }, id));
+        };
+        let router = Scripted::connect_as(key, &self.server, &self.ca, "", new_agent(applied));
+        router
+            .wait(|b| matches!(b, server_message::Body::Welcome(_)))
+            .await;
+        self.routers.push((router, id));
+    }
+}
+
+const NOTHING: RolloutState = RolloutState::Unspecified;
+
+async fn moment() {
+    tokio::time::sleep(Duration::from_secs(1)).await;
+}
+
+/// A router stays online with a Wi-Fi that nobody can join, and so would the others.
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn the_others_wait_for_the_clients_of_the_first(db: PgPool) {
+    use RolloutState::{Paused, Waiting};
+    let pair = Pair::start(db).await;
+    pair.server.apply(false).await;
+    // The one with clients goes first, although it was added later.
+    pair.takes(1, 1).await;
+    pair.wait_for([Waiting, Waiting]).await;
+    // It can join another router, which still has the old config.
+    pair.report(0, &["phone"]);
+    moment().await;
+    assert!(pair.routers[0].0.configs().is_empty());
+    let id = pair.routers[1].1;
+    let device = pair.server.overview().await.devices;
+    let device = device.iter().find(|d| d.id == id).unwrap();
+    let clients = device.returned_clients.as_ref().unwrap();
+    assert_eq!((clients.before, clients.back, clients.here), (1, 1, 0));
+    assert_eq!(device.rollout.as_ref().unwrap().first, id);
+    let gauge = "openwrt_mgmt_router_rollout_waits";
+    assert_eq!(pair.server.gauge(gauge, id).await, 0.0);
+
+    pair.set("works_since = now() - interval '6 minutes'").await;
+    pair.wait_for([Paused, Paused]).await;
+    assert_eq!(pair.server.gauge(gauge, id).await, 1.0);
+    let pair = pair.restart([Some(0), Some(1)]).await;
+    pair.report(1, &["stranger"]);
+    moment().await;
+    assert!(pair.routers[0].0.configs().is_empty());
+    pair.wait_for([Paused, Paused]).await;
+
+    pair.report(1, &["phone"]);
+    pair.takes(0, 1).await;
+    pair.wait_for([NOTHING, NOTHING]).await;
+    assert_eq!(pair.server.gauge(gauge, id).await, 0.0);
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn an_admin_decides_about_a_paused_rollout(db: PgPool) {
+    use RolloutState::{Undoing, Waiting};
+    let pair = Pair::start(db).await;
+    pair.server.apply(false).await;
+    assert_eq!(pair.decide(1, 1, "continue").await, StatusCode::BAD_REQUEST);
+    pair.takes(1, 1).await;
+    pair.wait_for([Waiting, Waiting]).await;
+
+    // Another change for the first router: what the others wait for is over.
+    let id = pair.routers[1].1;
+    pair.server.go_back(id, 1, false).await;
+    pair.wait_for([NOTHING, NOTHING]).await;
+    pair.takes(1, 2).await;
+    pair.report(1, &["phone"]);
+    moment().await;
+    assert!(pair.routers[0].0.configs().is_empty());
+
+    pair.server.save_wifi("Two", "").await;
+    pair.server.apply(false).await;
+    pair.takes(1, 3).await;
+    pair.wait_for([Waiting, Waiting]).await;
+    // Whichever router they look at, and twice.
+    for router in [0, 1] {
+        let revision = [2, 3][router];
+        let done = pair.decide(router, revision, "continue").await;
+        assert_eq!(done, StatusCode::NO_CONTENT);
+    }
+    pair.takes(0, 2).await;
+    pair.wait_for([NOTHING, NOTHING]).await;
+    // This one is for the history.
+    assert_eq!(pair.decide(1, 3, "undo").await, StatusCode::BAD_REQUEST);
+
+    // The clients still have to be back, so going back is possible here.
+    pair.report(1, &["phone"]);
+    moment().await;
+    pair.server.save_wifi("Three", "").await;
+    pair.server.apply(false).await;
+    pair.takes(1, 4).await;
+    // Until it has said what it has now, the server cannot tell what to change.
+    let pair = pair.restart([Some(2), Some(4)]).await;
+    for _ in 0..2 {
+        let done = pair.decide(1, 4, "undo").await;
+        assert_eq!(done, StatusCode::NO_CONTENT);
+    }
+    assert_eq!(pair.decide(1, 4, "continue").await, StatusCode::BAD_REQUEST);
+    pair.wait_for([NOTHING, Undoing]).await;
+    pair.report(1, &[]);
+    pair.takes(1, 5).await;
+    pair.wait_for([NOTHING, NOTHING]).await;
+    assert!(pair.routers[0].0.configs().is_empty());
+    let revisions = pair.server.detail(id).await.revisions;
+    assert_eq!((revisions.len(), revisions[0].number), (5, 5));
+    let apply = {
+        let heard = pair.routers[1].0.heard.lock().unwrap();
+        let apply = heard.iter().find_map(|b| match b {
+            server_message::Body::Apply(apply) => Some(format!("{apply:?}")),
+            _ => None,
+        });
+        apply.unwrap()
+    };
+    assert!(apply.contains("\"Two\"") && !apply.contains("\"Three\""));
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn a_change_goes_back_unless_someone_keeps_it(db: PgPool) {
+    use RolloutState::{Trial, Undoing};
+    let pair = Pair::start(db).await;
+    pair.server.apply_for(15, false).await;
+    pair.takes(1, 1).await;
+    pair.report(1, &["phone"]);
+    pair.takes(0, 1).await;
+    pair.wait_for([Trial, Trial]).await;
+    let left = async |pair: &Pair| {
+        let device = pair.server.overview().await.devices.remove(0);
+        device.rollout.unwrap().seconds_left.unwrap()
+    };
+    assert!((850..=900).contains(&left(&pair).await));
+
+    // What would it go back to?
+    pair.server.save_wifi("Two", "").await;
+    assert!(pair.is_refused().await);
+    let restore = format!("/api/devices/{}/revisions/0/restore", pair.routers[0].1);
+    let restore = pair
+        .server
+        .send(Method::POST, &restore, RestoreRequest::default());
+    assert_eq!(restore.await.status(), StatusCode::BAD_REQUEST);
+    for _ in 0..2 {
+        let kept = pair.decide(0, 1, "keep").await;
+        assert_eq!(kept, StatusCode::NO_CONTENT);
+    }
+    assert_eq!(pair.decide(0, 1, "undo").await, StatusCode::BAD_REQUEST);
+    pair.wait_for([NOTHING, NOTHING]).await;
+
+    pair.server.apply_for(15, false).await;
+    pair.takes(1, 2).await;
+    pair.report(1, &["phone"]);
+    pair.takes(0, 2).await;
+    // The server was away, so nobody could keep it. One router is offline.
+    pair.server.wait(|all| all.iter().all(|d| d.online)).await;
+    let mut pair = pair;
+    pair.server.watch.abort();
+    pair.set("undo_at = now() - interval '1 hour'").await;
+    pair = pair.restart([None, Some(2)]).await;
+    pair.report(1, &["phone"]);
+    moment().await;
+    pair.wait_for([Trial, Trial]).await;
+    assert!((250..=300).contains(&left(&pair).await));
+
+    pair.set("undo_at = now()").await;
+    pair.takes(1, 3).await;
+    pair.wait_for([Undoing, NOTHING]).await;
+    let revisions = pair.server.detail(pair.routers[1].1).await.revisions;
+    assert_eq!(revisions[0].author, "Nobody kept it");
+    assert_eq!(pair.decide(1, 2, "keep").await, StatusCode::BAD_REQUEST);
+    let id = pair.routers.remove(0).1;
+    pair.connect(1, id, Some(2)).await;
+    pair.routers.reverse();
+    pair.report(0, &[]);
+    pair.takes(0, 3).await;
+    // The settings stay, so there is something to apply again.
+    let changed = |d: &Device| d.config() == ConfigState::Changed && d.rollout.is_none();
+    pair.server.wait(|all| all.iter().all(changed)).await;
+}
+
+/// The real agent, and one where nobody knows what was there before.
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn going_back_brings_the_old_config_or_says_why_not(db: PgPool) {
+    let (server, ca) = setup(db.clone()).await;
+    let (agent, id) = server.enroll(router_dir(&ca, WIRELESS)).await;
+    let undo = async |revision: i64| {
+        let path = format!("/api/devices/{id}/revisions/{revision}/undo");
+        server.change(Method::POST, &path, ()).await;
+    };
+    let state = async |state: RolloutState| {
+        let has = |d: &Device| d.rollout.as_ref().is_some_and(|r| r.state() == state);
+        server.wait(|all| all.iter().all(has)).await.remove(0)
+    };
+    server.save_wifi("Home", "first password").await;
+    server.wait_for_config(id, ConfigState::Changed).await;
+    server.apply_for(60, false).await;
+    state(RolloutState::Trial).await;
+    assert!(agent.config("wireless").contains("Home"));
+    undo(1).await;
+    server.wait_for_config(id, ConfigState::Changed).await;
+    let changed = |d: &Device| d.config() == ConfigState::Changed && d.rollout.is_none();
+    server.wait(|all| all.iter().all(changed)).await;
+    assert_eq!(sorted(&agent.config("wireless")), sorted(WIRELESS));
+
+    server.apply_for(60, false).await;
+    state(RolloutState::Trial).await;
+    sqlx::query("DELETE FROM revision WHERE number < 3")
+        .execute(&db)
+        .await
+        .unwrap();
+    undo(3).await;
+    let device = state(RolloutState::Stuck).await;
+    let problem = &device.rollout.as_ref().unwrap().problem;
+    assert!(problem.starts_with("Cannot go back: "), "{problem}");
+    let gauge = "openwrt_mgmt_router_rollout_waits";
+    assert_eq!(server.gauge(gauge, id).await, 1.0);
+    assert!(agent.config("wireless").contains("Home"));
+    agent.stop();
 }
 
 /// A radio with two networks, and a client on one of them.

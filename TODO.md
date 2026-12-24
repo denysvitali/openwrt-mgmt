@@ -9,17 +9,8 @@ the transaction, `agent.rs` or the init scripts need the e2e job.
 
 ## 2. Killer features
 
-What would make people choose this, in the order to build it. The first one makes all others safer.
+What would make people choose this, in the order to build it.
 
-- [ ] **Changes that undo themselves if the people do not come back** (M). *The one nobody else has.* Meraki and OpenWISP go back if the
-      *router* loses its server. A wrong Wi-Fi password or VLAN leaves the router online and the site dead, and today the rest of the
-      rollout follows at once (`fleet::react`). We already know who was there before.
-  - [ ] Hold the rollout after the first router until enough of its clients are back, 5 minutes by default. Otherwise pause, with "Continue" and "Go back".
-        Prefer a first router that has clients.
-  - [ ] Opt-in when applying: "Go back unless I keep it within 15 minutes / 1 hour / 24 hours". This is a normal restore from the history.
-  - [ ] Keep the awaited clients in the database, as they are lost when the server restarts.
-  - [ ] Count devices on a cable too, as a hint, because they sleep.
-  - Phones leave at night and change their address, so going back by itself is never the default.
 - [ ] **OpenWrt upgrades from the portal** (L, agent). The largest gap: all others have it, and we only show that a router has a root hole.
   - The agent survives them, on the VM. Try it by hand first, on a real router with little flash.
   - [ ] Show which upgrades there are, and whether an image can be built. Read only.
@@ -34,7 +25,7 @@ What would make people choose this, in the order to build it. The first one make
         router. Mark them in the charts. This is the audit log too.
 - [ ] **Blueprints** (L). Ten sites with the same Wi-Fi mean typing a new password ten times. Shared settings per org, with single parts changed per
       site, and one review of what changes on every router, which others do not show. Start with "Copy settings from another site" (S).
-      Only after rollouts wait for clients. Section names must not change, or networks are torn down.
+      Section names must not change, or networks are torn down.
 - [ ] **Replace a broken router** (M). "Takes the place of ..." when approving: takes over role, networks, radios and edits, and lists what does not
       fit. The same for moving a router to another site. Archive the old one instead of deleting its history.
 - [ ] **Connect sites with one switch** (M, agent). Tailscale is there, but each router is set up by hand, and overlapping subnets are found by

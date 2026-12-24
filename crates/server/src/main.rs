@@ -1,6 +1,9 @@
-use openwrt_mgmt_server::{App, Config, Google, clean_up, metrics, migrate, router};
+use openwrt_mgmt_server::{
+    App, Config, Google, clean_up, metrics, migrate, router, watch_rollouts,
+};
 use sqlx::PgPool;
 use std::error::Error;
+use std::time::Duration;
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 
@@ -71,6 +74,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     migrate(&db).await?;
     let app = App::new(db, config)?;
     tokio::spawn(clean_up(app.clone()));
+    tokio::spawn(watch_rollouts(app.clone(), Duration::from_secs(5)));
     if let Ok(address) = std::env::var("METRICS_LISTEN") {
         let listener = TcpListener::bind(&address).await?;
         let metrics = metrics(app.clone());

@@ -146,7 +146,7 @@ export function Site({
       </Header>
 
       {detail.unavailable && <ErrorNotice>{detail.unavailable}</ErrorNotice>}
-      <Rollout devices={routers.filter((d) => d.approved)} />
+      <Rollout devices={routers.filter((d) => d.approved)} act={act} />
       {settings.wifi.length > 0 && !settings.country && (
         <Country id={id} detail={detail} act={act} onSaved={reload} />
       )}

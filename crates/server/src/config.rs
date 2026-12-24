@@ -9,7 +9,7 @@ use crate::own::Own;
 use crate::review::{review, room_for_tailscale};
 use crate::telemetry::Subject;
 use crate::vault::Vault;
-use crate::{App, edits, history, import, render, telemetry, updates};
+use crate::{App, edits, history, import, render, rollout, telemetry, updates};
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post, put};
@@ -71,6 +71,18 @@ pub fn routes() -> Router<App> {
         .route(
             "/api/devices/{id}/revisions/{number}/restore",
             post(history::restore),
+        )
+        .route(
+            "/api/devices/{id}/revisions/{number}/continue",
+            post(rollout::go_on),
+        )
+        .route(
+            "/api/devices/{id}/revisions/{number}/keep",
+            post(rollout::keep),
+        )
+        .route(
+            "/api/devices/{id}/revisions/{number}/undo",
+            post(rollout::undo),
         )
 }
 
@@ -255,6 +267,9 @@ async fn preview(State(app): State<App>, SiteId(id): SiteId) -> Result<Proto<Pre
                     if plan.full_control() {
                         change.duplicates = review.duplicates;
                     }
+                    let replaced = render::replaced(&plan.current, wanted, &plan.report);
+                    let old = plan.current.clone();
+                    change.lost = history::with_own(old, vec![replaced], &plan.report).1;
                     change.diff = diff(&before, wanted, &plan.settings);
                     change.digest = plan.digest(&app);
                     change.local_changes = local_changes;
@@ -272,6 +287,10 @@ async fn apply(
     Extension(access): Extension<Access>,
     Body(request): Body<ApplyRequest>,
 ) -> Result<StatusCode> {
+    let undo_minutes = Some(request.undo_minutes).filter(|m| *m > 0);
+    if undo_minutes.is_some_and(|m| !rollout::UNDO_MINUTES.contains(&m)) {
+        return Err(refuse("Changes can go back after 5 minutes to a day"));
+    }
     let mut plans: HashMap<i64, Plan> = (fleet::plans(&app, Some(access.org), None)
         .await?
         .into_iter())
@@ -283,6 +302,12 @@ async fn apply(
         let plan = (plans.remove(&item.device_id))
             .filter(|plan| plan.device.approved && plan.digest(&app) == item.digest)
             .ok_or_else(|| refuse("The settings changed in the meantime, look at them again"))?;
+        if undo_minutes.is_some() && plan.unknown {
+            return Err(refuse(format!(
+                "{} has a config that the server does not know, so it cannot go back to it",
+                plan.device.hostname
+            )));
+        }
         let config = plan.wanted.map_err(refuse)?;
         changes.push(Change {
             device: item.device_id,
@@ -294,7 +319,10 @@ async fn apply(
     if changes.is_empty() {
         return Err(refuse("Choose at least one router"));
     }
-    fleet::roll_out(&app, changes, &access.actor.name)
+    let devices: Vec<i64> = changes.iter().map(|c| c.device).collect();
+    rollout::check_decided(&app, access.org, &devices).await?;
+    let undo_minutes = undo_minutes.map(|m| m as i32);
+    fleet::roll_out(&app, changes, &access.actor.name, undo_minutes)
         .await
         .map_err(Error::Internal)?;
     Ok(StatusCode::NO_CONTENT)

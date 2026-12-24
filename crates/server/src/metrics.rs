@@ -2,14 +2,14 @@
 //! no login there, and of one org next to the API.
 
 use crate::auth::Access;
-use crate::device::BACK_AFTER;
+use crate::awaited::{self, BACK_AFTER};
 use crate::exposure::Firewall;
-use crate::{App, fleet, updates};
+use crate::{App, fleet, rollout, updates};
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::get;
 use axum::{Extension, Router};
-use openwrt_mgmt_proto::portal::AgentUpdate;
+use openwrt_mgmt_proto::portal::{AgentUpdate, RolloutState};
 use std::fmt::Write;
 
 pub fn routes(app: App) -> Router {
@@ -34,6 +34,8 @@ async fn metrics(app: &App, org: Option<i64>) -> Result<String, StatusCode> {
     };
     let plans = fleet::plans(app, org, None).await.map_err(failed)?;
     let updates = updates::states(app, org).await.map_err(failed)?;
+    let returned = awaited::returned(&app.0.db, org).await.map_err(failed)?;
+    let rollouts = rollout::open(app, org).await.map_err(failed)?;
     let mut out = String::new();
     let mut gauge = |name: &str, help: &str, value: &dyn Fn(&fleet::Plan) -> Option<f64>| {
         let _ = writeln!(out, "# HELP {name} {help}\n# TYPE {name} gauge");
@@ -71,9 +73,21 @@ async fn metrics(app: &App, org: Option<i64>) -> Result<String, StatusCode> {
         "openwrt_mgmt_router_missing_clients",
         "Devices on its Wi-Fi before the last config, if none of them came back.",
         &|p| {
-            let clients = app.0.online.returned_clients(p.device.id);
+            let clients = returned.get(&p.device.id);
             let gone = clients.filter(|c| c.back == 0 && c.seconds as u64 > BACK_AFTER.as_secs());
             Some(gone.map_or(0.0, |c| c.before.into()))
+        },
+    );
+    gauge(
+        "openwrt_mgmt_router_rollout_waits",
+        "An admin has to decide about its last change: its clients did not come back, so other \
+         routers wait, or it cannot go back.",
+        &|p| {
+            let open = rollouts.get(&p.device.id);
+            yes(open.is_some_and(|r| match r.state() {
+                RolloutState::Paused => r.first == p.device.id,
+                state => state == RolloutState::Stuck,
+            }))
         },
     );
     gauge(

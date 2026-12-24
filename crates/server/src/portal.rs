@@ -5,7 +5,7 @@ use crate::device::Event;
 use crate::exposure::Firewall;
 use crate::fleet::{self, Plan};
 use crate::http::{self, Body, Proto, Result, refuse};
-use crate::{App, clients, config, hex, metrics, orgs, random, updates};
+use crate::{App, awaited, clients, config, hex, metrics, orgs, random, rollout, updates};
 use axum::Extension;
 use axum::Router;
 use axum::extract::{DefaultBodyLimit, Request, State};
@@ -168,6 +168,8 @@ async fn overview(
     let plans = fleet::plans(&app, Some(access.org), None).await?;
     let plans: HashMap<i64, Plan> = plans.into_iter().map(|p| (p.device.id, p)).collect();
     let mut updates = updates::states(&app, Some(access.org)).await?;
+    let mut returned = awaited::returned(&app.0.db, Some(access.org)).await?;
+    let mut rollouts = rollout::open(&app, Some(access.org)).await?;
     let mut device = |row: DeviceRow| {
         let plan = plans.get(&row.id);
         let (config, config_message) = plan.map(config::state).unwrap_or_default();
@@ -182,7 +184,8 @@ async fn overview(
             config_message,
             summary: app.0.online.summary(row.id),
             access_point: plan.is_some_and(Plan::access_point),
-            returned_clients: app.0.online.returned_clients(row.id),
+            returned_clients: returned.remove(&row.id),
+            rollout: rollouts.remove(&row.id),
             agent_update: update.state.into(),
             agent_update_message: update.error,
             agent_update_step: match update.state {

@@ -7,6 +7,7 @@ import {
   Checkbox,
   Group,
   Menu,
+  NativeSelect,
   Stack,
   Text,
 } from "@mantine/core";
@@ -22,6 +23,7 @@ import {
   type Device,
   type DiffLine,
   type PlannedChange,
+  RolloutState,
 } from "../gen/openwrt_mgmt/portal/v1/portal_pb";
 import type { Act } from "./App";
 import * as api from "./api";
@@ -46,8 +48,18 @@ const BADGES = {
 
 export const configText = ({ config }: Device) => BADGES[config]?.[1];
 
+/** These need a decision, or explain why nothing happens. */
+const ROLLOUT_BADGES: Partial<Record<RolloutState, string[]>> = {
+  [RolloutState.PAUSED]: ["orange", "Paused"],
+  [RolloutState.TRIAL]: ["blue", "Goes back unless kept"],
+  [RolloutState.UNDOING]: ["blue", "Going back…"],
+  [RolloutState.STUCK]: ["red", "Could not go back"],
+};
+
 export function ConfigBadge({ device }: { device: Device }) {
-  const badge = BADGES[device.config];
+  const { rollout } = device;
+  const badge =
+    (rollout && ROLLOUT_BADGES[rollout.state]) ?? BADGES[device.config];
   return badge && <Badge color={badge[0]}>{badge[1]}</Badge>;
 }
 
@@ -57,6 +69,13 @@ export const needsReview = ({ config, localChanges }: Device) =>
   [ConfigState.CHANGED, ConfigState.FAILED, ConfigState.BLOCKED].includes(
     config,
   );
+
+const UNDO = [
+  { value: "0", label: "Keep it" },
+  { value: "15", label: "Go back after 15 minutes" },
+  { value: "60", label: "Go back after 1 hour" },
+  { value: "1440", label: "Go back after 24 hours" },
+];
 
 /** What a config means for a router, in words. The config itself on demand. */
 export function Changes({
@@ -268,11 +287,13 @@ function Review({
   const { data, error, reload } = useLoad(() => api.preview(site), []);
   const [skipped, setSkipped] = useState(new Set<bigint>());
   const [overwrite, setOverwrite] = useState(false);
+  const [undo, setUndo] = useState("0");
   const { busy, error: failed, run } = useAction();
 
   const changes = data?.changes.filter((c) => !only || c.deviceId === only);
   const possible = changes?.filter((c) => !c.problem) ?? [];
   const chosen = possible.filter((c) => !skipped.has(c.deviceId));
+  const lost = undo === "0" ? [] : chosen.filter((c) => c.lost.length > 0);
   const edited = chosen.some((c) => c.localChanges.length > 0);
   const close = () => busy || onClose();
 
@@ -282,7 +303,7 @@ function Review({
       digest,
       overwrite,
     }));
-    if (await run(() => act(() => api.apply(items)))) onClose();
+    if (await run(() => act(() => api.apply(items, Number(undo))))) onClose();
   }
 
   return (
@@ -347,9 +368,23 @@ function Review({
         />
       )}
       {possible.length > 0 && (
+        <NativeSelect
+          label="If nobody presses Keep"
+          description="Going back helps if you could lock yourself out. The time starts once the change works on the first router."
+          value={undo}
+          onChange={(e) => setUndo(e.target.value)}
+          data={UNDO}
+        />
+      )}
+      <Notes
+        lines={lost.flatMap((c) =>
+          c.lost.map((text) => `If ${c.name} goes back: ${text}`),
+        )}
+      />
+      {possible.length > 0 && (
         <Text size="sm" c="dimmed">
           {chosen.length > 1 &&
-            "One router goes first. The others follow once it works, and stay as they are if it does not. "}
+            "One router goes first. The others follow once it works and the devices on its Wi-Fi are back, and stay as they are if it does not. "}
           A router that loses contact goes back to its old config by itself.
           Wi-Fi and networks can be interrupted for a moment.
         </Text>
