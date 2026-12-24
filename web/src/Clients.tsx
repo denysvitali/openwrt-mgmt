@@ -1,6 +1,16 @@
 import { create } from "@bufbuild/protobuf";
-import { Anchor, Button, Card, EmptyState, Group, Text } from "@mantine/core";
 import {
+  Anchor,
+  Button,
+  Card,
+  EmptyState,
+  Group,
+  NativeSelect,
+  SegmentedControl,
+  Text,
+} from "@mantine/core";
+import {
+  IconArrowsDownUp,
   IconBan,
   IconDeviceDesktop,
   IconDevices,
@@ -8,7 +18,6 @@ import {
   IconPin,
   IconPinFilled,
   IconPlugConnectedX,
-  IconSearch,
   IconWifi,
   IconWifi1,
   IconWifi2,
@@ -16,6 +25,7 @@ import {
 import { useState } from "react";
 import type {
   Client,
+  ClientTraffic,
   Device,
   Site,
   SiteDetail,
@@ -88,6 +98,7 @@ export function Clients({
 }) {
   const { data, error } = useLoad(api.clients, [loadedAt]);
   const { filter, search, site: siteId } = useFilters(FILTERS);
+  const [ranking, setRanking] = useState(false);
   const site = sites.find((s) => String(s.id) === siteId);
   const found = (data?.clients ?? []).filter(
     (c) => (!site || c.siteId === site.id) && matches(c, search),
@@ -98,7 +109,26 @@ export function Clients({
       <Header
         title="Clients"
         about="Everything that uses your routers, updated every minute"
-      />
+      >
+        {data && sites.length > 0 && (
+          <Button
+            variant="default"
+            style={{ flexShrink: 0 }}
+            leftSection={<IconArrowsDownUp size={18} />}
+            onClick={() => setRanking(true)}
+          >
+            Most traffic
+          </Button>
+        )}
+      </Header>
+      {data && ranking && (
+        <Traffic
+          sites={sites}
+          first={site ?? sites[0]}
+          clients={data.clients}
+          onClose={() => setRanking(false)}
+        />
+      )}
       {error && <ErrorNotice>{error}</ErrorNotice>}
       {!data && !error && <Loading />}
       {data && data.clients.length > 0 && (
@@ -141,6 +171,88 @@ export function Clients({
         </Card>
       )}
     </>
+  );
+}
+
+/** Who is using up the line. */
+function Traffic({
+  sites,
+  first,
+  clients,
+  onClose,
+}: {
+  sites: Site[];
+  first?: Site;
+  /** To name them. */
+  clients: Client[];
+  onClose: () => void;
+}) {
+  const [site, setSite] = useState(first?.id ?? 0n);
+  const [hours, setHours] = useState("24");
+  const { data, error } = useLoad(
+    () => api.traffic(site, Number(hours)),
+    [site, hours],
+  );
+  const total = (c: ClientTraffic) =>
+    Number(c.downloadedBytes) + Number(c.uploadedBytes);
+  return (
+    <Dialog title="Most traffic" kind="side" onClose={onClose}>
+      <Text size="sm" c="dimmed">
+        Over Wi-Fi, also to other devices at home. Nobody measures what goes
+        over cables.
+      </Text>
+      <Group gap="sm">
+        {sites.length > 1 && (
+          <NativeSelect
+            flex={1}
+            aria-label="Site"
+            value={String(site)}
+            onChange={(event) => setSite(BigInt(event.target.value))}
+            data={sites.map((s) => ({ value: String(s.id), label: s.name }))}
+          />
+        )}
+        <SegmentedControl
+          size="xs"
+          aria-label="Time range"
+          value={hours}
+          onChange={setHours}
+          data={[
+            { value: "1", label: "Last hour" },
+            { value: "24", label: "Last day" },
+          ]}
+        />
+      </Group>
+      {error && <ErrorNotice>{error}</ErrorNotice>}
+      {!data && !error && <Loading />}
+      {data?.clients.length === 0 && (
+        <Text size="sm">
+          Nothing yet. Routers measure this once their agent is up to date.
+        </Text>
+      )}
+      <List
+        items={data?.clients ?? []}
+        order="Most first"
+        id={(c) => c.mac}
+        title="Name"
+        name={({ mac }) => {
+          const known = clients.find((c) => c.siteId === site && c.mac === mac);
+          return known ? label(known) : mac;
+        }}
+        columns={[
+          {
+            title: "Download",
+            cell: (c) => bytes(Number(c.downloadedBytes)),
+          },
+          { title: "Upload", cell: (c) => bytes(Number(c.uploadedBytes)) },
+          {
+            title: "Total",
+            cell: (c) => bytes(total(c)),
+            by: total,
+            descending: true,
+          },
+        ]}
+      />
+    </Dialog>
   );
 }
 

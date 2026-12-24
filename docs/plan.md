@@ -334,7 +334,7 @@ the thing belongs to it. Queries for lists filter by org themselves. Updates of 
 - `webhook`, `alert`: where an org gets its messages, and which problems there are to tell.
 - `event`: what happened and who did it, for a year. Outlives the router or site it is about.
 - `sample`: one row per router and minute with all its measurements, kept for 30 days, about 20 MB per router. `series` says what they are.
-- `client_sample`: the same for its Wi-Fi clients, about 70 MB for 30 of them. Apart, so that the charts of a router need not read through them.
+- `client_sample`: the same for its Wi-Fi clients, about 95 MB for 30 of them. Apart, so that the charts of a router need not read through them.
 
 ### Restarting a router
 
@@ -359,8 +359,9 @@ no internet traffic of its own, so it shows what goes over its Wi-Fi, and only g
   without the router or its clients. Not every driver can tell, so parts may be missing.
 - **Networks nearby:** only when an editor asks, and not stored. A scan takes one radio after the other off its channel again and again,
   for up to 40 seconds. It runs beside everything else on the router, so a change never waits for it.
-- **Clients:** signal, speed and loss of up to 64 per router, found by their address across all routers of a site. This also shows who was
-  there and when, for 30 days.
+- **Clients:** signal, speed, loss and traffic of up to 64 per router, found by their address across all routers of a site. This also shows who was
+  there and when, for 30 days, and who used the most in the last day. Traffic is that over Wi-Fi, no matter where it goes, as counting what
+  passes the firewall would get in the way of offloading.
 - **The way out:** 30 pings a minute to the gateway, the DNS server and our server. Routers talk to these anyway, so nobody else learns about
   them. Who never answers is left out. Results only arrive while the router is connected, so an outage is a gap and not a loss of 100%.
 

@@ -11,7 +11,7 @@ use openwrt_mgmt_proto::portal::{
     AddSiteRequest, AgentUpdate, ApplyRequest, ConfigState, Device, DeviceDetail, EnrollmentToken,
     EventKind, Events, Import, ImportRequest, InstallOpenwrtRequest, LoginRequest, Metrics,
     Neighborhood, OutageCause, Outages, Overview, Preview, RestoreRequest, RevisionDetail,
-    RevisionState, RolloutState, SaveSiteRequest, Series, SiteDetail,
+    RevisionState, RolloutState, SaveSiteRequest, Series, SiteDetail, Traffic,
 };
 use openwrt_mgmt_proto::settings::{
     Action, Band, BlockedDevice, DeviceSettings, Edit, OwnNetwork, Radio, Security, SiteSettings,
@@ -2026,6 +2026,8 @@ dev) printf 'phy#1
 \tchannel busy time:\t\t300000 ms
 ' ;;
 *phy1-ap0*) printf 'Station 02:00:00:00:00:01 (on phy1-ap0)
+\trx bytes:\t90
+\ttx bytes:\t9000
 \ttx packets:\t6000
 \ttx retries:\t600
 \ttx failed:\t120
@@ -2114,7 +2116,23 @@ async fn metrics_are_kept_for_a_while(db: PgPool) {
     let find = |name: &str| series.iter().find(|s| s.name == name).unwrap();
     assert_eq!(find("wifi.client.signal").value, [-111.0, -51.0]);
     assert_eq!(find("wifi.client.losses").value, [1.0]);
+    assert_eq!(find("wifi.client.transmit").value, [1.0]);
     assert!(client("02:00:00:00:00:02").await.is_empty());
+    // It connected again a moment ago, and has received 5 since.
+    sqlx::query(
+        "INSERT INTO client_sample SELECT device_id, at + interval '1 minute', series,
+             array_fill(5::float8, ARRAY[cardinality(series)]) FROM client_sample
+         ORDER BY at DESC LIMIT 1",
+    )
+    .execute(&db)
+    .await
+    .unwrap();
+    let path = format!("/api/sites/{site}/traffic/24");
+    let used: Traffic = decode(server.send(Method::GET, &path, ()).await).await;
+    let used: Vec<_> = (used.clients.iter())
+        .map(|c| (c.mac.as_str(), c.downloaded_bytes, c.uploaded_bytes))
+        .collect();
+    assert_eq!(used, [("02:00:00:00:00:01", 65, 65)]);
 
     let app = App::new(db.clone(), config(server.port)).unwrap();
     let cleaner = tokio::spawn(openwrt_mgmt_server::clean_up(app));
@@ -2123,7 +2141,7 @@ async fn metrics_are_kept_for_a_while(db: PgPool) {
         sqlx::query_scalar(query).fetch_one(&db).await.unwrap()
     };
     let deadline = Instant::now() + Duration::from_secs(10);
-    while count().await != 4 {
+    while count().await != 5 {
         assert!(Instant::now() < deadline, "the old sample is still there");
         tokio::time::sleep(Duration::from_millis(100)).await;
     }

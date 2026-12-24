@@ -5,7 +5,7 @@ use crate::metrics::{Output, Point};
 use openwrt_mgmt_proto::v1::{AccessPoint, Report, Station};
 use std::collections::BTreeMap;
 
-/// Each is six values, and a message must stay below 256 KiB.
+/// Each is eight values, and a message must stay below 256 KiB.
 const MAX_CLIENTS: usize = 64;
 
 /// Packets sent, sent again, and lost.
@@ -119,6 +119,18 @@ impl Radios {
             "wifi.client.losses",
             "{packet}",
             each(|s| Some(s.tx_failed as f64)),
+        );
+        // As the router sees it. Not one with a direction, as there is no room for another
+        // attribute. Older servers take fewer values, so these come last.
+        out.sum(
+            "wifi.client.transmit",
+            "By",
+            each(|s| Some(s.tx_bytes as f64)),
+        );
+        out.sum(
+            "wifi.client.receive",
+            "By",
+            each(|s| Some(s.rx_bytes as f64)),
         );
     }
 

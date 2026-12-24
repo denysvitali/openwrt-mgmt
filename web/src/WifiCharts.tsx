@@ -185,6 +185,8 @@ function Link({
   const sum = (name: string) =>
     combined(named(data, name), "", (a, b) => a + b);
   const packets = sum("wifi.client.packets");
+  const traffic = (name: string, label: string) =>
+    combined(named(data, name), label, (a, b) => a + b);
   const speed = (name: string, label: string) =>
     combined(named(data, name), label, Math.max);
   return (
@@ -210,6 +212,19 @@ function Link({
         {...time}
         max={0.1}
         format={percent}
+      />
+      <Chart
+        title="Traffic"
+        about="Over Wi-Fi, also to other devices at home."
+        // Bytes, shown as bits.
+        unit={1 / 8}
+        max={1000 / 8}
+        format={bitRate}
+        lines={[
+          ...traffic("wifi.client.transmit", "Download"),
+          ...traffic("wifi.client.receive", "Upload"),
+        ]}
+        {...time}
       />
       <Chart
         title="Speed of the link"

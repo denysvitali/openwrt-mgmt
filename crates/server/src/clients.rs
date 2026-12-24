@@ -1,18 +1,18 @@
 //! The devices on the networks of a site. Every router knows only a part: the
 //! gateway has their names and addresses, an access point who is on its Wi-Fi.
 
-use crate::auth::{Access, DeviceId};
+use crate::auth::{Access, DeviceId, SiteId};
 use crate::config::{ANSWER_TIMEOUT, ask};
 use crate::device::Event;
 use crate::http::{Proto, Result, refuse};
 use crate::own::{Own, from_site};
 use crate::render::Subnet;
-use crate::{App, awaited, fleet, render};
+use crate::{App, awaited, fleet, render, telemetry};
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::{Extension, Router};
-use openwrt_mgmt_proto::portal::{Client, Clients, EventKind, WifiLink};
+use openwrt_mgmt_proto::portal::{Client, ClientTraffic, Clients, EventKind, Traffic, WifiLink};
 use openwrt_mgmt_proto::settings::SiteSettings;
 use openwrt_mgmt_proto::v1::{Interface, Neighbor, Report};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -21,10 +21,30 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 const DISCONNECT_PROTOCOL: i64 = 8;
 
 pub fn routes() -> Router<App> {
-    Router::new().route("/api/clients", get(list)).route(
-        "/api/devices/{id}/clients/{mac}/disconnect",
-        post(disconnect),
-    )
+    Router::new()
+        .route("/api/clients", get(list))
+        .route("/api/sites/{id}/traffic/{hours}", get(traffic))
+        .route(
+            "/api/devices/{id}/clients/{mac}/disconnect",
+            post(disconnect),
+        )
+}
+
+async fn traffic(
+    State(app): State<App>,
+    Extension(access): Extension<Access>,
+    SiteId(id): SiteId,
+    Path((_, hours)): Path<(i64, i64)>,
+) -> Result<Proto<Traffic>> {
+    let used = telemetry::traffic(&app, access.org, id, hours).await?;
+    let clients = used.into_iter().map(|(mac, down, up)| ClientTraffic {
+        mac,
+        downloaded_bytes: down as u64,
+        uploaded_bytes: up as u64,
+    });
+    Ok(Proto(Traffic {
+        clients: clients.collect(),
+    }))
 }
 
 /// Takes a device off the Wi-Fi of a router. It may be back at once.

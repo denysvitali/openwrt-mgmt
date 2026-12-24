@@ -339,6 +339,7 @@ fn things(site: &str, device: &str) -> Vec<(Method, String)> {
         (Method::POST, format!("{device}/scan")),
         (Method::GET, format!("{device}/metrics/1")),
         (Method::GET, format!("{site}/outages/24")),
+        (Method::GET, format!("{site}/traffic/24")),
         (Method::GET, format!("{device}/events")),
         (Method::GET, format!("{device}/outages/24")),
         (

@@ -17,12 +17,12 @@ type Error = Box<dyn std::error::Error + Send + Sync>;
 
 pub const KEEP_DAYS: i32 = 30;
 /// Of one message. A router with many interfaces has about 200, and the agent
-/// sends six for each of up to 64 clients.
-const MAX_VALUES: usize = 700;
+/// sends eight for each of up to 64 clients.
+const MAX_VALUES: usize = 850;
 /// Of one router over time, and of its clients. Phones make up addresses, so
 /// the clients must not take the space of the rest.
 const MAX_SERIES: i64 = 500;
-const MAX_CLIENT_SERIES: i64 = 6000;
+const MAX_CLIENT_SERIES: i64 = 8000;
 /// What the names of measurements about a single client start with.
 const CLIENT: &str = "wifi.client.";
 /// Routers send every minute. Protects the database from those that do not.
@@ -428,6 +428,56 @@ pub async fn query(
         step: step as u32,
         series: into_series(points, step),
     })
+}
+
+/// How many clients to list by what they use.
+const MAX_USERS: i64 = 50;
+
+/// What each Wi-Fi client of a site has downloaded and uploaded in the last hours, at most
+/// a day, the largest first.
+pub async fn traffic(
+    app: &App,
+    org: i64,
+    site: i64,
+    hours: i64,
+) -> Result<Vec<(String, f64, f64)>, sqlx::Error> {
+    let own = app.0.charts.of(org);
+    // They are never closed.
+    let _own = own.acquire().await;
+    let _any = app.0.charts.all.acquire().await;
+    let mut tx = app.0.db.begin().await?;
+    sqlx::query("SET LOCAL statement_timeout = '15s'")
+        .execute(&mut *tx)
+        .await?;
+    // Counters start over when a client connects again. Nobody knows about the time before
+    // the first value.
+    sqlx::query_as(
+        "WITH router AS MATERIALIZED (SELECT id FROM device WHERE site_id = $1),
+         wanted AS MATERIALIZED (
+             SELECT id, name = 'wifi.client.transmit' AS down,
+                 substring(attributes FROM 'wifi\\.client\\.mac=([^\\n]*)') AS mac
+             FROM series WHERE device_id IN (SELECT id FROM router)
+                 AND name IN ('wifi.client.transmit', 'wifi.client.receive')),
+         point AS (
+             SELECT u.id, u.value::float8, lag(u.value::float8) OVER (PARTITION BY u.id ORDER BY at) AS before
+             FROM client_sample CROSS JOIN unnest(series, value) AS u (id, value)
+             -- Looking for each in a list would take three times as long.
+             JOIN wanted ON wanted.id = u.id
+             WHERE device_id = ANY (ARRAY(SELECT id FROM router))
+                 AND at > now() - make_interval(hours => $2::int)),
+         used AS (
+             SELECT id, sum(CASE WHEN value >= before THEN value - before ELSE value END) AS bytes
+             FROM point WHERE before IS NOT NULL GROUP BY id)
+         SELECT mac, coalesce(sum(bytes) FILTER (WHERE down), 0)::float8,
+             coalesce(sum(bytes) FILTER (WHERE NOT down), 0)::float8
+         FROM used JOIN wanted USING (id) WHERE mac IS NOT NULL
+         GROUP BY mac HAVING sum(bytes) > 0 ORDER BY sum(bytes) DESC, mac LIMIT $3",
+    )
+    .bind(site)
+    .bind(hours.clamp(1, 24))
+    .bind(MAX_USERS)
+    .fetch_all(&mut *tx)
+    .await
 }
 
 fn into_series(points: Vec<Point>, step: i64) -> Vec<Series> {

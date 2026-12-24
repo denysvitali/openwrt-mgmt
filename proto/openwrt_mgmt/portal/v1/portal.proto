@@ -716,6 +716,18 @@ message Metrics {
   repeated Series series = 2;
 }
 
+// GET /api/sites/{id}/traffic/{hours}: which Wi-Fi clients used the most in the last
+// hours, at most a day. The largest first.
+message Traffic {
+  repeated ClientTraffic clients = 1;
+}
+
+message ClientTraffic {
+  string mac = 1;
+  uint64 downloaded_bytes = 2;
+  uint64 uploaded_bytes = 3;
+}
+
 // GET /api/outages/{hours}, /api/sites/{id}/outages/{hours} and
 // /api/devices/{id}/outages/{hours}: when routers were away for more than three
 // minutes, the newest first. The last 500 of up to 30 days.

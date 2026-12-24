@@ -45,6 +45,7 @@ import {
   SaveWebhookRequestSchema,
   SessionSchema,
   SiteDetailSchema,
+  TrafficSchema,
   WebhookSchema,
 } from "../gen/openwrt_mgmt/portal/v1/portal_pb";
 import {
@@ -327,6 +328,10 @@ export const setRollingUpdates = (site: bigint, on: boolean) =>
 
 export const metrics = async (device: bigint, hours: number) =>
   read(MetricsSchema, await send("GET", `devices/${device}/metrics/${hours}`));
+
+/** Which Wi-Fi clients of a site used the most. */
+export const traffic = async (site: bigint, hours: number) =>
+  read(TrafficSchema, await send("GET", `sites/${site}/traffic/${hours}`));
 
 /** `of` is a router or a site such as "sites/1", or empty for all routers. */
 export const outages = async (of: string, hours: number) =>
