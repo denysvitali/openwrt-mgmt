@@ -179,6 +179,17 @@ If Wi-Fi of the site is still not on the air after 12 minutes, the portal says s
 radar. The time starts with each connection, as a router connects anew with each config and after each start. Nothing goes back because of this: the router
 is fine, and someone may still be on another band.
 
+### Replacing and moving a router
+
+A new router is approved first, as its report says what fits (`place.rs`). Then it gets the settings of the old one, and the router itself changes
+with the usual review. Radios are matched by band. A change to the old router's own config comes along if the new one has the same section, and
+if the network devices in it exist. The rest is listed, as is what was set up on the old router itself, because that cannot be copied from a report without passwords.
+
+The old one has to be offline, or two routers could have the same addresses. It goes to the archive: `archived_at` is set and `approved` is not,
+so that nothing counts on it anymore, also on an older server. It keeps its events, outages and measurements, and cannot connect: with its old config,
+it would do the same job as the new one. Moving to another site drops what refers to networks and Wi-Fi of the old site by number.
+Neither works while a change is on its way, or may still go back.
+
 ### Tailscale
 
 Part of a revision, but set up after the revision is confirmed, because installing it takes longer than a rollback may wait. It has a

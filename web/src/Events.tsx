@@ -29,6 +29,8 @@ export const WHAT: Record<EventKind, string> = {
   [EventKind.OPENWRT_REQUESTED]: "Upgrade of OpenWrt requested",
   [EventKind.OPENWRT_UPGRADED]: "Other version of OpenWrt",
   [EventKind.OPENWRT_FAILED]: "Upgrade of OpenWrt failed",
+  [EventKind.REPLACED]: "Took the place of another router",
+  [EventKind.MOVED]: "Moved to another site",
   [EventKind.SITE_ADDED]: "Site added",
   [EventKind.SITE_REMOVED]: "Site removed",
   [EventKind.SITE_SAVED]: "Site settings saved",

@@ -15,8 +15,6 @@ What would make people choose this, in the order to build it.
 - [ ] **Blueprints** (L). Ten sites with the same Wi-Fi mean typing a new password ten times. Shared settings per org, with single parts changed per
       site, and one review of what changes on every router, which others do not show. Start with "Copy settings from another site" (S).
       Section names must not change, or networks are torn down.
-- [ ] **Replace a broken router** (M). "Takes the place of ..." when approving: takes over role, networks, radios and edits, and lists what does not
-      fit. The same for moving a router to another site. Archive the old one instead of deleting its history.
 - [ ] **Connect sites with one switch** (M, agent). Tailscale is there, but each router is set up by hand, and overlapping subnets are found by
       failing. Choose sites and networks, check for overlaps, fill in the settings, review. Then show which pairs work and which routes wait for approval.
 - [ ] **A channel plan for the site** (L, agent). Routers report which channels they may use. Scan one router after the other and propose

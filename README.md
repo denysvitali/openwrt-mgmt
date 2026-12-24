@@ -103,6 +103,10 @@ state, also to the one before the first change. Only passwords cannot come back,
 A change reaches one router first. The others wait until at least half of the devices that were on its Wi-Fi are back, or until you press
 "Continue". If you could lock yourself out, let the change go back by itself when you apply it: it only stays if you press "Keep" in time.
 
+If a router is broken, add the new one like any other, and approve it. On its page, "Replace a broken router" gives it the site, role, networks, radio
+settings and changes of the old one, and says what does not fit. "Move to another site" is there too. Both change the router only once you review and
+apply that. The old router stays under "Replaced routers" of the site, with its history. If you repaired it, remove it there, and add it again.
+
 Tailscale is installed from OpenWrt's repositories if the router has 25 MB of free storage. Otherwise, the router gets a smaller build of it, which
 takes 4 MB of flash and about 15 MB of memory. With less than 6.3 MB of free storage, that build is in memory too, and the router downloads it again
 after each restart. Use an auth key, or log in with the link that shows up after applying. If the router loses this server because of it, it turns

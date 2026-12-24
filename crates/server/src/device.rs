@@ -90,6 +90,13 @@ impl Online {
         (id, receiver)
     }
 
+    /// As if the router was connected.
+    #[cfg(test)]
+    pub fn pretend(&self, device: i64, report: Report) {
+        self.add(device);
+        self.set_report(device, report);
+    }
+
     fn remove(&self, device: i64, id: u64) {
         let mut connections = self.connections.lock().unwrap();
         if connections.get(&device).is_some_and(|live| live.id == id) {
@@ -261,7 +268,8 @@ async fn update(app: &App, hello: &Hello) -> Result<Option<Known>, Error> {
     let mut tx = app.0.db.begin().await?;
     let found: Option<(i64, String)> = sqlx::query_as(
         "UPDATE device SET hostname = $2, model = $3, openwrt_release = $4, openwrt_target = $5
-         FROM (SELECT id, openwrt_release FROM device WHERE public_key = $1 FOR UPDATE) before
+         FROM (SELECT id, openwrt_release FROM device WHERE public_key = $1
+             AND archived_at IS NULL FOR UPDATE) before
          WHERE device.id = before.id RETURNING before.id, before.openwrt_release",
     )
     .bind(&hello.public_key)
@@ -796,4 +804,19 @@ async fn send(socket: &mut WebSocket, body: server_message::Body) -> Result<(), 
 /// Routers are not trusted to send sensible text. Postgres rejects NUL.
 pub fn clean(text: &str) -> String {
     text.chars().filter(|c| !c.is_control()).take(128).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[sqlx::test]
+    async fn archived_routers_stay_out(db: sqlx::PgPool) {
+        let (app, _) = crate::samples::app_with_router(&db).await;
+        let hello = Hello::default();
+        assert!(update(&app, &hello).await.unwrap().is_some());
+        let archive = "UPDATE device SET approved = false, archived_at = now()";
+        sqlx::query(archive).execute(&db).await.unwrap();
+        assert!(update(&app, &hello).await.unwrap().is_none());
+    }
 }

@@ -46,7 +46,7 @@ export function Outages({
   const single = devices.length === 1;
   const name = (id: bigint) => {
     const device = devices.find((d) => d.id === id);
-    return device ? nameOf(device) : "Removed router";
+    return device ? nameOf(device) : "Former router";
   };
   const shares = data?.availability.filter((a) => a.share < 1) ?? [];
   const router: Column<Outage> = {

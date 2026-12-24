@@ -152,6 +152,33 @@ message Overview {
   // The agent of the newest commit, for sites that do not wait for releases.
   // Empty if this server only knows releases.
   string rolling_agent = 4;
+  // Not among the devices.
+  repeated ArchivedDevice archived = 5;
+}
+
+// A router that another one took the place of. Its events, outages and metrics
+// are still there, and DELETE /api/devices/{id} removes them.
+message ArchivedDevice {
+  int64 id = 1;
+  int64 site_id = 2;
+  string hostname = 3;
+  string model = 4;
+  // Unix time.
+  int64 archived_at = 5;
+  // Unset if that one is gone too.
+  optional int64 replaced_by = 6;
+}
+
+// GET /api/devices/{id}/replace/{old} and /api/devices/{id}/move/{site}: what a
+// router would not take along to the place of another one, or to another site.
+// POST does it. The router itself only changes once that is applied.
+message NewPlace {
+  // Settings from the portal that do not fit.
+  repeated string lost = 1;
+  // What someone set up on the old router itself, which this one lacks.
+  repeated string missing = 2;
+  // What to look after.
+  repeated string notes = 3;
 }
 
 message Site {
@@ -704,6 +731,10 @@ enum EventKind {
   // The router runs another version, with the old and the new one.
   EVENT_KIND_OPENWRT_UPGRADED = 26;
   EVENT_KIND_OPENWRT_FAILED = 27;
+  // It took the place of another router, whose name is in the detail.
+  EVENT_KIND_REPLACED = 28;
+  // From one site to another, with both.
+  EVENT_KIND_MOVED = 29;
 
   // About a site.
   EVENT_KIND_SITE_ADDED = 30;

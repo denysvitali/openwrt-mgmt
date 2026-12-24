@@ -350,6 +350,10 @@ fn things(site: &str, device: &str) -> Vec<(Method, String)> {
         (Method::POST, format!("{device}/revisions/1/continue")),
         (Method::POST, format!("{device}/revisions/1/keep")),
         (Method::POST, format!("{device}/revisions/1/undo")),
+        (Method::GET, format!("{device}/replace/1")),
+        (Method::POST, format!("{device}/replace/1")),
+        (Method::GET, format!("{device}/move/1")),
+        (Method::POST, format!("{device}/move/1")),
     ]
 }
 
@@ -791,6 +795,16 @@ async fn every_change_leaves_an_event_in_its_org(db: PgPool) {
         EventKind::UpdateRequested,
     )
     .await;
+    // There and back.
+    let second = id_of("SELECT id FROM site WHERE name = 'Second'").await;
+    let queued = "UPDATE revision SET state = 'cancelled' WHERE state = 'queued'";
+    sqlx::query(queued).execute(&db).await.unwrap();
+    let decided = "UPDATE rollout SET undo_at = NULL, undone_by = NULL";
+    sqlx::query(decided).execute(&db).await.unwrap();
+    for to in [second, site_id] {
+        let path = path(&device, &format!("move/{to}"));
+        ann(post(), &path, none(), EventKind::Moved).await;
+    }
     ann(delete(), &device, none(), EventKind::Removed).await;
     ann(delete(), &site, none(), EventKind::SiteRemoved).await;
 
@@ -806,7 +820,7 @@ async fn every_change_leaves_an_event_in_its_org(db: PgPool) {
     // Nothing is missing above. The others need the router, and reading its log changes nothing.
     for (method, path) in things(&site, &device) {
         let tried = method == Method::GET
-            || ["scan", "restart", "log", "openwrt", "install"]
+            || ["scan", "restart", "log", "openwrt", "install", "replace/1", "move/1"]
                 .iter()
                 .any(|a| path.ends_with(&format!("/{a}")));
         assert!(

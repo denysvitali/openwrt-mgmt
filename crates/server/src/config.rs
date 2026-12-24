@@ -198,6 +198,11 @@ async fn remove_site(
     let mut tx = app.0.db.begin().await?;
     let kind = EventKind::SiteRemoved;
     events::record(&mut tx, About::Site(id), kind, &access.actor.name, "").await?;
+    // Nobody can see them without their site.
+    sqlx::query("DELETE FROM device WHERE site_id = $1 AND archived_at IS NOT NULL")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
     let removed = sqlx::query(
         "DELETE FROM site WHERE id = $1
          AND NOT EXISTS (SELECT FROM device WHERE site_id = site.id)",

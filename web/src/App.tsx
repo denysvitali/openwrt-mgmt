@@ -46,6 +46,7 @@ import {
   type Session,
 } from "../gen/openwrt_mgmt/portal/v1/portal_pb";
 import { type Adding, AddRouter } from "./AddRouter";
+import { Archived } from "./Archived";
 import * as api from "./api";
 import { Clients } from "./Clients";
 import { Crash } from "./Crash";
@@ -264,7 +265,7 @@ function Portal({
     await refresh();
   };
 
-  function content({ sites, devices, rollingAgent }: Overview) {
+  function content({ sites, devices, archived, rollingAgent }: Overview) {
     if (view.page === "settings" && org.role === Role.ADMIN)
       return (
         <Settings
@@ -282,7 +283,19 @@ function Portal({
             key={device.id}
             device={device}
             devices={devices}
+            sites={sites}
             tab={view.tab}
+            loadedAt={loadedAt}
+            act={act}
+          />
+        );
+      const old = archived.find((d) => d.id === view.id);
+      if (view.page === "routers" && old)
+        return (
+          <Archived
+            key={old.id}
+            router={old}
+            devices={devices}
             loadedAt={loadedAt}
             act={act}
           />
@@ -294,6 +307,7 @@ function Portal({
             key={site.id}
             site={site}
             devices={devices}
+            archived={archived}
             rollingAgent={rollingAgent}
             loadedAt={loadedAt}
             act={act}
@@ -322,7 +336,7 @@ function Portal({
           <Events
             known={(e) =>
               e.deviceId
-                ? devices.some((d) => d.id === e.deviceId)
+                ? [...devices, ...archived].some((d) => d.id === e.deviceId)
                 : sites.some((s) => s.id === e.siteId)
             }
             loadedAt={loadedAt}

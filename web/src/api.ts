@@ -23,6 +23,7 @@ import {
   MembersSchema,
   MetricsSchema,
   NeighborhoodSchema,
+  NewPlaceSchema,
   OutagesSchema,
   OverviewSchema,
   PreviewSchema,
@@ -184,6 +185,17 @@ export const decide = (
   revision: bigint,
   what: "continue" | "keep" | "undo",
 ) => send("POST", `devices/${device}/revisions/${revision}/${what}`);
+
+/** What a router would not take along to another place, a router or a site. */
+export const newPlace = async (
+  device: bigint,
+  how: "replace" | "move",
+  target: bigint,
+) =>
+  read(NewPlaceSchema, await send("GET", `devices/${device}/${how}/${target}`));
+
+export const take = (device: bigint, how: "replace" | "move", target: bigint) =>
+  send("POST", `devices/${device}/${how}/${target}`);
 
 export const revision = async (device: bigint, number: bigint) =>
   read(

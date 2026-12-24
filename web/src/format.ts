@@ -67,3 +67,9 @@ export function channelOf(mhz: number) {
 
 export const linkSpeed = (mbits: number) =>
   mbits >= 1000 ? `${mbits / 1000} Gbit/s` : `${mbits} Mbit/s`;
+
+/** Of Unix time. */
+export const day = (seconds: bigint) =>
+  new Date(Number(seconds) * 1000).toLocaleDateString([], {
+    dateStyle: "medium",
+  });

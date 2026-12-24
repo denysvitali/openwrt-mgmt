@@ -22,6 +22,7 @@ mod metrics;
 mod orgs;
 mod outages;
 mod own;
+mod place;
 mod portal;
 pub mod render;
 mod review;

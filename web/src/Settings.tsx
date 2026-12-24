@@ -20,6 +20,7 @@ import {
 } from "../gen/openwrt_mgmt/portal/v1/portal_pb";
 import type { Act } from "./App";
 import * as api from "./api";
+import { day } from "./format";
 import { Notifications } from "./Notifications";
 import {
   Actions,
@@ -51,11 +52,6 @@ const RoleBadge = ({ role }: { role: Role }) => (
     {ROLES.find(([r]) => r === role)?.[1]}
   </Badge>
 );
-
-const day = (seconds: bigint) =>
-  new Date(Number(seconds) * 1000).toLocaleDateString([], {
-    dateStyle: "medium",
-  });
 
 type Editing =
   | { kind: "invite" }

@@ -7,7 +7,7 @@ use crate::exposure::Firewall;
 use crate::fleet::{self, Plan};
 use crate::http::{self, Body, Proto, Result, refuse};
 use crate::{
-    App, awaited, clients, config, firmware, hex, metrics, orgs, outages, random, rollout, silent,
+    App, awaited, clients, config, firmware, hex, metrics, orgs, outages, place, random, rollout, silent,
     updates, webhook,
 };
 use axum::Extension;
@@ -18,7 +18,7 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use openwrt_mgmt_proto::portal::{
-    AddSiteRequest, AgentUpdate, Device, EnrollmentToken, EventKind, Overview, Site,
+    AddSiteRequest, AgentUpdate, ArchivedDevice, Device, EnrollmentToken, EventKind, Overview, Site,
 };
 use ring::digest;
 use std::collections::HashMap;
@@ -63,6 +63,7 @@ pub fn routes(app: App) -> Router<App> {
         .merge(firmware::routes())
         .merge(orgs::org_routes())
         .merge(outages::routes())
+        .merge(place::routes())
         .merge(webhook::routes())
         .layer(middleware::from_fn_with_state(
             app.clone(),
@@ -152,6 +153,16 @@ struct DeviceRow {
     silent_secs: i64,
 }
 
+#[derive(sqlx::FromRow)]
+struct ArchivedRow {
+    id: i64,
+    site_id: i64,
+    hostname: String,
+    model: String,
+    archived_at: i64,
+    replaced_by: Option<i64>,
+}
+
 async fn overview(
     State(app): State<App>,
     Extension(access): Extension<Access>,
@@ -168,11 +179,28 @@ async fn overview(
          left(encode(sha256(public_key), 'hex'), 16) AS fingerprint,
          extract(epoch FROM now() - last_seen)::bigint AS silent_secs
          FROM device JOIN site ON site.id = device.site_id
-         WHERE device.org_id = $1 ORDER BY approved, site.name, hostname, device.id",
+         WHERE device.org_id = $1 AND archived_at IS NULL
+         ORDER BY approved, site.name, hostname, device.id",
     )
     .bind(access.org)
     .fetch_all(&app.0.db)
     .await?;
+    let archived: Vec<ArchivedRow> = sqlx::query_as(
+        "SELECT id, site_id, hostname, model, replaced_by,
+         extract(epoch FROM archived_at)::bigint AS archived_at
+         FROM device WHERE org_id = $1 AND archived_at IS NOT NULL ORDER BY device.archived_at DESC",
+    )
+    .bind(access.org)
+    .fetch_all(&app.0.db)
+    .await?;
+    let archived = archived.into_iter().map(|row| ArchivedDevice {
+        id: row.id,
+        site_id: row.site_id,
+        hostname: row.hostname,
+        model: row.model,
+        archived_at: row.archived_at,
+        replaced_by: row.replaced_by,
+    });
     let plans = fleet::plans(&app, Some(access.org), None).await?;
     let plans: HashMap<i64, Plan> = plans.into_iter().map(|p| (p.device.id, p)).collect();
     let mut updates = updates::states(&app, Some(access.org)).await?;
@@ -233,6 +261,7 @@ async fn overview(
             })
             .collect(),
         latest_agent: updates::RELEASE.into(),
+        archived: archived.collect(),
         rolling_agent: app.0.rolling_agent.clone().unwrap_or_default(),
     }))
 }
@@ -243,10 +272,13 @@ async fn approve(
     DeviceId(id): DeviceId,
 ) -> Result<StatusCode> {
     let mut tx = app.0.db.begin().await?;
-    let approved = sqlx::query("UPDATE device SET approved = true WHERE id = $1 AND NOT approved")
-        .bind(id)
-        .execute(&mut *tx)
-        .await?;
+    let approved = sqlx::query(
+        "UPDATE device SET approved = true
+         WHERE id = $1 AND NOT approved AND archived_at IS NULL",
+    )
+    .bind(id)
+    .execute(&mut *tx)
+    .await?;
     if approved.rows_affected() > 0 {
         let kind = EventKind::Approved;
         events::record(&mut tx, About::Device(id), kind, &access.actor.name, "").await?;

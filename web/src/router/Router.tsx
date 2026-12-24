@@ -22,7 +22,9 @@ import {
   IconGauge,
   IconGitCompare,
   IconHistory,
+  IconMapPin,
   IconNetwork,
+  IconReplace,
   IconRotate,
   IconServerCog,
   IconShield,
@@ -36,6 +38,7 @@ import {
   ConfigState,
   type Device,
   type DeviceDetail,
+  type Site,
 } from "../../gen/openwrt_mgmt/portal/v1/portal_pb";
 import { AgentNotice } from "../Agent";
 import { type Act, Loading } from "../App";
@@ -61,6 +64,7 @@ import { Import } from "./Import";
 import { Log } from "./Log";
 import { Network } from "./Network";
 import { Overview } from "./Overview";
+import { Move, Replace, ReplaceOffer } from "./Place";
 import { System } from "./System";
 import { Tailscale } from "./Tailscale";
 import { Wifi } from "./Wifi";
@@ -87,12 +91,14 @@ const BASICS = ["overview", "wifi", "clients", "history"];
 export function Router({
   device,
   devices,
+  sites,
   tab,
   loadedAt,
   act,
 }: {
   device: Device;
   devices: Device[];
+  sites: Site[];
   /** From the URL. A link to "import" opens that dialog. */
   tab: string;
   /** When the device list was loaded. The details are loaded with it. */
@@ -108,6 +114,7 @@ export function Router({
   });
   const [removing, setRemoving] = useState(false);
   const [importing, setImporting] = useState(false);
+  const [placing, setPlacing] = useState<"replace" | "move">();
   const [showingLog, setShowingLog] = useState(false);
   const [restarting, setRestarting] = useState(false);
   const active = TABS.find((t) => t.id === tab) ?? TABS[0];
@@ -181,6 +188,20 @@ export function Router({
                   Import to the site
                 </Menu.Item>
                 <Menu.Item
+                  leftSection={<IconReplace size={16} />}
+                  disabled={!device.online || !data?.fullControl}
+                  onClick={() => setPlacing("replace")}
+                >
+                  Replace a broken router
+                </Menu.Item>
+                <Menu.Item
+                  leftSection={<IconMapPin size={16} />}
+                  disabled={sites.length < 2}
+                  onClick={() => setPlacing("move")}
+                >
+                  Move to another site
+                </Menu.Item>
+                <Menu.Item
                   leftSection={<IconFileText size={16} />}
                   disabled={!device.online}
                   onClick={() => setShowingLog(true)}
@@ -241,6 +262,16 @@ export function Router({
             <OpenwrtNotice device={device} />
             {active.id === "overview" &&
               data?.fullControl &&
+              device.online &&
+              data.revisions.length === 0 && (
+                <ReplaceOffer
+                  device={device}
+                  devices={devices}
+                  onOpen={() => setPlacing("replace")}
+                />
+              )}
+            {active.id === "overview" &&
+              data?.fullControl &&
               data.revisions.length === 0 && (
                 <ImportOffer
                   device={device}
@@ -280,6 +311,22 @@ export function Router({
           detail={data}
           act={act}
           onClose={() => setImporting(false)}
+        />
+      )}
+      {placing === "replace" && (
+        <Replace
+          device={device}
+          devices={devices}
+          act={act}
+          onClose={() => setPlacing(undefined)}
+        />
+      )}
+      {placing === "move" && (
+        <Move
+          device={device}
+          sites={sites}
+          act={act}
+          onClose={() => setPlacing(undefined)}
         />
       )}
       {showingLog && (

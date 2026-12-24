@@ -326,18 +326,7 @@ pub async fn roll_out(
         .bind(&ids)
         .execute(&mut *tx)
         .await?;
-    // Those that wait for the clients of one of these would wait for something
-    // else now.
-    sqlx::query(
-        "WITH ended AS (UPDATE rollout SET held = false WHERE held AND works_since IS NOT NULL
-             AND id IN (SELECT rollout FROM revision WHERE first AND device_id = ANY($1))
-             RETURNING id)
-         UPDATE revision SET state = 'cancelled', reason = 'The first router got another change'
-         WHERE state = 'queued' AND rollout IN (SELECT id FROM ended)",
-    )
-    .bind(&ids)
-    .execute(&mut *tx)
-    .await?;
+    release(&mut tx, &ids, "The first router got another change").await?;
     if changes.len() > 1 || undo_minutes.is_some() {
         sqlx::query(
             "INSERT INTO rollout (id, org_id, held, undo_minutes)
@@ -411,6 +400,27 @@ pub async fn roll_out(
     for change in &changes {
         app.0.online.send(change.device, Event::Config);
     }
+    Ok(())
+}
+
+/// Cancels what waits for the clients of one of these routers, as it would wait
+/// for something else from now on.
+pub async fn release(
+    db: &mut sqlx::PgConnection,
+    devices: &[i64],
+    reason: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "WITH ended AS (UPDATE rollout SET held = false WHERE held AND works_since IS NOT NULL
+             AND id IN (SELECT rollout FROM revision WHERE first AND device_id = ANY($1))
+             RETURNING id)
+         UPDATE revision SET state = 'cancelled', reason = $2
+         WHERE state = 'queued' AND rollout IN (SELECT id FROM ended)",
+    )
+    .bind(devices)
+    .bind(reason)
+    .execute(db)
+    .await?;
     Ok(())
 }
 

@@ -168,7 +168,7 @@ impl<'a> Own<'a> {
         })
     }
 
-    fn lan(&self) -> Option<&Section> {
+    pub fn lan(&self) -> Option<&Section> {
         self.interfaces().find(|s| Some(&*s.name) == self.name(0))
     }
 

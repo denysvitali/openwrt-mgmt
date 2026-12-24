@@ -22,6 +22,7 @@ import {
 } from "@tabler/icons-react";
 import { type ReactNode, useContext, useState } from "react";
 import type {
+  ArchivedDevice,
   Device,
   SiteDetail,
   Site as SiteInfo,
@@ -39,6 +40,7 @@ import {
   WifiSchema,
 } from "../gen/openwrt_mgmt/settings/v1/settings_pb";
 import { type Act, Loading } from "./App";
+import { Archive } from "./Archived";
 import * as api from "./api";
 import { RouterList } from "./Devices";
 import { Outages } from "./Outages";
@@ -87,6 +89,7 @@ type Editing =
 export function Site({
   site,
   devices,
+  archived,
   rollingAgent,
   loadedAt,
   act,
@@ -95,6 +98,7 @@ export function Site({
   site: SiteInfo;
   /** All of the organization. */
   devices: Device[];
+  archived: ArchivedDevice[];
   /** Empty if the server only offers releases. */
   rollingAgent: string;
   loadedAt?: Date;
@@ -262,6 +266,10 @@ export function Site({
       {routers.some((d) => d.approved) && (
         <Outages of={`sites/${id}`} devices={routers} loadedAt={loadedAt} />
       )}
+      <Archive
+        routers={archived.filter((d) => d.siteId === id)}
+        devices={devices}
+      />
       <Updates site={site} rollingAgent={rollingAgent} act={act} />
 
       {dialog && editing.kind === "site" && <SiteForm {...dialog} />}

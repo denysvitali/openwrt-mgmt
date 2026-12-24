@@ -26,3 +26,9 @@ CREATE TABLE alert (
     PRIMARY KEY (device_id, kind)
 );
 CREATE INDEX ON alert (org_id);
+
+-- Another router took its place. It stays for its history, is not approved
+-- anymore and cannot connect.
+ALTER TABLE device
+    ADD archived_at timestamptz,
+    ADD replaced_by bigint REFERENCES device ON DELETE SET NULL;
