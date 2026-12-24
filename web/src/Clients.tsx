@@ -218,6 +218,7 @@ export function ClientList({
     <>
       <List
         items={[...clients].sort(order)}
+        order="Connected first"
         id={key}
         title="Name"
         name={label}
@@ -234,19 +235,40 @@ export function ClientList({
         onShow={(c) => setShown(key(c))}
         columns={[
           { title: "Status", cell: (c) => <Place client={c} /> },
-          ...(devices.length > 1 ? [{ title: "Router", cell: name }] : []),
-          { title: "Network", cell: (c) => c.network },
+          ...(devices.length > 1
+            ? [{ title: "Router", cell: name, by: name }]
+            : []),
+          { title: "Network", cell: (c) => c.network, by: (c) => c.network },
           {
             title: "IP address",
             cell: ({ addresses }) => {
               const v4 = addresses.filter(isV4);
               return (v4.length ? v4 : addresses.slice(0, 1)).join(", ");
             },
+            by: ({ addresses }) => addresses.find(isV4) ?? addresses[0],
           },
           { title: "MAC address", cell: (c) => c.mac, minor: true },
-          { title: "Signal", cell: signal, minor: true },
-          { title: "Traffic", cell: traffic, minor: true },
-          { title: "Connected for", cell: since, minor: true },
+          {
+            title: "Signal",
+            cell: signal,
+            minor: true,
+            // The weakest first.
+            by: (c) => c.wifi?.signalDbm,
+          },
+          {
+            title: "Traffic",
+            cell: traffic,
+            minor: true,
+            by: ({ wifi }) =>
+              wifi && Number(wifi.downloadedBytes) + Number(wifi.uploadedBytes),
+            descending: true,
+          },
+          {
+            title: "Connected for",
+            cell: since,
+            minor: true,
+            by: ({ wifi }) => wifi && Number(wifi.connectedSecs),
+          },
         ]}
       />
       {client && (

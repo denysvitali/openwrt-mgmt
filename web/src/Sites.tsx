@@ -4,6 +4,7 @@ import { useState } from "react";
 import type { Device, Site } from "../gen/openwrt_mgmt/portal/v1/portal_pb";
 import type { Act } from "./App";
 import * as api from "./api";
+import { urgency } from "./Devices";
 import { needsReview } from "./Review";
 import { FormDialog, Header, List, Status } from "./ui";
 
@@ -50,10 +51,12 @@ export function Sites({
       {sites.length > 0 && (
         <Card padding={0}>
           <List
-            items={sites.map((site) => ({
-              ...site,
-              devices: devices.filter((d) => d.siteId === site.id),
-            }))}
+            items={sites
+              .map((site) => ({
+                ...site,
+                devices: devices.filter((d) => d.siteId === site.id),
+              }))
+              .sort((a, b) => worst(a.devices) - worst(b.devices))}
             id={(s) => s.id}
             title="Name"
             name={(s) => s.name}
@@ -102,6 +105,8 @@ export function Sites({
     </>
   );
 }
+
+const worst = (devices: Device[]) => Math.min(2, ...devices.map(urgency));
 
 function Health({ devices }: { devices: Device[] }) {
   const approved = devices.filter((d) => d.approved);

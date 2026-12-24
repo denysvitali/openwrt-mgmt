@@ -22,6 +22,7 @@ import {
 import { type ReactNode, useRef, useState } from "react";
 import {
   AgentUpdate,
+  ConfigState,
   type Device,
   type Opening,
   OpeningKind,
@@ -351,12 +352,25 @@ export const RouterIcon = ({
   );
 
 /** From the internet to the clients and back. */
-function traffic({ accessPoint, summary }: Device) {
+const rates = ({ accessPoint, summary }: Device) =>
   // Its cable only shows what is for the access point itself.
-  const [down, up] = accessPoint
+  accessPoint
     ? [summary?.wifiDownloadPerSec, summary?.wifiUploadPerSec]
     : [summary?.receivedPerSec, summary?.sentPerSec];
-  return down !== undefined && downUp(bitRate(down), bitRate(up ?? 0));
+
+/** From 0, for what does not work, to 2 for what is fine. */
+export function urgency(device: Device) {
+  const { approved, online, config, agentUpdate, vulnerable } = device;
+  if (
+    !approved ||
+    !online ||
+    [ConfigState.FAILED, ConfigState.BLOCKED].includes(config) ||
+    agentUpdate === AgentUpdate.FAILED
+  )
+    return 0;
+  return needsReview(device) || agentUpdate === AgentUpdate.MANUAL || vulnerable
+    ? 1
+    : 2;
 }
 
 export const RouterList = ({
@@ -368,7 +382,8 @@ export const RouterList = ({
   inSite?: boolean;
 }) => (
   <List
-    items={devices}
+    items={[...devices].sort((a, b) => urgency(a) - urgency(b))}
+    order="What needs attention"
     id={(d) => d.id}
     title="Name"
     name={nameOf}
@@ -389,15 +404,27 @@ export const RouterList = ({
             <Exposed device={d} />
           </Stack>
         ),
+        by: (d) => (d.online ? 0 : 1 + d.secondsSinceSeen),
+        descending: true,
       },
-      { title: "Model", cell: (d) => d.model },
-      ...(inSite ? [] : [{ title: "Site", cell: (d: Device) => d.site }]),
+      { title: "Model", cell: (d) => d.model, by: (d) => d.model },
+      ...(inSite
+        ? []
+        : [
+            {
+              title: "Site",
+              cell: (d: Device) => d.site,
+              by: (d: Device) => d.site,
+            },
+          ]),
       {
         title: "Processor",
         cell: ({ summary }) =>
           summary?.cpu !== undefined && (
             <Used label="Processor" value={summary.cpu} />
           ),
+        by: ({ summary }) => summary?.cpu,
+        descending: true,
       },
       {
         title: "Memory",
@@ -408,9 +435,28 @@ export const RouterList = ({
               value={summary.memoryUsed / summary.memoryTotal}
             />
           ),
+        by: ({ summary }) =>
+          summary && summary.memoryUsed / summary.memoryTotal,
+        descending: true,
       },
-      { title: "Clients", cell: ({ summary }) => summary?.wifiClients },
-      { title: "Traffic", cell: traffic },
+      {
+        title: "Clients",
+        cell: ({ summary }) => summary?.wifiClients,
+        by: ({ summary }) => summary?.wifiClients,
+        descending: true,
+      },
+      {
+        title: "Traffic",
+        cell: (d) => {
+          const [down, up] = rates(d);
+          return down !== undefined && downUp(bitRate(down), bitRate(up ?? 0));
+        },
+        by: (d) => {
+          const [down, up] = rates(d);
+          return down !== undefined ? down + (up ?? 0) : undefined;
+        },
+        descending: true,
+      },
       {
         title: "OpenWrt",
         cell: (d) =>
@@ -419,6 +465,7 @@ export const RouterList = ({
           ) : (
             d.openwrtRelease
           ),
+        by: (d) => d.openwrtRelease,
       },
     ]}
   />

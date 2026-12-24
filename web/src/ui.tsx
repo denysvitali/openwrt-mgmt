@@ -9,6 +9,7 @@ import {
   Group,
   Code as Inline,
   Modal,
+  NativeSelect,
   Progress,
   SimpleGrid,
   type SimpleGridProps,
@@ -20,6 +21,9 @@ import {
 import { useMediaQuery } from "@mantine/hooks";
 import {
   IconAlertTriangle,
+  IconArrowDown,
+  IconArrowsSort,
+  IconArrowUp,
   IconCheck,
   IconCopy,
   IconTrash,
@@ -38,6 +42,8 @@ import {
 import type { Device } from "../gen/openwrt_mgmt/portal/v1/portal_pb";
 import type { Act } from "./App";
 import { useBackButton } from "./back";
+import { type Sortable, sorted } from "./sort";
+import { setParams, useView } from "./view";
 
 /** Mantine's breakpoint `sm`, from which the navigation is on the side. */
 export const useIsMobile = () =>
@@ -378,11 +384,21 @@ export function Section({
 export type Column<T> = {
   title: string;
   cell: (item: T) => ReactNode;
-  /** Left out on small screens. */
+  /** Left out on small screens, unless the list is sorted by it. */
   minor?: boolean;
+  /** Lets people sort by this. */
+  by?: (item: T) => Sortable;
+  /** The highest first. */
+  descending?: boolean;
 };
 
-/** A table that turns into a list on small screens. */
+/** More rows make the page slow, as it changes every few seconds. */
+const ROWS = 100;
+
+/**
+ * A table that turns into a list on small screens. What it is sorted by is in
+ * the URL, so only one list of a page can have columns to sort by.
+ */
 export function List<T>({
   items,
   id,
@@ -396,6 +412,7 @@ export function List<T>({
   onShow,
   onOpen,
   removed,
+  order,
 }: {
   items: T[];
   id: (item: T) => string | bigint | number;
@@ -414,18 +431,69 @@ export function List<T>({
   /** Edits the item, unless this is undefined for it. */
   onOpen?: (item: T) => (() => void) | undefined;
   removed?: (item: T) => boolean;
+  /** What the order of `items` is called, if people can choose another one. */
+  order?: string;
 }) {
   const canEdit = useContext(CanEdit);
+  const [rows, setRows] = useState(ROWS);
+  const chosen = useView().params.get("sort") ?? "";
   if (items.length === 0) return null;
+  const sortable = order
+    ? [{ title, by: name, descending: false }, ...columns.filter((c) => c.by)]
+    : [];
+  // A minus turns it around.
+  const sort = sortable.find((c) => c.title === chosen.replace(/^-/, ""));
+  const reversed = chosen.startsWith("-");
+  const descending = !!sort?.descending !== reversed;
+  const all = sort?.by ? sorted(items, sort.by, descending) : items;
+  const heading = (title: string) => {
+    if (!sortable.some((c) => c.title === title))
+      return <th key={title}>{title}</th>;
+    const active = sort?.title === title;
+    const next = !active ? title : reversed ? "" : `-${title}`;
+    const Arrow = descending ? IconArrowDown : IconArrowUp;
+    return (
+      <th
+        key={title}
+        aria-sort={
+          active ? (descending ? "descending" : "ascending") : undefined
+        }
+      >
+        <button
+          type="button"
+          className="list-heading"
+          onClick={() => setParams({ sort: next })}
+        >
+          {title}
+          {active && <Arrow size={14} />}
+        </button>
+      </th>
+    );
+  };
   return (
     <div className="list-box">
+      {sortable.length > 0 && items.length > 1 && (
+        // Where the list has no headings.
+        <NativeSelect
+          className="list-sort"
+          aria-label="Sort by"
+          leftSection={<IconArrowsSort size={16} />}
+          value={sort ? chosen : ""}
+          onChange={(event) => setParams({ sort: event.target.value })}
+          data={[
+            { value: "", label: order ?? "" },
+            ...sortable.map(({ title }) => ({ value: title, label: title })),
+            ...(sort && reversed
+              ? [{ value: chosen, label: `${sort.title}, reversed` }]
+              : []),
+          ]}
+        />
+      )}
       <table className="list">
         <thead>
           <tr>
-            <th>{title}</th>
-            {columns.map((c) => (
-              <th key={c.title}>{c.title}</th>
-            ))}
+            {heading(title)}
+            {columns.map((c) => heading(c.title))}
             {actions && (
               <th>
                 <VisuallyHidden>Actions</VisuallyHidden>
@@ -434,7 +502,7 @@ export function List<T>({
           </tr>
         </thead>
         <tbody>
-          {items.map((item) => {
+          {all.slice(0, rows).map((item) => {
             const text = name(item);
             const show = onShow && (() => onShow(item));
             const open = show ?? (canEdit ? onOpen?.(item) : undefined);
@@ -476,7 +544,13 @@ export function List<T>({
                   </div>
                 </td>
                 {columns.map((c) => (
-                  <td key={c.title} data-label={c.title} data-minor={c.minor}>
+                  <td
+                    key={c.title}
+                    data-label={c.title}
+                    data-minor={
+                      (c.minor && c.title !== sort?.title) || undefined
+                    }
+                  >
                     {c.cell(item)}
                   </td>
                 ))}
@@ -490,6 +564,20 @@ export function List<T>({
           })}
         </tbody>
       </table>
+      {all.length > rows && (
+        <Group justify="center" p="sm">
+          <Text size="sm" c="dimmed">
+            {rows} of {all.length}
+          </Text>
+          <Button
+            variant="default"
+            size="xs"
+            onClick={() => setRows(rows + ROWS)}
+          >
+            Show more
+          </Button>
+        </Group>
+      )}
     </div>
   );
 }

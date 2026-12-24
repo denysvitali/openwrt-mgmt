@@ -224,6 +224,23 @@ body {
   margin-bottom: calc(-1 * var(--mantine-spacing-md));
 }
 
+/* Only where there are no headings to click */
+.list-sort {
+  display: none;
+}
+
+.list-heading {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
 .list th {
   padding: 8px 12px;
   color: var(--mantine-color-dimmed);
@@ -231,6 +248,10 @@ body {
   font-weight: 500;
   text-align: left;
   white-space: nowrap;
+}
+
+.list th[aria-sort] {
+  color: var(--mantine-color-text);
 }
 
 @container (min-width: 760.1px) {
@@ -324,6 +345,11 @@ tr:hover .list-name :is(a, button) {
 
   .list thead {
     display: none;
+  }
+
+  .list-sort {
+    display: block;
+    padding: 12px var(--mantine-spacing-md) 0;
   }
 
   .list tr {
