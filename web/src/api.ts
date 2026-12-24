@@ -26,6 +26,7 @@ import {
   InstallOpenwrtRequestSchema,
   JoinBlueprintRequestSchema,
   LoginRequestSchema,
+  LogoutRequestSchema,
   MembersSchema,
   MetricsSchema,
   NeighborhoodSchema,
@@ -33,6 +34,7 @@ import {
   OutagesSchema,
   OverviewSchema,
   PreviewSchema,
+  RemoveMemberRequestSchema,
   RestoreRequestSchema,
   RevisionDetailSchema,
   type Role,
@@ -348,7 +350,13 @@ export const clientMetrics = async (site: bigint, mac: string, hours: number) =>
 export const session = async () =>
   read(SessionSchema, await send("GET", "session"));
 
-export const logout = () => send("POST", "logout");
+/** Also everywhere else where this person is logged in, or everyone with the password. */
+export const logout = (everywhere = false) =>
+  send(
+    "POST",
+    "logout",
+    toBinary(LogoutRequestSchema, create(LogoutRequestSchema, { everywhere })),
+  );
 
 export const members = async () =>
   read(MembersSchema, await send("GET", "members"));
@@ -363,7 +371,15 @@ export const saveMember = (email: string, role: Role) =>
     ),
   );
 
-export const removeMember = (id: bigint) => send("DELETE", `members/${id}`);
+export const removeMember = (id: bigint, removeKeys: boolean) =>
+  send(
+    "DELETE",
+    `members/${id}`,
+    toBinary(
+      RemoveMemberRequestSchema,
+      create(RemoveMemberRequestSchema, { removeKeys }),
+    ),
+  );
 
 export const keys = async () => read(ApiKeysSchema, await send("GET", "keys"));
 

@@ -1,5 +1,6 @@
 import {
   Button,
+  Checkbox,
   NativeSelect,
   Radio,
   Stack,
@@ -201,9 +202,15 @@ export function Settings({
       {editing?.kind === "member" && (
         <MemberForm
           member={editing.member}
+          keys={(keys.data?.keys ?? []).filter(
+            (k) => k.member === editing.member.id,
+          )}
           act={act}
           onClose={close}
-          onSaved={saved(members.reload)}
+          onSaved={saved(() => {
+            members.reload();
+            keys.reload();
+          })}
         />
       )}
       {editing?.kind === "withdraw" && (
@@ -284,17 +291,21 @@ function RoleField({
 
 function MemberForm({
   member,
+  keys = [],
   act,
   onClose,
   onSaved,
 }: {
   member?: Member;
+  /** Those they created. */
+  keys?: ApiKey[];
   act: Act;
   onClose: () => void;
   onSaved: () => void;
 }) {
   const [email, setEmail] = useState(member?.email ?? "");
   const [role, setRole] = useState(member?.role ?? Role.EDITOR);
+  const [removeKeys, setRemoveKeys] = useState(false);
   return (
     <FormDialog
       title={member ? member.email || member.name : "Allow someone"}
@@ -303,7 +314,9 @@ function MemberForm({
       action={() => api.saveMember(email, role)}
       onClose={onClose}
       onSaved={onSaved}
-      remove={member && { action: () => api.removeMember(member.id) }}
+      remove={
+        member && { action: () => api.removeMember(member.id, removeKeys) }
+      }
     >
       {!member && (
         <TextInput
@@ -316,11 +329,13 @@ function MemberForm({
         />
       )}
       <RoleField role={role} roles={ROLES} onChange={setRole} />
-      {member && (
-        <Text size="sm" c="dimmed">
-          If you remove them, API keys they created keep working. Remove those
-          separately.
-        </Text>
+      {keys.length > 0 && (
+        <Checkbox
+          label="If I remove them, also remove the API keys they created"
+          description={`Otherwise, these keep working: ${keys.map((k) => k.name).join(", ")}`}
+          checked={removeKeys}
+          onChange={(e) => setRemoveKeys(e.target.checked)}
+        />
       )}
     </FormDialog>
   );

@@ -18,7 +18,13 @@ message LoginRequest {
 }
 
 // GET /api/login/google starts a login with Google.
+
 // POST /api/logout
+message LogoutRequest {
+  // Also ends all other sessions of this person, or of everyone who used the
+  // password.
+  bool everywhere = 1;
+}
 
 // GET /api/session, also without a login
 message Session {
@@ -87,10 +93,15 @@ message Member {
 
 // PUT /api/members invites an address, or changes the role of a member. People
 // without another organization join with their next login, others are asked.
-// DELETE /api/members/{id}
 message SaveMemberRequest {
   string email = 1;
   Role role = 2;
+}
+
+// DELETE /api/members/{id}
+message RemoveMemberRequest {
+  // Also removes the API keys they created. Otherwise, these keep working.
+  bool remove_keys = 1;
 }
 
 // GET /api/keys. DELETE /api/keys/{id}
@@ -106,6 +117,8 @@ message ApiKey {
   int64 created_at = 5;
   optional int64 expires_at = 6;
   optional int64 last_used = 7;
+  // The member who created it, unset if they are gone.
+  optional int64 member = 8;
 }
 
 // POST /api/keys

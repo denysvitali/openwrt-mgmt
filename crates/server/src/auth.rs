@@ -14,7 +14,7 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{AppendHeaders, IntoResponse, Response};
 use openwrt_mgmt_proto::portal::{
-    Invitation, LoginMethod, LoginRequest, Membership, Role, Session,
+    Invitation, LoginMethod, LoginRequest, LogoutRequest, Membership, Role, Session,
 };
 use ring::{digest, hmac};
 use std::time::Duration;
@@ -344,12 +344,22 @@ pub async fn login(
 }
 
 /// POST /api/logout
-pub async fn logout(State(app): State<App>, headers: HeaderMap) -> Result<impl IntoResponse> {
+pub async fn logout(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Body(request): Body<LogoutRequest>,
+) -> Result<impl IntoResponse> {
     if let Some(token) = cookie(&headers, COOKIE) {
-        sqlx::query("DELETE FROM session WHERE sha256 = $1")
-            .bind(session_hash(&app, token))
-            .execute(&app.0.db)
-            .await?;
+        // Sessions without an account are those of the password.
+        sqlx::query(
+            "DELETE FROM session USING session mine
+             WHERE mine.sha256 = $1 AND mine.expires_at > now() AND (session.sha256 = $1
+                 OR $2 AND session.account_id IS NOT DISTINCT FROM mine.account_id)",
+        )
+        .bind(session_hash(&app, token))
+        .bind(request.everywhere)
+        .execute(&app.0.db)
+        .await?;
     }
     let gone = set_cookie(COOKIE, "", Duration::ZERO, "Strict");
     Ok((

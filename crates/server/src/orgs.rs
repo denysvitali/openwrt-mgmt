@@ -11,7 +11,7 @@ use axum::routing::{delete, get, post, put};
 use axum::{Extension, Router};
 use openwrt_mgmt_proto::portal::{
     ApiKey, ApiKeys, CreateApiKeyRequest, CreatedApiKey, EventKind, Invitation, Member, Members,
-    Role, SaveMemberRequest, SaveOrgRequest,
+    RemoveMemberRequest, Role, SaveMemberRequest, SaveOrgRequest,
 };
 
 // Far more than anyone needs, but tenants share a server.
@@ -297,6 +297,7 @@ async fn remove_member(
     State(app): State<App>,
     OrgAdmin(access): OrgAdmin,
     Path(id): Path<i64>,
+    Body(request): Body<RemoveMemberRequest>,
 ) -> Result<StatusCode> {
     let mut tx = app.0.db.begin().await?;
     lock_accounts(&mut tx).await?;
@@ -311,6 +312,18 @@ async fn remove_member(
     if let Some(who) = removed {
         let (about, kind) = (About::Org(access.org), EventKind::MemberRemoved);
         events::record(&mut tx, about, kind, &access.actor.name, &who).await?;
+        if request.remove_keys {
+            let query = "DELETE FROM api_key WHERE org_id = $1 AND account_id = $2 RETURNING name";
+            let keys: Vec<String> = sqlx::query_scalar(query)
+                .bind(access.org)
+                .bind(id)
+                .fetch_all(&mut *tx)
+                .await?;
+            for name in keys {
+                let (about, kind) = (About::Org(access.org), EventKind::KeyRemoved);
+                events::record(&mut tx, about, kind, &access.actor.name, &name).await?;
+            }
+        }
     }
     keep_an_admin(&mut tx, &access).await?;
     forget_strangers(&app, &mut tx).await?;
@@ -341,13 +354,15 @@ struct KeyRow {
     created_at: i64,
     expires_at: Option<i64>,
     last_used: Option<i64>,
+    member: Option<i64>,
 }
 
 async fn keys(State(app): State<App>, OrgAdmin(access): OrgAdmin) -> Result<Proto<ApiKeys>> {
     let rows: Vec<KeyRow> = sqlx::query_as(
         "SELECT id, name, role, created_by, extract(epoch FROM created_at)::bigint AS created_at,
          extract(epoch FROM expires_at)::bigint AS expires_at,
-         extract(epoch FROM last_used)::bigint AS last_used
+         extract(epoch FROM last_used)::bigint AS last_used,
+         (SELECT account_id FROM member WHERE org_id = $1 AND account_id = api_key.account_id) AS member
          FROM api_key WHERE org_id = $1 ORDER BY name, id",
     )
     .bind(access.org)
@@ -361,6 +376,7 @@ async fn keys(State(app): State<App>, OrgAdmin(access): OrgAdmin) -> Result<Prot
         created_at: row.created_at,
         expires_at: row.expires_at,
         last_used: row.last_used,
+        member: row.member,
     };
     Ok(Proto(ApiKeys {
         keys: rows.into_iter().map(key).collect(),
@@ -384,8 +400,8 @@ async fn add_key(
     let key = auth::new_key();
     let mut tx = app.0.db.begin().await?;
     let added = sqlx::query(
-        "INSERT INTO api_key (org_id, sha256, name, role, created_by, expires_at)
-         SELECT $1, $2, $3, $4, $5, now() + make_interval(days => nullif($6, 0))
+        "INSERT INTO api_key (org_id, sha256, name, role, created_by, expires_at, account_id)
+         SELECT $1, $2, $3, $4, $5, now() + make_interval(days => nullif($6, 0)), $8
          WHERE (SELECT count(*) FROM api_key WHERE org_id = $1) < $7",
     )
     .bind(access.org)
@@ -395,6 +411,7 @@ async fn add_key(
     .bind(&access.actor.name)
     .bind(request.expires_in_days as i32)
     .bind(MAX_KEYS)
+    .bind(access.actor.account)
     .execute(&mut *tx)
     .await?;
     if added.rows_affected() == 0 {

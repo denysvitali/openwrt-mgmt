@@ -1183,6 +1183,98 @@ async fn api_keys_do_what_they_may(db: PgPool) {
 }
 
 #[sqlx::test(migrator = "MIGRATOR")]
+async fn keys_go_with_who_created_them(db: PgPool) {
+    use openwrt_mgmt_proto::portal::{
+        ApiKeys, CreateApiKeyRequest, CreatedApiKey, RemoveMemberRequest,
+    };
+    let server = Server::start(db, false).await;
+    let boss = server.log_in_as(BOSS, "1").await.unwrap();
+    let ours = server.add_org("Ours").await;
+    let other = server.add_org("Other").await;
+    for org in [ours, other] {
+        server
+            .invite(&boss, org, "ann@example.com", Role::Admin)
+            .await;
+    }
+    let ann = server.log_in_as("ann@example.com", "2").await.unwrap();
+    let create = async |who: &str, org: i64, name: &str| -> String {
+        let request = CreateApiKeyRequest {
+            name: name.into(),
+            role: Role::Viewer.into(),
+            expires_in_days: 1,
+        };
+        let created = server.send(Method::POST, "/api/keys", who, org, request);
+        decode::<CreatedApiKey>(created.await).await.key
+    };
+    let works = async |key: &str| {
+        let overview = server.program(key, Method::GET, "/api/overview", json!(null));
+        overview.await.0 == StatusCode::OK
+    };
+    let hers = create(&ann, ours, "hers").await;
+    let elsewhere = create(&ann, other, "elsewhere").await;
+    let kept = create(&boss, ours, "kept").await;
+
+    let keys = server.send(Method::GET, "/api/keys", &boss, ours, ()).await;
+    let keys = decode::<ApiKeys>(keys).await.keys;
+    let members = server.send(Method::GET, "/api/members", &boss, ours, ());
+    let members = decode::<Members>(members.await).await.members;
+    assert_eq!(members.len(), 1);
+    assert_eq!(keys[0].member, Some(members[0].id));
+    // Not a member, but in charge of the server.
+    assert_eq!(keys[1].member, None);
+
+    let path = format!("/api/members/{}", members[0].id);
+    let request = RemoveMemberRequest { remove_keys: true };
+    let removed = server.send(Method::DELETE, &path, &boss, ours, request);
+    assert_eq!(removed.await.status(), StatusCode::NO_CONTENT);
+    assert!(!works(&hers).await);
+    assert!(works(&kept).await);
+    // That org has not asked for it.
+    assert!(works(&elsewhere).await);
+    let events = server.send(Method::GET, "/api/events", &boss, ours, ());
+    let events: Events = decode(events.await).await;
+    assert_eq!(events.events[0].kind(), EventKind::KeyRemoved);
+    assert_eq!(events.events[0].detail, "hers");
+
+    // Without asking for it, they stay.
+    let path = format!("/api/members/{}", members[0].id);
+    let removed = server.send(Method::DELETE, &path, &boss, other, ());
+    assert_eq!(removed.await.status(), StatusCode::NO_CONTENT);
+    assert!(works(&elsewhere).await);
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn logs_out_everywhere(db: PgPool) {
+    use openwrt_mgmt_proto::portal::LogoutRequest;
+    let server = Server::start(db, false).await;
+    let boss = server.log_in_as(BOSS, "1").await.unwrap();
+    let org = server.session(&boss).await.orgs[0].id;
+    server
+        .invite(&boss, org, "ann@example.com", Role::Viewer)
+        .await;
+    let ann = server.log_in_as("ann@example.com", "2").await.unwrap();
+    let mut sessions = Vec::new();
+    for _ in 0..3 {
+        sessions.push(server.log_in_as(BOSS, "1").await.unwrap());
+    }
+    let is_in = async |who: &str| !server.session(who).await.user.is_empty();
+    let log_out = async |who: &str, everywhere| {
+        let request = LogoutRequest { everywhere };
+        let done = server.send(Method::POST, "/api/logout", who, org, request);
+        assert_eq!(done.await.status(), StatusCode::NO_CONTENT);
+    };
+    log_out(&sessions[0], false).await;
+    assert!(!is_in(&sessions[0]).await && is_in(&sessions[1]).await);
+    // Someone who is out already cannot do it, nor someone who never was in.
+    log_out(&sessions[0], true).await;
+    log_out("__Host-session=made-up", true).await;
+    assert!(is_in(&sessions[1]).await);
+    log_out(&sessions[1], true).await;
+    assert!(!is_in(&sessions[1]).await && !is_in(&sessions[2]).await && !is_in(&boss).await);
+    assert!(is_in(&ann).await);
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
 async fn webhooks_belong_to_an_org_and_stay_secret(db: PgPool) {
     use openwrt_mgmt_proto::portal::{SaveWebhookRequest, SavedWebhook, Webhook};
     use openwrt_mgmt_proto::settings::WebhookFormat;

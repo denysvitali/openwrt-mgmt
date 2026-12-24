@@ -2,6 +2,7 @@ import {
   Alert,
   AppShell,
   Avatar,
+  Box,
   Button,
   Card,
   EmptyState,
@@ -40,6 +41,7 @@ import {
 } from "react";
 import {
   type Invitation,
+  LoginMethod,
   type Membership,
   type Overview,
   Role,
@@ -150,8 +152,8 @@ export function App() {
         changeOrg(id);
         location.hash = "#routers";
       }}
-      onLogOut={async () => {
-        await api.logout();
+      onLogOut={async (everywhere) => {
+        await api.logout(everywhere);
         setAdding(undefined);
         await load();
       }}
@@ -183,7 +185,7 @@ function Portal({
   /** Also if it ended. */
   onSessionChanged: () => void;
   onOrg: (id: bigint) => void;
-  onLogOut: () => void;
+  onLogOut: (everywhere: boolean) => void;
   adding?: Adding;
   setAdding: (adding?: Adding) => void;
 }) {
@@ -627,7 +629,7 @@ function Account({
   session: Session;
   org: Membership;
   onOrg: (id: bigint) => void;
-  onLogOut: () => void;
+  onLogOut: (everywhere: boolean) => void;
   /** Opens the menu. */
   children: ReactElement;
 }) {
@@ -663,8 +665,16 @@ function Account({
           ]}
         />
         <Menu.Divider />
-        <Menu.Item leftSection={<IconLogout size={16} />} onClick={onLogOut}>
+        <Menu.Item
+          leftSection={<IconLogout size={16} />}
+          onClick={() => onLogOut(false)}
+        >
           Log out
+        </Menu.Item>
+        <Menu.Item leftSection={<Box w={16} />} onClick={() => onLogOut(true)}>
+          {session.method === LoginMethod.PASSWORD
+            ? "Log out everyone"
+            : "Log out everywhere"}
         </Menu.Item>
       </Menu.Dropdown>
     </Menu>

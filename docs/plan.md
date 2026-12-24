@@ -409,8 +409,8 @@ server, an open page says that it is old, by the `portal-build` header.
 - With sign-ups on, tenants are strangers who share a database: charts are limited per org, and there are generous limits on how much each can store.
 - Admins of the server come from its settings, not the database, so nobody can make themselves one through the portal.
 - Google's token is not checked for a signature, because the server gets it from Google itself. That avoids fetching and caching keys.
-- API keys belong to an org, not a person, and can never decide who has access. Only their hash is stored.
-- Sessions are in the database, so removing someone works at once.
+- API keys belong to an org, not a person, and can never decide who has access. Only their hash is stored. Whoever removes a person sees which keys they created, and can remove these too.
+- Sessions are in the database, so removing someone works at once, and so does logging out everywhere.
 
 ## Security
 
