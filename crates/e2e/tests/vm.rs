@@ -1387,8 +1387,13 @@ impl Vm {
             console,
         };
         vm.expect("Please press Enter to activate this console", BOOT);
-        vm.stdin.write_all(b"\n").unwrap();
-        vm.expect("root@", COMMAND);
+        // It may not listen yet when it says that.
+        let deadline = Instant::now() + COMMAND;
+        while !vm.console.lock().unwrap().contains("root@") {
+            assert!(Instant::now() < deadline, "there is no shell");
+            vm.stdin.write_all(b"\n").unwrap();
+            sleep(Duration::from_secs(1));
+        }
         // Input typed while the shell starts can get lost, so repeat until it answers.
         // Without quotes: if only one of two arrives, the shell never gets out of it.
         let deadline = Instant::now() + COMMAND;
