@@ -61,7 +61,6 @@ What would make people choose this, in the order to build it. The first one make
 
 ## 4. Networks and security of the routers
 
-- [ ] **Who reaches whom** (S). A network can be closed to the LAN, but "the LAN reaches the cameras, not the other way around" and "no internet" are missing. What is rendered for existing sites must not change.
 - [ ] **LuCI without a warning in the browser** (M, agent). Each router has a certificate of its own, which no browser knows. One authority per org that signs them, and that admins install once. It must only be good for private addresses and names, as whoever has its key can pose as any of them.
 - [ ] **IPv6 for the networks of a site** (M). They only have IPv4. Off for existing ones. Test guest to LAN over IPv6, as nothing but the zone protects it.
 - [ ] **Filter ads and malware per network** (M). Choose a DNS service or an own one such as a Pi-hole, optionally also for devices that bring their own. No lists on the router, they need memory.

@@ -424,13 +424,20 @@ fn add_network(out: &mut Output, network: &Network, own: &Own) -> Result<()> {
             ("forward", one("REJECT")),
         ],
     );
-    let mut forward = |section: String, to: &str| {
-        let options = [("src", one(&interface)), ("dest", one(to))];
+    let mut forward = |section: String, from: &str, to: &str| {
+        let options = [("src", one(from)), ("dest", one(to))];
         out.add("firewall", "forwarding", section, options);
     };
-    forward(format!("mgf{id}"), own.internet_zone()?);
+    // Has to be known in any case: the LAN must not be the way there.
+    let internet = own.internet_zone()?;
+    if !network.without_internet {
+        forward(format!("mgf{id}"), &interface, internet);
+    }
+    if network.reached_from_lan {
+        forward(format!("mgr{id}"), own.lan_zone()?, &interface);
+    }
     if network.reaches_lan {
-        forward(format!("mgl{id}"), own.lan_zone()?);
+        forward(format!("mgl{id}"), &interface, own.lan_zone()?);
         return Ok(());
     }
     // Everything else on the router itself stays out of reach.
@@ -1240,6 +1247,39 @@ mod tests {
         ] {
             assert!(config.contains(line), "{line} {config}");
         }
+    }
+
+    #[test]
+    fn who_reaches_whom() {
+        let ways = |change: &dyn Fn(&mut Network)| -> Vec<(String, String)> {
+            let mut site = site();
+            change(&mut site.networks[0]);
+            let packages = render(&site, &Default::default(), &router(), &[], 1).unwrap();
+            let firewall = packages.iter().find(|p| p.name == "firewall").unwrap();
+            let forwards = firewall
+                .sections
+                .iter()
+                .filter(|s| s.r#type == "forwarding");
+            forwards
+                .map(|s| (scalar(s, "src").into(), scalar(s, "dest").into()))
+                .collect()
+        };
+        let way = |from: &str, to: &str| (from.to_string(), to.to_string());
+        assert_eq!(ways(&|_| {}), [way("mg1", "wan")]);
+        let cameras = ways(&|n| {
+            n.without_internet = true;
+            n.reached_from_lan = true;
+        });
+        assert_eq!(cameras, [way("lan", "mg1")]);
+        assert_eq!(ways(&|n| n.without_internet = true), []);
+        let all = ways(&|n| {
+            n.reaches_lan = true;
+            n.reached_from_lan = true;
+        });
+        assert_eq!(
+            all,
+            [way("mg1", "wan"), way("lan", "mg1"), way("mg1", "lan")]
+        );
     }
 
     /// Nobody may be told to do what they have done already.

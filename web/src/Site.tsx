@@ -220,7 +220,14 @@ export function Site({
               { title: "Gateway", cell: (n) => n.address },
               {
                 title: "Reaches",
-                cell: (n) => (n.reachesLan ? "Internet and LAN" : "Internet"),
+                cell: (n) =>
+                  [!n.withoutInternet && "Internet", n.reachesLan && "LAN"]
+                    .filter(Boolean)
+                    .join(" and ") || "Nothing",
+              },
+              {
+                title: "Reached from",
+                cell: (n) => (n.reachedFromLan ? "LAN" : "Nowhere"),
               },
             ]}
           />
@@ -656,10 +663,26 @@ function NetworkForm({ item, ...props }: FormProps & { item: Network }) {
       />
       <Switch
         labelPosition="left"
+        label="Can reach the internet"
+        checked={!network.withoutInternet}
+        onChange={(e) => set({ withoutInternet: !e.target.checked })}
+      />
+      <Switch
+        labelPosition="left"
         label="Can reach the LAN and the router itself"
         checked={network.reachesLan}
         onChange={(e) => set({ reachesLan: e.target.checked })}
       />
+      <Switch
+        labelPosition="left"
+        label="Can be reached from the LAN"
+        checked={network.reachedFromLan}
+        onChange={(e) => set({ reachedFromLan: e.target.checked })}
+      />
+      <Text size="xs" c="dimmed">
+        A router that already has this network of its own keeps the firewall it
+        has for it.
+      </Text>
     </FormDialog>
   );
 }

@@ -327,7 +327,7 @@ impl<'a> Reviewer<'a> {
     }
 
     fn networks(&mut self) {
-        for id in self.ids(&["", "b", "z", "f", "l", "d", "e"]) {
+        for id in self.ids(&["", "b", "z", "f", "l", "r", "d", "e"]) {
             let find = |sections: &Sections<'a>, package, kind: &str| {
                 let name = format!("mg{kind}{id}");
                 let mut sections = sections.iter();
@@ -339,19 +339,27 @@ impl<'a> Reviewer<'a> {
                 let port = bridge.map_or("", |b| scalar(b, "ports"));
                 let vlan = port.rsplit('.').next().unwrap_or_default();
                 let address = find(sections, "network", "").map_or("", |s| scalar(s, "ipaddr"));
-                let reaches_lan = find(sections, "firewall", "l").is_some();
-                bridge.map(|_| (vlan, address, reaches_lan))
+                let ways = ["f", "l", "r"].map(|way| find(sections, "firewall", way).is_some());
+                bridge.map(|_| (vlan, address, ways))
             };
             let known = self.site.networks.iter().find(|n| n.id == id);
             let (old, new) = (facts(&self.old), facts(&self.new));
             let line = match (old, new) {
-                (None, Some((vlan, address, _))) => {
+                (None, Some((vlan, address, [internet, _, from_lan]))) => {
                     let name = known.map_or("", |n| &n.name);
                     let address = match address {
                         "" => String::new(),
                         address => format!(" with the address {address}"),
                     };
-                    format!("Adds the network {name} on VLAN {vlan}{address}")
+                    // There is a warning if it reaches the LAN.
+                    let mut ways = String::new();
+                    if !address.is_empty() && !internet {
+                        ways += ", without access to the internet";
+                    }
+                    if from_lan {
+                        ways += ", with access from the LAN";
+                    }
+                    format!("Adds the network {name} on VLAN {vlan}{address}{ways}")
                 }
                 (Some((vlan, ..)), None) => match known {
                     Some(known) => format!("Removes the network {}", known.name),
@@ -369,9 +377,15 @@ impl<'a> Reviewer<'a> {
                         (_, "") => parts.push("no address, as an access point".into()),
                         (a, b) => parts.push(format!("address {b} instead of {a}")),
                     }
-                    if old.2 != new.2 && !new.1.is_empty() && !old.1.is_empty() {
-                        let not = if new.2 { "" } else { "no " };
-                        parts.push(format!("{not}access to the LAN"));
+                    // Only a gateway decides who reaches whom.
+                    if !new.1.is_empty() && !old.1.is_empty() {
+                        let ways = ["to the internet", "to the LAN", "from the LAN"];
+                        for (i, way) in ways.iter().enumerate() {
+                            if old.2[i] != new.2[i] {
+                                let not = if new.2[i] { "" } else { "no " };
+                                parts.push(format!("{not}access {way}"));
+                            }
+                        }
                     }
                     match parts.is_empty() {
                         true => format!("Updates the network {name}"),
@@ -1321,6 +1335,43 @@ mod tests {
         assert_eq!(
             review.warnings,
             ["Devices in the network guest can reach everything on the LAN."]
+        );
+    }
+
+    #[test]
+    fn says_who_reaches_whom() {
+        let router = defaults();
+        let mut site = site();
+        site.wifi.clear();
+        site.reservations.clear();
+        let device = DeviceSettings::default();
+        let open = wanted(&site, &device, &router, &NEW);
+        site.networks[0].without_internet = true;
+        site.networks[0].reached_from_lan = true;
+        let first = of(&site, &device, &router, &NEW);
+        assert_eq!(
+            first.summary,
+            [
+                "Adds the network Visitors on VLAN 50 with the address 10.1.50.1/24, without \
+                 access to the internet, with access from the LAN"
+            ]
+        );
+        let later = of(&site, &device, &router, &open);
+        assert_eq!(
+            later.summary,
+            ["Changes the network Visitors: no access to the internet, access from the LAN"]
+        );
+        // The LAN reaches the network, and not the other way around.
+        assert!(first.warnings.is_empty() && later.warnings.is_empty());
+        let closed = wanted(&site, &device, &router, &open);
+        site.networks[0] = Network {
+            without_internet: false,
+            reached_from_lan: false,
+            ..site.networks[0].clone()
+        };
+        assert_eq!(
+            of(&site, &device, &router, &closed).summary,
+            ["Changes the network Visitors: access to the internet, no access from the LAN"]
         );
     }
 

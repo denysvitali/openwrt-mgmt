@@ -60,8 +60,11 @@ message Network {
   uint32 vlan = 3;
   // Of the gateway, for example 10.0.20.1/24.
   string address = 4;
-  // Otherwise only the internet.
+  // And the router itself.
   bool reaches_lan = 5;
+  // Networks from before this was a choice have it.
+  bool without_internet = 20;
+  bool reached_from_lan = 21;
 }
 
 message Reservation {
