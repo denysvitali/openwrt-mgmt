@@ -180,6 +180,9 @@ export const restore = (device: bigint, number: bigint, overwrite: boolean) =>
 export const updateAgent = (device: bigint) =>
   send("POST", `devices/${device}/update`);
 
+export const restart = (device: bigint) =>
+  send("POST", `devices/${device}/restart`);
+
 export const scan = async (device: bigint) =>
   read(
     NeighborhoodSchema,

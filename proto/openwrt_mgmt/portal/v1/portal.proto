@@ -501,6 +501,9 @@ message RestoreRequest {
 // POST /api/devices/{id}/update installs the agent it should have.
 // PUT or DELETE /api/sites/{id}/auto-update turns automatic updates on or off.
 
+// POST /api/devices/{id}/restart restarts the router. Refused while something is
+// being applied or updated.
+
 // POST /api/devices/{id}/scan looks for other Wi-Fi networks. It interrupts the
 // Wi-Fi of the router for up to 40 seconds, and answers after that.
 message Neighborhood {

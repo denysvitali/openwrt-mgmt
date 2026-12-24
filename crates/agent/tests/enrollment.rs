@@ -496,6 +496,7 @@ async fn portal_is_closed_to_strangers(db: PgPool) {
             (Method::POST, "/api/devices/1/revisions/1/restore"),
             (Method::POST, "/api/devices/1/update"),
             (Method::POST, "/api/devices/1/scan"),
+            (Method::POST, "/api/devices/1/restart"),
             (Method::GET, "/api/devices/1/metrics/1"),
             (Method::GET, "/api/sites/1/clients/x/metrics/1"),
             (Method::PUT, "/api/sites/1/auto-update"),
@@ -543,7 +544,7 @@ impl Agent {
 
 fn add_program(router: &TempDir, name: &str, script: &str) {
     let programs = router.path().join("bin");
-    fs::create_dir(&programs).unwrap();
+    fs::create_dir_all(&programs).unwrap();
     fs::write(programs.join(name), script).unwrap();
     fs::set_permissions(programs.join(name), fs::Permissions::from_mode(0o755)).unwrap();
 }
@@ -1435,6 +1436,59 @@ async fn a_stopped_rollout_reaches_nobody(db: PgPool) {
         .await;
     server.wait_for_config(late_id, ConfigState::Changed).await;
     drop((first, late));
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn a_router_restarts_when_nothing_else_is_going_on(db: PgPool) {
+    let (server, ca) = setup(db.clone()).await;
+    let router = router_dir(&ca, WIRELESS);
+    let here = |name: &str| router.path().join(name).display().to_string();
+    let ubus = format!("#!/bin/sh\ncat {}\n", here("info"));
+    add_program(&router, "ubus", &ubus);
+    let reboot = format!("#!/bin/sh\necho \"$@\" >>{}\n", here("reboots"));
+    add_program(&router, "reboot", &reboot);
+    fs::write(here("info"), r#"{"uptime": 200}"#).unwrap();
+    let (agent, id) = server.enroll(router).await;
+    server.wait_for_config(id, ConfigState::Unspecified).await;
+    let path = format!("/api/devices/{id}/restart");
+    let refused = async |why: &str| {
+        let response = server.send(Method::POST, &path, ()).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let body = String::from_utf8_lossy(&body).into_owned();
+        assert!(body.contains(why), "{body}");
+    };
+    refused("only just started").await;
+    let file = |name: &str| agent.dir.path().join(name);
+    fs::write(file("info"), r#"{"uptime": 400}"#).unwrap();
+
+    let update = |change: &'static str| sqlx::query(change).execute(&db);
+    update("INSERT INTO revision (org_id, device_id, number, rollout, first, overwrite, state, config) SELECT org_id, id, 9, 1, true, false, 'sent', '' FROM device").await.unwrap();
+    refused("testing a config").await;
+    update("DELETE FROM revision").await.unwrap();
+    update("UPDATE device SET protocol_version = 5")
+        .await
+        .unwrap();
+    refused("Update the agent").await;
+    update("UPDATE device SET protocol_version = 6")
+        .await
+        .unwrap();
+    // The agent looks for itself too. This is what the other process leaves.
+    fs::write(file("run/step"), "2").unwrap();
+    refused("agent is being updated").await;
+    assert!(!file("reboots").exists());
+    fs::remove_file(file("run/step")).unwrap();
+
+    server.change(Method::POST, &path, ()).await;
+    // It answers before the program has run.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while fs::read_to_string(file("reboots")).unwrap_or_default() != "-d 2\n" {
+        assert!(Instant::now() < deadline);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    agent.stop();
+    server.wait(|all| all.iter().all(|d| !d.online)).await;
+    refused("offline").await;
 }
 
 /// A radio with two networks, and a client on one of them.

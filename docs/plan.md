@@ -252,6 +252,11 @@ the thing belongs to it. Queries for lists filter by org themselves. Updates of 
 - `sample`: one row per router and minute with all its measurements, kept for 30 days, about 20 MB per router. `series` says what they are.
 - `client_sample`: the same for its Wi-Fi clients, about 70 MB for 30 of them. Apart, so that the charts of a router need not read through them.
 
+### Restarting a router
+
+One fixed message. The server refuses it while a config is tested or the agent is updated, and the agent itself while it or Tailscale is changed. A
+router also does it only after five minutes, so that a server that keeps asking cannot take it out of service for good.
+
 ### Measurements
 
 The agent sends OpenTelemetry metrics (OTLP) over its connection, so they need no second login or port. The server uses its own

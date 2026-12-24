@@ -22,6 +22,7 @@ import {
   IconGitCompare,
   IconHistory,
   IconNetwork,
+  IconRotate,
   IconServerCog,
   IconShield,
   IconTopologyStar3,
@@ -46,7 +47,7 @@ import {
   Vulnerable,
 } from "../Devices";
 import { configText } from "../Review";
-import { ErrorNotice, nameOf, useAction, useLoad } from "../ui";
+import { ErrorNotice, FormDialog, nameOf, useAction, useLoad } from "../ui";
 import { replaceView } from "../view";
 import { Clients } from "./Clients";
 import { Dhcp } from "./Dhcp";
@@ -100,6 +101,7 @@ export function Router({
   });
   const [removing, setRemoving] = useState(false);
   const [importing, setImporting] = useState(false);
+  const [restarting, setRestarting] = useState(false);
   const active = TABS.find((t) => t.id === tab) ?? TABS[0];
   const open = (id: string) => {
     location.hash = `#routers/${device.id}/${id}`;
@@ -168,6 +170,13 @@ export function Router({
                   onClick={() => setImporting(true)}
                 >
                   Import to the site
+                </Menu.Item>
+                <Menu.Item
+                  leftSection={<IconRotate size={16} />}
+                  disabled={!device.online}
+                  onClick={() => setRestarting(true)}
+                >
+                  Restart
                 </Menu.Item>
                 <Menu.Item
                   color="red"
@@ -250,6 +259,22 @@ export function Router({
           act={act}
           onClose={() => setImporting(false)}
         />
+      )}
+      {restarting && (
+        <FormDialog
+          title="Restart router?"
+          save="Restart"
+          danger
+          act={act}
+          action={() => api.restart(device.id)}
+          onClose={() => setRestarting(false)}
+          onSaved={() => setRestarting(false)}
+        >
+          <Text>
+            Everyone who uses {nameOf(device)} is offline for a few minutes. It
+            keeps its config, and is shown as online again once it is back.
+          </Text>
+        </FormDialog>
       )}
       {removing && (
         <RemoveRouter

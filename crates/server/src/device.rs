@@ -6,8 +6,9 @@ use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade, close_
 use axum::response::Response;
 use openwrt_mgmt_proto::portal::{ReturnedClients, Summary};
 use openwrt_mgmt_proto::v1::{
-    AgentMessage, Challenge, Hello, ReadWifi, Report, ScanWifi, Section, ServerMessage, Status,
-    UpgradeStep, Welcome, WifiScan, WifiSecrets, agent_message, option::Value, server_message,
+    AgentMessage, Challenge, Hello, ReadWifi, Report, Restart, ScanWifi, Section, ServerMessage,
+    Status, UpgradeStep, Welcome, WifiScan, WifiSecrets, agent_message, option::Value,
+    server_message,
 };
 use openwrt_mgmt_proto::{Message as _, policy, signed_content};
 use ring::digest;
@@ -75,6 +76,8 @@ pub enum Event {
     ReadWifi(oneshot::Sender<WifiSecrets>),
     /// An admin wants to know what other networks there are.
     ScanWifi(oneshot::Sender<WifiScan>),
+    /// An admin wants the router to restart. The answer is why it does not, if so.
+    Restart(oneshot::Sender<String>),
 }
 
 impl Online {
@@ -577,6 +580,7 @@ async fn serve(
     let mut recorder = telemetry::Recorder::default();
     let mut uplink = String::new();
     let mut asked: Option<oneshot::Sender<WifiSecrets>> = None;
+    let mut restarting: Option<oneshot::Sender<String>> = None;
     let mut scanning: Vec<oneshot::Sender<WifiScan>> = Vec::new();
     // Since the last tick of `seen`, which comes every minute.
     let mut reports = 0;
@@ -627,6 +631,11 @@ async fn serve(
                             let _ = asked.send(scan.clone());
                         }
                     }
+                    Some(agent_message::Body::RestartAnswer(answer)) => {
+                        if let Some(asked) = restarting.take() {
+                            let _ = asked.send(clean(&answer.problem));
+                        }
+                    }
                     Some(agent_message::Body::UpgradeProgress(progress)) if approved => {
                         app.0.online.set_upgrade_step(device, progress.step());
                         check = !busy && app.0.online.config_waits(device);
@@ -659,6 +668,13 @@ async fn serve(
                         send(socket, server_message::Body::ScanWifi(ScanWifi {})).await?;
                     }
                     scanning.push(answer);
+                }
+                Some(Event::Restart(answer)) if approved && !busy => {
+                    restarting = Some(answer);
+                    send(socket, server_message::Body::Restart(Restart {})).await?;
+                }
+                Some(Event::Restart(answer)) => {
+                    let _ = answer.send("It is testing a config".into());
                 }
                 Some(Event::ReadWifi(_) | Event::ScanWifi(_)) => {}
                 Some(Event::Config) => check = approved && !busy,

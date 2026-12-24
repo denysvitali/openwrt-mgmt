@@ -23,9 +23,14 @@ use openwrt_mgmt_proto::settings::{DeviceSettings, Network, SiteSettings};
 use openwrt_mgmt_proto::v1::{Apply, Report};
 use std::collections::HashMap;
 use std::time::Duration;
+use tokio::sync::oneshot;
 
 /// Since then, agents can look for other networks.
 const SCAN_PROTOCOL: i64 = 4;
+/// Since then, they can restart the router.
+const RESTART_PROTOCOL: i64 = 6;
+/// For what a router does at once, unless it is busy with a report.
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(15);
 /// The router takes up to 42 seconds, the portal waits for 50, and many reverse
 /// proxies for 60.
 const SCAN_TIMEOUT: Duration = Duration::from_secs(45);
@@ -46,6 +51,7 @@ pub fn routes() -> Router<App> {
         )
         .route("/api/devices/{id}/cancel", post(cancel))
         .route("/api/devices/{id}/update", post(update_agent))
+        .route("/api/devices/{id}/restart", post(restart))
         .route("/api/devices/{id}/scan", post(scan))
         .route("/api/devices/{id}/metrics/{hours}", get(metrics))
         .route(
@@ -466,23 +472,65 @@ async fn update_agent(State(app): State<App>, DeviceId(id): DeviceId) -> Result<
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn scan(State(app): State<App>, DeviceId(id): DeviceId) -> Result<Proto<Neighborhood>> {
-    let (site, protocol): (i64, i64) =
-        sqlx::query_as("SELECT site_id, protocol_version FROM device WHERE id = $1")
-            .bind(id)
-            .fetch_one(&app.0.db)
-            .await?;
+/// Has a router do something and waits for its answer.
+async fn ask<T>(
+    app: &App,
+    id: i64,
+    since_protocol: i64,
+    timeout: Duration,
+    event: impl FnOnce(oneshot::Sender<T>) -> Event,
+) -> Result<T> {
+    let protocol: i64 = sqlx::query_scalar("SELECT protocol_version FROM device WHERE id = $1")
+        .bind(id)
+        .fetch_one(&app.0.db)
+        .await?;
     if !app.0.online.contains(id) {
         return Err(refuse("The router is offline"));
     }
-    if protocol < SCAN_PROTOCOL {
+    if protocol < since_protocol {
         return Err(refuse("Update the agent on this router first"));
     }
-    let (sender, answer) = tokio::sync::oneshot::channel();
-    app.0.online.send(id, Event::ScanWifi(sender));
-    let answer = tokio::time::timeout(SCAN_TIMEOUT, answer).await;
-    let scan = (answer.ok().and_then(|a| a.ok()))
-        .ok_or_else(|| refuse("The router did not answer in time, try again"))?;
+    let (sender, answer) = oneshot::channel();
+    app.0.online.send(id, event(sender));
+    let answer = tokio::time::timeout(timeout, answer).await;
+    (answer.ok().and_then(|a| a.ok()))
+        .ok_or_else(|| refuse("The router did not answer in time, try again"))
+}
+
+async fn restart(State(app): State<App>, DeviceId(id): DeviceId) -> Result<StatusCode> {
+    // The router would go back to its old config, or to its old agent.
+    let testing: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT FROM revision WHERE device_id = $1 AND state = 'sent')",
+    )
+    .bind(id)
+    .fetch_one(&app.0.db)
+    .await?;
+    if testing {
+        return Err(refuse(
+            "The router is testing a config, wait until it is done",
+        ));
+    }
+    if updates::is_running(&app, id).await? {
+        return Err(refuse(
+            "The router is updating its agent, wait until it is done",
+        ));
+    }
+    let problem = ask(&app, id, RESTART_PROTOCOL, ANSWER_TIMEOUT, Event::Restart).await?;
+    if !problem.is_empty() {
+        return Err(refuse(format!(
+            "The router does not restart now: {problem}"
+        )));
+    }
+    tracing::info!(device = id, "restarting");
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn scan(State(app): State<App>, DeviceId(id): DeviceId) -> Result<Proto<Neighborhood>> {
+    let scan = ask(&app, id, SCAN_PROTOCOL, SCAN_TIMEOUT, Event::ScanWifi).await?;
+    let site: i64 = sqlx::query_scalar("SELECT site_id FROM device WHERE id = $1")
+        .bind(id)
+        .fetch_one(&app.0.db)
+        .await?;
     let routers: Vec<i64> = sqlx::query_scalar("SELECT id FROM device WHERE site_id = $1")
         .bind(site)
         .fetch_all(&app.0.db)

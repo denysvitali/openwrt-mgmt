@@ -6,12 +6,14 @@ use crate::metrics::Collector;
 use crate::reload::{self, Reload};
 use crate::scan::Scanner;
 use crate::store::Store;
+use crate::system::ubus;
 use crate::tailscale::{self, Change, Step};
 use crate::{luci, report, upgrade};
 use openwrt_mgmt_proto::v1::{
-    Apply, Status, UpgradeProgress, UpgradeStep, agent_message, server_message::Body,
+    Apply, RestartAnswer, Status, UpgradeProgress, UpgradeStep, agent_message, server_message::Body,
 };
 use openwrt_mgmt_proto::{Message, PROTOCOL_VERSION};
+use std::process::Command;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread::sleep;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -36,6 +38,11 @@ const QUICK_REPORT_INTERVAL: Duration = Duration::from_secs(15);
 const TAILSCALE_TIMEOUT: Duration = Duration::from_secs(120);
 /// It sets its routes in the background.
 const TAILSCALE_SETTLE: Duration = Duration::from_secs(5);
+/// A server that has gone mad cannot keep the router from working, and there is time to
+/// change something in between.
+const MIN_UPTIME: u64 = 5 * 60;
+/// Until then, the router has restarted.
+const RESTART_TIMEOUT: Duration = Duration::from_secs(120);
 /// How long the server is gone before Tailscale becomes a suspect.
 const SUSPECT_AFTER: Duration = Duration::from_secs(600);
 
@@ -184,6 +191,18 @@ impl Agent {
                     self.scanner.start();
                     continue;
                 }
+                Some(Body::Restart(_)) => {
+                    let problem = self.restart().err().unwrap_or_default();
+                    let is_restarting = problem.is_empty();
+                    let answer = RestartAnswer { problem };
+                    connection.send_body(agent_message::Body::RestartAnswer(answer))?;
+                    if is_restarting {
+                        // Takes no config anymore, which would only be reverted.
+                        sleep(RESTART_TIMEOUT);
+                        return Err("the router did not restart".into());
+                    }
+                    continue;
+                }
                 Some(Body::Upgrade(upgrade)) => {
                     eprintln!("upgrading to {}", upgrade.version);
                     let started = match self.tailscale.is_busy() {
@@ -226,6 +245,25 @@ impl Agent {
                 }
             }
         }
+    }
+
+    /// Starts to restart the router, or says why not. No config is being tested, as this
+    /// comes over a connection that is not used for that.
+    fn restart(&self) -> Result<(), String> {
+        if self.upgrades.step() != UpgradeStep::Unspecified {
+            return Err("Its agent is being updated".into());
+        }
+        // The change would count as failed.
+        if self.tailscale.is_busy() {
+            return Err("Tailscale is being set up".into());
+        }
+        if ubus("system", "info")["uptime"].as_u64() < Some(MIN_UPTIME) {
+            return Err("It has only just started, try again in a few minutes".into());
+        }
+        eprintln!("restarting the router");
+        // With time to answer.
+        let reboot = Command::new("reboot").args(["-d", "2"]).spawn();
+        reboot.map(drop).map_err(|e| format!("It cannot: {e}"))
     }
 
     /// Whether the package manager may restart this agent at any moment.
