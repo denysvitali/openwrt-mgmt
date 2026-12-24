@@ -1,0 +1,197 @@
+import {
+  create,
+  type DescMessage,
+  fromBinary,
+  type MessageInitShape,
+  toBinary,
+} from "@bufbuild/protobuf";
+import type { Page } from "playwright/test";
+import * as P from "../../gen/openwrt_mgmt/portal/v1/portal_pb";
+import * as S from "../../gen/openwrt_mgmt/settings/v1/settings_pb";
+
+type Device = MessageInitShape<typeof P.DeviceSchema> & { id: bigint };
+
+const router = (id: bigint, hostname: string, more = {}): Device => ({
+  id,
+  hostname,
+  siteId: 1n,
+  site: "Office",
+  approved: true,
+  online: true,
+  secondsSinceSeen: 5,
+  fingerprint: `ab12cd34ef56ab${id}`,
+  model: "GL.iNet GL-MT6000",
+  openwrtRelease: "25.12.7",
+  openwrtTarget: "mediatek/filogic",
+  agentVersion: "0.5.0",
+  summary: {
+    uptimeSecs: 9e5,
+    load: 0.2,
+    cpu: 0.13,
+    memoryUsed: 5e7,
+    memoryTotal: 1.2e8,
+    wifiClients: 1,
+    receivedPerSec: 2e5,
+    sentPerSec: 3e4,
+  },
+  ...more,
+});
+
+/** What the tests can look at and change. */
+const start = () => ({
+  loggedIn: true,
+  role: P.Role.ADMIN,
+  sites: [
+    { id: 1n, name: "Office" },
+    { id: 2n, name: "Warehouse" },
+  ],
+  devices: [
+    router(10n, "gateway"),
+    router(11n, "ap-upstairs", { accessPoint: true }),
+    router(12n, "ap-garden", {
+      accessPoint: true,
+      online: false,
+      secondsSinceSeen: 7000,
+      summary: undefined,
+    }),
+  ],
+  clients: [
+    {
+      siteId: 1n,
+      mac: "02:00:00:aa:bb:01",
+      name: "laptop",
+      addresses: ["192.168.1.20"],
+      network: "LAN",
+      deviceId: 11n,
+      wifi: { ssid: "Office", frequencyMhz: 5180, signalDbm: -50 },
+    },
+    {
+      siteId: 1n,
+      mac: "02:00:00:aa:bb:02",
+      name: "printer",
+      addresses: ["192.168.1.21"],
+      network: "LAN",
+      deviceId: 10n,
+      port: "lan2",
+    },
+  ] as MessageInitShape<typeof P.ClientSchema>[],
+  settings: create(S.SiteSettingsSchema, { country: "CH" }),
+  detail: {
+    settings: {},
+    fullControl: true,
+    networks: [{ id: 0, name: "LAN", interface: "lan" }],
+  } as MessageInitShape<typeof P.DeviceDetailSchema>,
+});
+export type State = ReturnType<typeof start>;
+
+/** Answers the page in place of the server, from memory. */
+export async function serve(page: Page): Promise<State> {
+  const state = start();
+  await page.route("**/api/**", (route) => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname.replace("/api/", "");
+    const body = new Uint8Array(request.postDataBuffer() ?? []);
+    const on = (method: string, pattern: RegExp) =>
+      request.method() === method ? pattern.exec(path) : null;
+    const answer = <T extends DescMessage>(
+      schema: T,
+      message: MessageInitShape<T>,
+    ) =>
+      route.fulfill({
+        body: Buffer.from(toBinary(schema, create(schema, message))),
+      });
+    const refuse = (status: number, body: string) =>
+      route.fulfill({ status, body, contentType: "text/plain" });
+    const done = () => route.fulfill({ status: 204 });
+    const device = (id?: string) =>
+      state.devices.find((d) => String(d.id) === id);
+
+    if (on("GET", /^session$/))
+      return answer(P.SessionSchema, {
+        method: P.LoginMethod.PASSWORD,
+        user: state.loggedIn ? "admin" : "",
+        orgs: state.loggedIn
+          ? [{ id: 1n, name: "Home", role: state.role }]
+          : [],
+      });
+    if (on("POST", /^login$/)) {
+      state.loggedIn = true;
+      return done();
+    }
+    if (!state.loggedIn) return refuse(401, "Log in first");
+
+    if (on("GET", /^overview$/))
+      return answer(P.OverviewSchema, {
+        devices: state.devices,
+        sites: state.sites,
+        latestAgent: "0.5.0",
+      });
+    if (on("GET", /^clients$/))
+      return answer(P.ClientsSchema, { clients: state.clients });
+    if (on("POST", /^sites$/)) {
+      const { name } = fromBinary(P.AddSiteRequestSchema, body);
+      state.sites.push({ id: BigInt(state.sites.length + 1), name });
+      return done();
+    }
+    if (on("POST", /^sites\/\d+\/token$/))
+      return answer(P.EnrollmentTokenSchema, {
+        token: "secret",
+        url: "https://localhost",
+      });
+    let match = on("GET", /^sites\/(\d+)$/);
+    if (match)
+      return answer(P.SiteDetailSchema, {
+        name: state.sites.find((s) => String(s.id) === match?.[1])?.name,
+        settings: state.settings,
+        version: 1n,
+      });
+    if (on("PUT", /^sites\/\d+$/)) {
+      const { settings } = fromBinary(P.SaveSiteRequestSchema, body);
+      if (settings) state.settings = settings;
+      for (const d of state.devices) d.config = P.ConfigState.CHANGED;
+      return done();
+    }
+    if (on("GET", /^sites\/\d+\/preview$/))
+      return answer(P.PreviewSchema, {
+        changes: state.devices
+          .filter((d) => d.config === P.ConfigState.CHANGED)
+          .map((d) => ({
+            deviceId: d.id,
+            name: d.hostname,
+            online: d.online,
+            fingerprint: d.fingerprint,
+            digest: new Uint8Array([1]),
+            diff: [{ added: true, text: "wireless.x=wifi-iface" }],
+            summary: ["Adds a Wi-Fi network"],
+          })),
+      });
+    if (on("POST", /^apply$/)) {
+      for (const { deviceId } of fromBinary(P.ApplyRequestSchema, body).items) {
+        const applied = device(String(deviceId));
+        if (applied) applied.config = P.ConfigState.UNSPECIFIED;
+      }
+      return done();
+    }
+    match = on("POST", /^devices\/(\d+)\/approve$/);
+    if (match) {
+      const approved = device(match[1]);
+      if (approved) approved.approved = true;
+      return done();
+    }
+    match = on("GET", /^devices\/(\d+)$/);
+    if (match)
+      return device(match[1])
+        ? answer(P.DeviceDetailSchema, state.detail)
+        : refuse(404, "This router does not exist");
+    if (on("GET", /\/import$/)) return answer(P.ImportSchema, {});
+    if (on("GET", /metrics\/\d+$/)) return answer(P.MetricsSchema, {});
+    if (on("GET", /outages\/\d+$/)) return answer(P.OutagesSchema, {});
+    if (on("GET", /^events$|\/events$/)) return answer(P.EventsSchema, {});
+    if (on("GET", /^members$/)) return answer(P.MembersSchema, {});
+    if (on("GET", /^keys$/)) return answer(P.ApiKeysSchema, {});
+    if (on("GET", /^webhook$/)) return answer(P.WebhookSchema, {});
+    // A test that needs more has to add it here.
+    return refuse(501, `Not in the tests: ${request.method()} ${path}`);
+  });
+  return state;
+}

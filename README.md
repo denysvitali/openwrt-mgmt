@@ -18,6 +18,7 @@ mise install
 mise run lint
 mise run web                # build the portal, needed before a plain `cargo build`
 mise run test               # needs Postgres in DATABASE_URL, with a role that may create databases
+mise run browser            # use the portal in a browser, with a fake server
 mise run agent build x86_64 # or mips, mipsel, aarch64, armv7
 mise run tailscale x86_64   # the small Tailscale for routers without room for OpenWrt's package, needs Docker
 mise run image              # build the server image and check that it starts, needs Docker

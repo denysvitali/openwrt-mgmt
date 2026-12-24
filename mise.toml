@@ -50,3 +50,10 @@ depends = ["web"]
 # The tests with a database share 20 connections, which runs out with more.
 env = { RUST_TEST_THREADS = "4" }
 run = ["cd web && node --test", "cargo test --workspace --locked"]
+
+[tasks.browser]
+description = "Use the portal in a browser, on a phone and a desktop, with a fake server"
+depends = ["web"]
+dir = "web"
+# Machines of CI also lack the libraries the browser needs.
+run = ["npx playwright install --only-shell ${CI:+--with-deps} chromium", "npx playwright test"]

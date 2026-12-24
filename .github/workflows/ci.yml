@@ -33,6 +33,21 @@ jobs:
       - run: mise run lint
       - run: mise run test
 
+  browser:
+    runs-on: namespace-profile-basic
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          install_args: node buf
+      - run: mise run browser
+        timeout-minutes: 10
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: browser
+          path: web/node_modules/.cache/browser
+
   e2e:
     runs-on: namespace-profile-basic
     steps:
@@ -83,7 +98,7 @@ jobs:
       version: ${{ needs.rolling.outputs.version }}
 
   publish:
-    needs: [check, e2e, rolling, agent]
+    needs: [check, browser, e2e, rolling, agent]
     runs-on: namespace-profile-basic
     permissions:
       contents: write
@@ -127,7 +142,7 @@ jobs:
 
   # The `main` tag may be deployed as soon as it changes.
   image:
-    needs: [check, e2e, rolling, agent, publish]
+    needs: [check, browser, e2e, rolling, agent, publish]
     # Without a new agent, some of these are skipped.
     if: ${{ !cancelled() && !failure() }}
     runs-on: namespace-profile-basic

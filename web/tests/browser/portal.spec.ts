@@ -1,0 +1,114 @@
+import { test as base, expect } from "playwright/test";
+import { type State, serve } from "./server";
+
+/** A page with a server of its own. Anything that goes wrong in it fails the test. */
+const test = base.extend<{ server: State }>({
+  server: [
+    async ({ page }, use) => {
+      const problems: string[] = [];
+      page.on("pageerror", (error) => problems.push(String(error)));
+      page.on("console", (message) => {
+        // Mostly warnings of React and requests the server does not know.
+        if (message.type() === "error") problems.push(message.text());
+      });
+      await use(await serve(page));
+      expect(problems).toEqual([]);
+    },
+    { auto: true },
+  ],
+});
+
+const PAGES = [
+  ["routers", "Routers"],
+  ["clients", "Clients"],
+  ["sites", "Sites"],
+  ["sites/1", "Office"],
+  ["activity", "Activity"],
+  ["settings", "Settings"],
+  ["routers/10", "gateway"],
+  ["routers/10/network", "gateway"],
+  ["routers/10/wifi", "gateway"],
+  ["routers/10/clients", "gateway"],
+  ["routers/10/firewall", "gateway"],
+  ["routers/10/dhcp", "gateway"],
+  ["routers/10/tailscale", "gateway"],
+  ["routers/10/system", "gateway"],
+  ["routers/10/history", "gateway"],
+] as const;
+
+test("every page opens and fits on the screen", async ({ page }) => {
+  await page.goto("/");
+  for (const [view, title] of PAGES) {
+    await page.goto(`/#${view}`);
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText(title);
+    await expect(page.locator("main .mantine-Skeleton-root")).toHaveCount(0);
+    const tooWide = await page.evaluate(
+      () => document.documentElement.scrollWidth - innerWidth,
+    );
+    expect(tooWide, view).toBeLessThanOrEqual(0);
+  }
+});
+
+test("a login leads to where the link points", async ({ page, server }) => {
+  server.loggedIn = false;
+  await page.goto("/#routers/11");
+  await page.getByRole("textbox", { name: "Password" }).fill("secret");
+  await page.getByRole("button", { name: "Log in" }).click();
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText(
+    "ap-upstairs",
+  );
+});
+
+test("the main navigation, a filter and the way back", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.locator("tbody tr")).toHaveCount(3);
+  await page.getByPlaceholder("Search routers").fill("garden");
+  await expect(page.locator("tbody tr")).toHaveCount(1);
+  await page.getByRole("link", { name: "ap-garden" }).click();
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("ap-garden");
+  await page.goBack();
+  await expect(page.locator("tbody tr")).toHaveCount(1);
+  await page.getByRole("link", { name: "Clients" }).click();
+  await page.getByRole("button", { name: "printer" }).click();
+  await expect(page.getByRole("dialog")).toContainText("02:00:00:aa:bb:02");
+  // Its entry comes a moment later, and nobody is as fast as this test.
+  await page.waitForFunction(() => history.state === "dialog");
+  await page.goBack();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Clients");
+});
+
+test("a new Wi-Fi network is reviewed and applied", async ({
+  page,
+  server,
+}) => {
+  await page.goto("/#sites/1");
+  await page.getByRole("button", { name: "Add Wi-Fi" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel("Name (SSID)").fill("Guests");
+  await dialog.getByRole("textbox", { name: "Password" }).fill("correct horse");
+  await dialog.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByRole("button", { name: "Edit Guests" })).toBeVisible();
+  expect(server.settings.wifi[0]?.password).toBe("correct horse");
+
+  await page.getByRole("button", { name: "Review changes" }).click();
+  await expect(dialog.getByText("Adds a Wi-Fi network")).toHaveCount(3);
+  await dialog.getByRole("button", { name: "Apply to 3" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByText("Changes wait for")).toHaveCount(0);
+});
+
+test("a new router is approved", async ({ page, server }) => {
+  await page.goto("/#sites/1");
+  await page.getByRole("button", { name: "Add router" }).click();
+  await page.getByRole("button", { name: "Create token" }).click();
+  await expect(page.getByText("Waiting for the router")).toBeVisible();
+  server.devices.push({
+    ...server.devices[0],
+    id: 13n,
+    hostname: "OpenWrt",
+    approved: false,
+  });
+  await page.getByRole("button", { name: "Approve OpenWrt" }).click();
+  await expect(page.getByText("You are all set")).toBeVisible();
+});
