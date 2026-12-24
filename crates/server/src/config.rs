@@ -34,7 +34,7 @@ const SCAN_PROTOCOL: i64 = 4;
 /// Since then, they can restart the router and read its log.
 const RESTART_PROTOCOL: i64 = 6;
 /// For what a router does at once, unless it is busy with a report.
-const ANSWER_TIMEOUT: Duration = Duration::from_secs(15);
+pub const ANSWER_TIMEOUT: Duration = Duration::from_secs(15);
 /// The router takes up to 42 seconds, the portal waits for 50, and many reverse
 /// proxies for 60.
 const SCAN_TIMEOUT: Duration = Duration::from_secs(45);
@@ -301,6 +301,11 @@ pub async fn preview_of(app: &App, ids: &[i64]) -> Result<Proto<Preview>> {
                             .warnings
                             .extend(note.map(|n| n.unwrap_or_else(|e| e)));
                     }
+                    if !site.blocked.is_empty() && plan.cannot_block() {
+                        let note = "Blocked devices can still join here, until the agent of this \
+                                    router is updated.";
+                        change.warnings.push(note.into());
+                    }
                     if plan.full_control() {
                         change.duplicates = review.duplicates;
                     }
@@ -562,13 +567,13 @@ async fn update_agent(
 }
 
 /// Has a router do something and waits for its answer.
-async fn ask<T>(
+pub async fn ask<T>(
     app: &App,
     id: i64,
     since_protocol: i64,
     timeout: Duration,
-    // What to remember about it, and who wants it.
-    remember: Option<(EventKind, &str)>,
+    // What to remember about it, who wants it, and the detail.
+    remember: Option<(EventKind, &str, &str)>,
     event: impl FnOnce(oneshot::Sender<T>) -> Event,
 ) -> Result<T> {
     let protocol: i64 = sqlx::query_scalar("SELECT protocol_version FROM device WHERE id = $1")
@@ -581,9 +586,9 @@ async fn ask<T>(
     if protocol < since_protocol {
         return Err(refuse("Update the agent on this router first"));
     }
-    if let Some((kind, actor)) = remember {
+    if let Some((kind, actor, detail)) = remember {
         let mut tx = app.0.db.begin().await?;
-        events::record(&mut tx, About::Device(id), kind, actor, "").await?;
+        events::record(&mut tx, About::Device(id), kind, actor, detail).await?;
         tx.commit().await?;
     }
     let (sender, answer) = oneshot::channel();
@@ -634,7 +639,7 @@ async fn restart(
     if firmware::is_running(&app, id).await? {
         return Err(refuse("OpenWrt is being upgraded on the router"));
     }
-    let remember = Some((EventKind::RestartRequested, access.actor.name.as_str()));
+    let remember = Some((EventKind::RestartRequested, &*access.actor.name, ""));
     let problem = ask(
         &app,
         id,
@@ -659,7 +664,7 @@ async fn scan(
     DeviceId(id): DeviceId,
 ) -> Result<Proto<Neighborhood>> {
     // It interrupts the Wi-Fi.
-    let remember = Some((EventKind::Scanned, access.actor.name.as_str()));
+    let remember = Some((EventKind::Scanned, &*access.actor.name, ""));
     let scan = ask(
         &app,
         id,

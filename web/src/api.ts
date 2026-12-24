@@ -288,6 +288,10 @@ export const updateAgent = (device: bigint) =>
 export const restart = (device: bigint) =>
   send("POST", `devices/${device}/restart`);
 
+/** Takes a client off the Wi-Fi of a router. */
+export const disconnect = (device: bigint, mac: string) =>
+  send("POST", `devices/${device}/clients/${mac}/disconnect`);
+
 export const findOpenwrt = (device: bigint) =>
   send("POST", `devices/${device}/openwrt`);
 

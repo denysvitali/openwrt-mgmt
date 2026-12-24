@@ -115,6 +115,9 @@ site, or the System tab for a single router.
 A router that was set up before can bring its Wi-Fi, networks and fixed addresses to the site: choose "Import to the site" on its page.
 Its own Wi-Fi and fixed addresses are replaced in one step once you apply it. Its networks stay as they are, and the site's access points can offer them too.
 
+To keep a device off the Wi-Fi of a site, find it under "Clients" and choose "Block". Like any change, this counts once you apply it. It goes by the MAC address,
+which phones can change, so it is no protection: for that, change the password. "Disconnect" only takes a device off for a moment.
+
 "Copy from a site" on the page of a site adds the Wi-Fi, networks and country of another one, with the passwords. What a site has already stays as it is.
 A blueprint, on the page "Sites", does the same and goes on: its sites follow every change, except for what you change or leave out in one of them.
 "Review changes" on its page is about all routers of all these sites. Each network gets a subnet of its own in each site, so that sites can be connected.

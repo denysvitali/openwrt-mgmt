@@ -14,7 +14,8 @@ use openwrt_mgmt_proto::portal::{
     RevisionState, RolloutState, SaveSiteRequest, Series, SiteDetail,
 };
 use openwrt_mgmt_proto::settings::{
-    Action, Band, DeviceSettings, Edit, OwnNetwork, Radio, Security, SiteSettings, Wifi,
+    Action, Band, BlockedDevice, DeviceSettings, Edit, OwnNetwork, Radio, Security, SiteSettings,
+    Wifi,
 };
 use openwrt_mgmt_proto::v1::{
     AccessPoint, AgentMessage, DeviceInfo, FirmwareStatus, FirmwareStep, Hello, Interface,
@@ -646,11 +647,15 @@ impl Server {
     }
 
     async fn change_wifi(&self, change: impl FnOnce(&mut Wifi)) {
+        self.change_site(|s| change(&mut s.wifi[0])).await;
+    }
+
+    async fn change_site(&self, change: impl FnOnce(&mut SiteSettings)) {
         let site = self.overview().await.sites[0].id;
         let path = format!("/api/sites/{site}");
         let detail: SiteDetail = decode(self.send(Method::GET, &path, ()).await).await;
         let mut settings = detail.settings.unwrap();
-        change(&mut settings.wifi[0]);
+        change(&mut settings);
         let save = SaveSiteRequest {
             name: detail.name,
             version: detail.version,
@@ -882,15 +887,42 @@ async fn old_agents_get_no_options_they_refuse(db: PgPool) {
     server.wait_for_config(id, ConfigState::Unspecified).await;
     assert!(agent.config("wireless").contains("ieee80211r '1'"));
 
+    server
+        .change_site(|s| {
+            s.blocked = vec![BlockedDevice {
+                name: "phone".into(),
+                mac: "02:00:00:00:00:01".into(),
+                ..Default::default()
+            }];
+        })
+        .await;
+    let change = server.preview().await.changes.remove(0);
+    assert_eq!(change.summary, ["Keeps phone off its Wi-Fi"]);
+    server.apply(false).await;
+    server.wait_for_config(id, ConfigState::Unspecified).await;
+    let wireless = agent.config("wireless");
+    assert!(wireless.contains("option macfilter 'deny'"), "{wireless}");
+    assert!(wireless.contains("list maclist '02:00:00:00:00:01'"));
+
     let _dir = agent.stop();
     server.wait_for_device("offline", false, true).await;
     sqlx::query("UPDATE device SET protocol_version = 4")
         .execute(&db)
         .await
         .unwrap();
-    let diff = server.preview().await.changes.remove(0).diff;
-    let diff: Vec<_> = diff.iter().map(|l| (l.added, l.text.as_str())).collect();
-    assert_eq!(diff, [(false, "wireless.mgw1_radio0.bridge_isolate='1'")]);
+    let change = server.preview().await.changes.remove(0);
+    assert!(change.warnings[0].starts_with("Blocked devices can still join"));
+    let diff: Vec<_> = (change.diff.iter())
+        .map(|l| (l.added, l.text.as_str()))
+        .collect();
+    assert_eq!(
+        diff,
+        [
+            (false, "wireless.mgw1_radio0.bridge_isolate='1'"),
+            (false, "wireless.mgw1_radio0.macfilter='deny'"),
+            (false, "wireless.mgw1_radio0.maclist='02:00:00:00:00:01'"),
+        ]
+    );
 }
 
 const FIREWALL: &str = "config defaults\n\toption input 'REJECT'\n\nconfig rule\n\toption name 'Allow-Ping'\n\toption src 'wan'\n\toption target 'ACCEPT'\n\toption extra 'x'\n";
@@ -2008,6 +2040,12 @@ async fn metrics_are_kept_for_a_while(db: PgPool) {
     let (server, ca) = setup(db.clone()).await;
     let router = router_dir(&ca, WIRELESS);
     add_program(&router, "iw", IW);
+    let calls = router.path().join("calls");
+    let ubus = format!(
+        "#!/bin/sh\n[ \"$3\" != del_client ] || echo \"$*\" >>{}\n",
+        calls.display()
+    );
+    add_program(&router, "ubus", &ubus);
     let (agent, id) = server.enroll(router).await;
     let known = |d: &Device| {
         let summary = d.summary.unwrap_or_default();
@@ -2020,6 +2058,17 @@ async fn metrics_are_kept_for_a_while(db: PgPool) {
     assert_eq!(networks.len(), 1);
     assert_eq!(networks[0].ssid, "Next door");
     assert!(found.routers.is_empty());
+    let disconnect = |mac: &str| format!("/api/devices/{id}/clients/{mac}/disconnect");
+    let here = disconnect("02:00:00:00:00:01");
+    server.change(Method::POST, &here, ()).await;
+    assert_eq!(
+        fs::read_to_string(&calls).unwrap(),
+        "call hostapd.phy1-ap0 del_client {\"addr\":\"02:00:00:00:00:01\",\"reason\":5,\"deauth\":true}\n"
+    );
+    for other in ["02:00:00:00:00:02", "nope"] {
+        let gone = server.send(Method::POST, &disconnect(other), ()).await;
+        assert_eq!(gone.status(), StatusCode::BAD_REQUEST);
+    }
     agent.stop();
     server.wait(|all| all.iter().all(|d| !d.online)).await;
     let offline = server.send(Method::POST, &path, ()).await;

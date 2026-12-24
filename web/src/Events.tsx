@@ -44,6 +44,7 @@ export const WHAT: Record<EventKind, string> = {
   [EventKind.CONFIG_KEPT]: "Changes kept",
   [EventKind.CONFIG_UNDONE]: "Changes taken back",
   [EventKind.RESTART_REQUESTED]: "Restart requested",
+  [EventKind.CLIENT_DISCONNECTED]: "Device taken off the Wi-Fi",
   [EventKind.OPENWRT_CHECKED]: "Looked for a newer OpenWrt",
   [EventKind.OPENWRT_REQUESTED]: "Upgrade of OpenWrt requested",
   [EventKind.OPENWRT_UPGRADED]: "Other version of OpenWrt",

@@ -9,9 +9,9 @@ use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade, close_
 use axum::response::Response;
 use openwrt_mgmt_proto::portal::{EventKind, Summary};
 use openwrt_mgmt_proto::v1::{
-    AgentMessage, Challenge, Hello, ReadLog, ReadWifi, Report, Restart, ScanWifi, Section,
-    ServerMessage, Status, SystemLog, UpgradeStep, Welcome, WifiScan, WifiSecrets, agent_message,
-    option::Value, server_message,
+    AgentMessage, Challenge, DisconnectClient, Hello, ReadLog, ReadWifi, Report, Restart, ScanWifi,
+    Section, ServerMessage, Status, SystemLog, UpgradeStep, Welcome, WifiScan, WifiSecrets,
+    agent_message, option::Value, server_message,
 };
 use openwrt_mgmt_proto::{Message as _, policy, signed_content};
 use ring::digest;
@@ -73,6 +73,8 @@ pub enum Event {
     ReadLog(oneshot::Sender<SystemLog>),
     /// An admin wants the router to restart. The answer is why it does not, if so.
     Restart(oneshot::Sender<String>),
+    /// An admin takes a device off the Wi-Fi. Answered in the same way.
+    Disconnect(String, oneshot::Sender<String>),
     /// An admin asks for an upgrade of OpenWrt. The answer is in the reports.
     Firmware(server_message::Body),
 }
@@ -637,6 +639,7 @@ async fn serve(
     let mut asked: Option<oneshot::Sender<WifiSecrets>> = None;
     let mut reading: Vec<oneshot::Sender<SystemLog>> = Vec::new();
     let mut restarting: Option<oneshot::Sender<String>> = None;
+    let mut disconnecting: Option<oneshot::Sender<String>> = None;
     let mut scanning: Vec<oneshot::Sender<WifiScan>> = Vec::new();
     // Since the last tick of `seen`, which comes every minute.
     let mut reports = 0;
@@ -724,6 +727,11 @@ async fn serve(
                             let _ = asked.send(clean(&answer.problem));
                         }
                     }
+                    Some(agent_message::Body::DisconnectAnswer(answer)) => {
+                        if let Some(asked) = disconnecting.take() {
+                            let _ = asked.send(clean(&answer.problem));
+                        }
+                    }
                     Some(agent_message::Body::UpgradeProgress(progress)) if approved => {
                         app.0.online.set_upgrade_step(device, progress.step());
                         // Otherwise, the next report does it.
@@ -769,6 +777,11 @@ async fn serve(
                     restarting = Some(answer);
                     send(socket, server_message::Body::Restart(Restart {})).await?;
                 }
+                Some(Event::Disconnect(mac, answer)) if approved => {
+                    disconnecting = Some(answer);
+                    let body = server_message::Body::DisconnectClient(DisconnectClient { mac });
+                    send(socket, body).await?;
+                }
                 Some(Event::Firmware(body)) if approved => send(socket, body).await?,
                 Some(Event::Restart(answer)) => {
                     let _ = answer.send("It is testing a config".into());
@@ -777,6 +790,7 @@ async fn serve(
                     Event::ReadWifi(_)
                     | Event::ScanWifi(_)
                     | Event::ReadLog(_)
+                    | Event::Disconnect(..)
                     | Event::Firmware(_),
                 ) => {}
                 Some(Event::Config) => check = approved && !busy,

@@ -206,6 +206,30 @@ fn access_points() -> Vec<AccessPoint> {
     found
 }
 
+/// Takes a device off the Wi-Fi. Without a ban, so it may come back at once.
+pub fn disconnect(mac: &str) -> Result<(), &'static str> {
+    // It ends up in JSON.
+    if mac.len() != 17 || !mac.bytes().all(|b| b.is_ascii_hexdigit() || b == b':') {
+        return Err("That is no MAC address");
+    }
+    let mut found = false;
+    let request = format!(r#"{{"addr":"{mac}","reason":5,"deauth":true}}"#);
+    for ap in access_points() {
+        if (ap.stations.iter()).any(|s| s.mac.eq_ignore_ascii_case(mac)) {
+            found = true;
+            let object = format!("hostapd.{}", ap.interface);
+            let args = ["call", &object, "del_client", &request];
+            if !execute("ubus", &args, COMMAND_TIMEOUT).ok {
+                return Err("Its Wi-Fi did not take the request");
+            }
+        }
+    }
+    match found {
+        true => Ok(()),
+        false => Err("The device is not on its Wi-Fi anymore"),
+    }
+}
+
 pub fn parse_interfaces(text: &str) -> Vec<AccessPoint> {
     let mut found: Vec<(AccessPoint, bool)> = Vec::new();
     let mut phy = 0;

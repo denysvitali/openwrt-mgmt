@@ -345,6 +345,10 @@ fn things(site: &str, device: &str) -> Vec<(Method, String)> {
             Method::GET,
             format!("{site}/clients/02:00:00:00:00:01/metrics/1"),
         ),
+        (
+            Method::POST,
+            format!("{device}/clients/02:00:00:00:00:01/disconnect"),
+        ),
         (Method::GET, format!("{device}/revisions/1")),
         (Method::POST, format!("{device}/revisions/1/restore")),
         (Method::POST, format!("{device}/restart")),
@@ -912,6 +916,7 @@ async fn every_change_leaves_an_event_in_its_org(db: PgPool) {
             || [
                 "scan",
                 "restart",
+                "disconnect",
                 "log",
                 "openwrt",
                 "install",

@@ -10,7 +10,8 @@ use crate::system::ubus;
 use crate::tailscale::{self, Change, Step};
 use crate::{firmware, limits, log, luci, report, upgrade};
 use openwrt_mgmt_proto::v1::{
-    Apply, RestartAnswer, Status, UpgradeProgress, UpgradeStep, agent_message, server_message::Body,
+    Apply, DisconnectAnswer, RestartAnswer, Status, UpgradeProgress, UpgradeStep, agent_message,
+    server_message::Body,
 };
 use openwrt_mgmt_proto::{Message, PROTOCOL_VERSION};
 use std::process::Command;
@@ -223,6 +224,17 @@ impl Agent {
                 Some(Body::ReadLog(_)) => {
                     let log = log::collect(&self.upgrades.run_dir);
                     connection.send_body(agent_message::Body::SystemLog(log))?;
+                    continue;
+                }
+                Some(Body::DisconnectClient(client)) => {
+                    let problem = match limits::read(&self.store).only_monitor {
+                        true => Err(limits::ONLY_MONITOR),
+                        false => report::disconnect(&client.mac),
+                    };
+                    let problem = problem.err().unwrap_or_default().into();
+                    let answer = DisconnectAnswer { problem };
+                    connection.send_body(agent_message::Body::DisconnectAnswer(answer))?;
+                    reported = None;
                     continue;
                 }
                 Some(Body::Restart(_)) => {

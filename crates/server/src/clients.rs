@@ -1,21 +1,57 @@
 //! The devices on the networks of a site. Every router knows only a part: the
 //! gateway has their names and addresses, an access point who is on its Wi-Fi.
 
-use crate::auth::Access;
-use crate::http::{Proto, Result};
+use crate::auth::{Access, DeviceId};
+use crate::config::{ANSWER_TIMEOUT, ask};
+use crate::device::Event;
+use crate::http::{Proto, Result, refuse};
 use crate::own::{Own, from_site};
 use crate::render::Subnet;
-use crate::{App, awaited, fleet};
-use axum::extract::State;
-use axum::routing::get;
+use crate::{App, awaited, fleet, render};
+use axum::extract::{Path, State};
+use axum::http::StatusCode;
+use axum::routing::{get, post};
 use axum::{Extension, Router};
-use openwrt_mgmt_proto::portal::{Client, Clients, WifiLink};
+use openwrt_mgmt_proto::portal::{Client, Clients, EventKind, WifiLink};
 use openwrt_mgmt_proto::settings::SiteSettings;
 use openwrt_mgmt_proto::v1::{Interface, Neighbor, Report};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+/// Since then, agents can take a device off the Wi-Fi.
+const DISCONNECT_PROTOCOL: i64 = 8;
+
 pub fn routes() -> Router<App> {
-    Router::new().route("/api/clients", get(list))
+    Router::new().route("/api/clients", get(list)).route(
+        "/api/devices/{id}/clients/{mac}/disconnect",
+        post(disconnect),
+    )
+}
+
+/// Takes a device off the Wi-Fi of a router. It may be back at once.
+async fn disconnect(
+    State(app): State<App>,
+    Extension(access): Extension<Access>,
+    DeviceId(id): DeviceId,
+    Path((_, mac)): Path<(i64, String)>,
+) -> Result<StatusCode> {
+    let mac = render::mac(&mac).ok_or_else(|| refuse("This is not a MAC address"))?;
+    let report = app.0.online.report(id).unwrap_or_default();
+    fleet::check_control(&report).map_err(refuse)?;
+    let remember = Some((EventKind::ClientDisconnected, &*access.actor.name, &*mac));
+    let event = |answer| Event::Disconnect(mac.clone(), answer);
+    let problem: String = ask(
+        &app,
+        id,
+        DISCONNECT_PROTOCOL,
+        ANSWER_TIMEOUT,
+        remember,
+        event,
+    )
+    .await?;
+    match problem.is_empty() {
+        true => Ok(StatusCode::NO_CONTENT),
+        false => Err(refuse(format!("The router could not do it: {problem}"))),
+    }
 }
 
 async fn list(
@@ -238,6 +274,7 @@ fn join(
             client.network = found.network.map(|(_, name)| name).unwrap_or_default();
             client.site_id = site;
             client.missing &= client.away;
+            client.blocked = settings.blocked.iter().any(|b| b.mac == mac);
             client.mac = mac;
             client
         })

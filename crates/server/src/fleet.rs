@@ -29,6 +29,8 @@ pub const FULL_CONTROL: i64 = 3;
 /// Agents before this version leave out most options of the router's own Wi-Fi,
 /// and refuse `bridge_isolate`.
 pub const ALL_WIFI_OPTIONS: i64 = 5;
+/// Agents before this version refuse `macfilter`.
+const BLOCKING: i64 = 8;
 const TOO_OLD: &str = "Update the agent on this router to configure it";
 const ONLY_MONITOR: &str =
     "This router only allows monitoring. Only someone on the router itself can change that.";
@@ -83,6 +85,11 @@ impl Plan {
     /// The agent can change the router's own config.
     pub fn full_control(&self) -> bool {
         self.device.protocol_version >= FULL_CONTROL
+    }
+
+    /// The agent cannot keep devices off the Wi-Fi yet.
+    pub fn cannot_block(&self) -> bool {
+        self.device.protocol_version < BLOCKING
     }
 
     /// Ties the approval of an admin to what they looked at.
@@ -309,9 +316,14 @@ fn plan(
         if !new_agent && edits::needs_new_agent(&packages, None) {
             return Err(TOO_OLD.into());
         }
-        if device.protocol_version < ALL_WIFI_OPTIONS {
-            for section in packages.iter_mut().flat_map(|p| &mut p.sections) {
-                section.options.retain(|o| o.name != "bridge_isolate");
+        for (since, options) in [
+            (ALL_WIFI_OPTIONS, &["bridge_isolate"][..]),
+            (BLOCKING, &["macfilter", "maclist"]),
+        ] {
+            if device.protocol_version < since {
+                for section in packages.iter_mut().flat_map(|p| &mut p.sections) {
+                    section.options.retain(|o| !options.contains(&&*o.name));
+                }
             }
         }
         Ok(Apply {
@@ -696,7 +708,9 @@ async fn next(
     .execute(&mut *tx)
     .await?;
     drop_orphans(&mut *tx).await?;
-    awaited::remember(&mut tx, device, &report.unwrap_or_default(), again).await?;
+    let mut report = report.unwrap_or_default();
+    awaited::forget_blocked(&mut report, &config);
+    awaited::remember(&mut tx, device, &report, again).await?;
     tx.commit().await?;
     tracing::info!(device, revision = number, "sending config");
     Ok(Some(Body::Apply(Apply {

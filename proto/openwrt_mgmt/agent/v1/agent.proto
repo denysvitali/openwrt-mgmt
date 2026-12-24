@@ -21,6 +21,8 @@ message AgentMessage {
     RestartAnswer restart_answer = 8;
     // Answers ReadLog.
     SystemLog system_log = 9;
+    // Answers DisconnectClient.
+    DisconnectAnswer disconnect_answer = 10;
   }
 }
 
@@ -42,6 +44,8 @@ message ServerMessage {
     FindFirmware find_firmware = 10;
     // Since protocol version 7.
     InstallFirmware install_firmware = 11;
+    // Since protocol version 8.
+    DisconnectClient disconnect_client = 12;
   }
 }
 
@@ -321,6 +325,17 @@ message Restart {}
 
 message RestartAnswer {
   // Why it does not. Empty if it does.
+  string problem = 1;
+}
+
+// Ends the connection of a device to the Wi-Fi. It may come back at once: only the
+// config can block it.
+message DisconnectClient {
+  string mac = 1;
+}
+
+message DisconnectAnswer {
+  // Why it did not. Empty if it did.
   string problem = 1;
 }
 

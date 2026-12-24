@@ -36,10 +36,13 @@ pub fn check_site(mut new: SiteSettings, old: &SiteSettings) -> Result<SiteSetti
     {
         return Err("The country is a code of two capital letters, such as CH".into());
     }
-    if [new.wifi.len(), new.networks.len(), new.reservations.len()]
-        .into_iter()
-        .any(|n| n > MAX_ITEMS)
-    {
+    let lengths = [
+        new.wifi.len(),
+        new.networks.len(),
+        new.reservations.len(),
+        new.blocked.len(),
+    ];
+    if (lengths.into_iter()).any(|n| n > MAX_ITEMS) {
         return Err(format!("At most {MAX_ITEMS} entries of each kind"));
     }
 
@@ -69,8 +72,12 @@ pub fn check_site(mut new: SiteSettings, old: &SiteSettings) -> Result<SiteSetti
         number(&mut r.id, old.reservations.iter().map(|o| o.id).collect())?;
         ids.insert(r.id);
     }
+    for b in &mut new.blocked {
+        number(&mut b.id, old.blocked.iter().map(|o| o.id).collect())?;
+        ids.insert(b.id);
+    }
     new.last_id = last;
-    if ids.len() != new.networks.len() + new.wifi.len() + new.reservations.len() {
+    if ids.len() != lengths.iter().sum::<usize>() {
         return Err("The same entry was sent twice".into());
     }
 
@@ -156,6 +163,18 @@ pub fn check_site(mut new: SiteSettings, old: &SiteSettings) -> Result<SiteSetti
         r.ip = ip.to_string();
         if !macs.insert(r.mac.clone()) || !ips.insert(ip) {
             return Err(format!("{}: its MAC or IP address is used twice", r.name));
+        }
+    }
+
+    let mut macs = BTreeSet::new();
+    for b in &mut new.blocked {
+        b.name = b.name.trim().into();
+        if b.name.len() > 128 || b.name.chars().any(char::is_control) {
+            return Err("The name of a blocked device is too long".into());
+        }
+        b.mac = mac(&b.mac).ok_or("A MAC address looks like 02:00:00:aa:bb:cc")?;
+        if !macs.insert(b.mac.clone()) {
+            return Err(format!("{} is blocked already", b.mac));
         }
     }
     Ok(new)
@@ -746,6 +765,12 @@ fn add_radio(
             options.push(("isolate", one(1)));
             options.push(("bridge_isolate", one(1)));
         }
+        if !site.blocked.is_empty() {
+            options.push(("macfilter", one("deny")));
+            let macs = site.blocked.iter().map(|b| b.mac.clone());
+            let values = macs.collect();
+            options.push(("maclist", Value::List(StringList { values })));
+        }
         let name = format!("mgw{}_{}", w.id, radio.name);
         out.add("wireless", "wifi-iface", name, options);
     }
@@ -939,7 +964,7 @@ pub fn before(current: &Apply, wanted: &Apply, router: &Report) -> Apply {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use openwrt_mgmt_proto::settings::{Action, Edit, OwnNetwork, Reservation};
+    use openwrt_mgmt_proto::settings::{Action, BlockedDevice, Edit, OwnNetwork, Reservation};
 
     fn section(kind: &str, name: &str, options: &[(&str, &str)]) -> Section {
         Section {
@@ -1044,6 +1069,28 @@ mod tests {
     fn renders_a_gateway() {
         let packages = render(&site(), &Default::default(), &router(), &[], 1).unwrap();
         assert_eq!(text(&packages), include_str!("golden/gateway.txt"));
+    }
+
+    fn blocked(mac: &str) -> BlockedDevice {
+        BlockedDevice {
+            mac: mac.into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn blocks_devices_on_each_wifi() {
+        let old = site();
+        let mut new = old.clone();
+        new.blocked = vec![blocked("02-00-00-00-00-0A")];
+        let new = check_site(new, &old).unwrap();
+        let render = |site| render(site, &Default::default(), &router(), &[], 1).unwrap();
+        let (before, after) = (render(&old), render(&new));
+        let changes = diff(&config(&before), &config(&after));
+        let changes: Vec<_> = changes.into_iter().map(|(_, line)| line).collect();
+        assert_eq!(changes.len(), 2 * new.wifi.len(), "{changes:?}");
+        assert!(changes[0].ends_with(".macfilter='deny'"));
+        assert!(changes[1].ends_with(".maclist='02:00:00:00:00:0a'"));
     }
 
     #[test]
@@ -1481,7 +1528,7 @@ mod tests {
         }
 
         let old = site();
-        let bad: [fn(&mut SiteSettings); 11] = [
+        let bad: [fn(&mut SiteSettings); 13] = [
             |s| s.country = "ch".into(),
             |s| s.wifi[0].ssid = "x".repeat(33),
             |s| s.wifi[0].password = "short".into(),
@@ -1493,6 +1540,8 @@ mod tests {
             |s| s.networks[0].address = "8.8.8.8/24".into(),
             |s| s.networks.push(s.networks[0].clone()),
             |s| s.reservations[0].mac = "nope".into(),
+            |s| s.blocked = vec![blocked("nope")],
+            |s| s.blocked = vec![blocked("02:00:00:00:00:01"), blocked("02-00-00-00-00-01")],
         ];
         for (i, change) in bad.into_iter().enumerate() {
             let mut new = old.clone();

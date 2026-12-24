@@ -73,6 +73,7 @@ pub fn review(
         out: Review::default(),
     };
     reviewer.wifi();
+    reviewer.blocked();
     reviewer.networks();
     reviewer.fixed_addresses();
     reviewer.radios();
@@ -202,6 +203,7 @@ impl<'a> Reviewer<'a> {
             if let Some((old, new)) = both.first() {
                 self.compare(old, new);
             }
+            parts.retain(|p| !["macfilter", "maclist"].contains(p));
             let mut parts: Vec<_> = parts.into_iter().map(wifi_option).collect();
             // Some stand for several options.
             let mut said = BTreeSet::new();
@@ -224,6 +226,41 @@ impl<'a> Reviewer<'a> {
             }
         }
         self.duplicates();
+    }
+
+    /// The same devices are kept off each Wi-Fi of the site.
+    fn blocked(&mut self) {
+        let of = |sections: &Sections<'a>| -> BTreeSet<&'a str> {
+            let sites = sections.iter().filter(|((_, name), _)| is_from_site(name));
+            sites.flat_map(|(_, s)| values(s, "maclist")).collect()
+        };
+        let (old, new) = (of(&self.old), of(&self.new));
+        let site = self.site;
+        let names = |macs: BTreeSet<&'a str>| {
+            let names: Vec<&str> = (macs.into_iter())
+                .map(|mac| match site.blocked.iter().find(|b| b.mac == mac) {
+                    Some(blocked) if !blocked.name.is_empty() => &blocked.name,
+                    _ => mac,
+                })
+                .collect();
+            (!names.is_empty()).then(|| match names.len() {
+                ..=4 => and(&names),
+                n => format!("{n} devices"),
+            })
+        };
+        let added = names(&new - &old);
+        let gone = names(&old - &new);
+        // With the last Wi-Fi, there is nothing left to block.
+        let has_wifi = self
+            .new
+            .values()
+            .any(|s| s.r#type == "wifi-iface" && is_from_site(&s.name));
+        if let Some(names) = added {
+            self.say(format!("Keeps {names} off its Wi-Fi"));
+        }
+        if let Some(names) = gone.filter(|_| has_wifi) {
+            self.say(format!("Lets {names} on its Wi-Fi again"));
+        }
     }
 
     /// The router's own Wi-Fi that this turns off, or on, by name.
@@ -855,7 +892,7 @@ mod tests {
     use crate::samples::{access_point, defaults, gateway, package, section};
     use crate::{history, render};
     use openwrt_mgmt_proto::settings::{
-        Action, Edit, Network, OwnNetwork, Radio, Reservation, Security, Wifi,
+        Action, BlockedDevice, Edit, Network, OwnNetwork, Radio, Reservation, Security, Wifi,
     };
     use openwrt_mgmt_proto::v1::{Package, RadioChannels, System, TailscaleStatus};
 
@@ -931,6 +968,31 @@ mod tests {
         packages: Vec::new(),
         tailscale: None,
     };
+
+    #[test]
+    fn says_who_is_blocked() {
+        let (mut site, router) = (site(), access_point());
+        let device = DeviceSettings {
+            access_point: true,
+            ..Default::default()
+        };
+        let now = wanted(&site, &device, &router, &NEW);
+        let blocked = |id, name: &str, mac: &str| BlockedDevice {
+            id,
+            name: name.into(),
+            mac: mac.into(),
+        };
+        site.blocked = vec![
+            blocked(5, "phone", "02:00:00:00:00:01"),
+            blocked(6, "", "02:00:00:00:00:02"),
+        ];
+        let summary = of(&site, &device, &router, &now).summary;
+        assert_eq!(summary, ["Keeps phone and 02:00:00:00:00:02 off its Wi-Fi"]);
+        let now = wanted(&site, &device, &router, &now);
+        site.blocked.pop();
+        let summary = of(&site, &device, &router, &now).summary;
+        assert_eq!(summary, ["Lets 02:00:00:00:00:02 on its Wi-Fi again"]);
+    }
 
     #[test]
     fn a_router_joins_a_site() {

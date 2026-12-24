@@ -19,6 +19,7 @@ import {
 } from "@mantine/core";
 import { useMediaQuery } from "@mantine/hooks";
 import {
+  IconBan,
   IconGauge,
   IconMapPin,
   IconMapPin2,
@@ -39,6 +40,8 @@ import type {
 } from "../gen/openwrt_mgmt/portal/v1/portal_pb";
 import {
   Band,
+  type BlockedDevice,
+  BlockedDeviceSchema,
   type Network,
   NetworkSchema,
   type Reservation,
@@ -116,7 +119,8 @@ export type Editing =
   | { kind: "site" }
   | { kind: "wifi"; item: Wifi }
   | { kind: "network"; item: Network }
-  | { kind: "reservation"; item: Reservation };
+  | { kind: "reservation"; item: Reservation }
+  | { kind: "blocked"; item: BlockedDevice };
 
 export function Site({
   site,
@@ -183,7 +187,26 @@ export function Site({
   function part(detail: SiteDetail) {
     switch (active) {
       case "wifi":
-        return <WifiItems detail={detail} edit={edit} />;
+        return (
+          <>
+            <WifiItems detail={detail} edit={edit} />
+            {settings.blocked.length > 0 && (
+              <Items
+                title="Blocked devices"
+                about="They cannot join the Wi-Fi of this site"
+                icon={() => <IconBan size={18} />}
+                add="Block a device"
+                onAdd={() =>
+                  edit({ kind: "blocked", item: create(BlockedDeviceSchema) })
+                }
+                items={settings.blocked}
+                onEdit={(item) => edit({ kind: "blocked", item })}
+                label={(b) => b.name || b.mac}
+                columns={[{ title: "MAC address", cell: (b) => b.mac }]}
+              />
+            )}
+          </>
+        );
       case "networks":
         return <NetworkItems detail={detail} edit={edit} />;
       case "addresses":
@@ -351,6 +374,9 @@ export function Site({
       {dialog && <SharedForm {...dialog} editing={editing} />}
       {dialog && editing.kind === "reservation" && (
         <ReservationForm {...dialog} item={editing.item} />
+      )}
+      {dialog && editing.kind === "blocked" && (
+        <BlockedForm {...dialog} item={editing.item} />
       )}
     </>
   );
@@ -630,7 +656,7 @@ function Items<T extends Item>({
   about?: string;
   /** Without an item if there is none. */
   icon: (item?: T) => ReactNode;
-  empty: string;
+  empty?: string;
   add: string;
   onAdd: () => void;
   items: T[];
@@ -1042,6 +1068,49 @@ export function ReservationForm({
         placeholder="192.168.1.20"
         value={entry.ip}
         onChange={(e) => set({ ip: e.target.value })}
+      />
+    </FormDialog>
+  );
+}
+
+export function BlockedForm({
+  item,
+  ...props
+}: FormProps & { item: BlockedDevice }) {
+  const settings = settingsOf(props.detail);
+  const [entry, setEntry] = useState(item);
+  const set = (change: Partial<BlockedDevice>) =>
+    setEntry({ ...entry, ...change });
+  return (
+    <FormDialog
+      {...saving(props, () => ({
+        settings: { ...settings, blocked: put(settings.blocked, entry) },
+      }))}
+      title={item.id ? `Blocked: ${item.name || item.mac}` : "Block a device"}
+      remove={removal(props, settings.blocked, item, (blocked) => ({
+        blocked,
+      }))}
+    >
+      <Text size="sm">
+        It cannot join any Wi-Fi of this site anymore, once you apply that.
+        Wi-Fi that belongs to a router itself still lets it in.
+      </Text>
+      <Text size="sm" c="dimmed">
+        This is no protection: phones can change their address, and are a new
+        device then. To keep someone out, change the password.
+      </Text>
+      <TextInput
+        label="Name"
+        maxLength={64}
+        value={entry.name}
+        onChange={(e) => set({ name: e.target.value })}
+      />
+      <TextInput
+        label="MAC address"
+        required
+        placeholder="02:00:00:aa:bb:cc"
+        value={entry.mac}
+        onChange={(e) => set({ mac: e.target.value })}
       />
     </FormDialog>
   );

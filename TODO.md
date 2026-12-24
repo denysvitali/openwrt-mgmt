@@ -19,7 +19,6 @@ What would make people choose this, in the order to build it.
 
 ## 3. Wi-Fi
 
-- [ ] **Block or disconnect a client** (M, agent). Say that phones change their address, so it is no security.
 - [ ] **Several passwords on one Wi-Fi** (L, agent). Take access from one person without a new password for all. WPA2 only. Later, each with its own network. Try on real hardware first.
 
 ## 4. Networks and security of the routers

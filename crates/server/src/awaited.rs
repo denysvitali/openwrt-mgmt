@@ -2,8 +2,10 @@
 //! router only notices by itself if the server is gone, not if a config locks
 //! out everyone on its Wi-Fi.
 
+use crate::own::is_from_site;
+use crate::render::values;
 use openwrt_mgmt_proto::portal::ReturnedClients;
-use openwrt_mgmt_proto::v1::Report;
+use openwrt_mgmt_proto::v1::{Apply, Report};
 use sqlx::{Error, PgConnection, PgPool};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Duration;
@@ -19,6 +21,19 @@ fn stations(report: &Report) -> impl Iterator<Item = &str> {
 
 pub fn has_wifi_clients(report: &Report) -> bool {
     stations(report).next().is_some()
+}
+
+/// Nobody waits for devices that this config keeps off the Wi-Fi.
+pub fn forget_blocked(report: &mut Report, config: &Apply) {
+    let wireless = config.packages.iter().filter(|p| p.name == "wireless");
+    let sections = wireless.flat_map(|p| &p.sections);
+    let blocked: HashSet<&str> = sections
+        .filter(|s| is_from_site(&s.name))
+        .flat_map(|s| values(s, "maclist"))
+        .collect();
+    for ap in &mut report.access_points {
+        ap.stations.retain(|s| !blocked.contains(&*s.mac));
+    }
 }
 
 /// The MAC addresses of all devices at a router, and whether they are on its
@@ -164,7 +179,10 @@ pub async fn missing(db: &PgPool, site: i64) -> Result<Vec<(String, i64)>, Error
 #[cfg(test)]
 mod tests {
     use super::*;
-    use openwrt_mgmt_proto::v1::{AccessPoint, Interface, Neighbor, Station};
+    use crate::samples::{package, section};
+    use openwrt_mgmt_proto::v1::{
+        AccessPoint, Interface, Neighbor, Option as UciOption, Station, StringList, option::Value,
+    };
 
     fn report(macs: &[&str]) -> Report {
         let station = |mac: &&str| Station {
@@ -180,6 +198,25 @@ mod tests {
             access_points: vec![ap],
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn does_not_wait_for_blocked_devices() {
+        let mut report = report(&["a", "b"]);
+        let mut wifi = section("wifi-iface", "mgw1_radio0", &[]);
+        wifi.options.push(UciOption {
+            name: "maclist".into(),
+            value: Some(Value::List(StringList {
+                values: vec!["a".into()],
+            })),
+            ..Default::default()
+        });
+        let config = Apply {
+            packages: vec![package("wireless", vec![wifi])],
+            ..Default::default()
+        };
+        forget_blocked(&mut report, &config);
+        assert_eq!(stations(&report).collect::<Vec<_>>(), ["b"]);
     }
 
     #[sqlx::test]

@@ -270,6 +270,8 @@ const ALLOWED: &[(&str, &str, &[&str])] = &[
             "ieee80211k",
             "ieee80211v",
             "bss_transition",
+            "macfilter",
+            "maclist",
         ],
     ),
 ];

@@ -413,6 +413,8 @@ message Client {
   string port = 10;
   // It was on the Wi-Fi of the router before the last config, and is not back.
   bool missing = 11;
+  // The site does not let it on its Wi-Fi, once that is applied.
+  bool blocked = 12;
 }
 
 message WifiLink {
@@ -807,6 +809,8 @@ enum EventKind {
   // All routers with the change go back. By itself if nobody did it.
   EVENT_KIND_CONFIG_UNDONE = 18;
   EVENT_KIND_RESTART_REQUESTED = 19;
+  // Someone took the device in the detail off its Wi-Fi.
+  EVENT_KIND_CLIENT_DISCONNECTED = 20;
   // Someone had it look for a newer version of OpenWrt.
   EVENT_KIND_OPENWRT_CHECKED = 24;
   // With the version.

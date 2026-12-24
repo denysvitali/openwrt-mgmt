@@ -130,6 +130,13 @@ nothing can be applied, because Wi-Fi in a network that does not exist is on the
 at the state, as what a router gets must not depend on a cable. Firewall zones are found by the networks in them: `lan` and `wan` are often
 left over from the defaults, without any.
 
+### Blocking a device
+
+A site has a list of MAC addresses that cannot join its Wi-Fi, which is `macfilter` on each network. It goes through review and rollout like any config, and
+the others do not wait for those that were blocked. hostapd starts a network again when its list changes, so whoever is on it is gone for a second.
+Phones make up addresses, so the portal says that this is no protection. Agents that would refuse the option do not get it, and the review says so.
+Disconnecting is one fixed message for one address, without a ban, and only takes effect if the device is there.
+
 ### Changing a router's own config
 
 Everything else a router has is changed by an admin, one router at a time. `DeviceSettings.edits` names a section and only the options

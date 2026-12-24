@@ -488,8 +488,8 @@ pub async fn inherited(app: &App, id: i64, settings: &SiteSettings) -> Result<Ve
 
 /// Checks what sites can share. The rest belongs to each site.
 fn check(new: SiteSettings, old: &SiteSettings) -> std::result::Result<SiteSettings, String> {
-    if !new.reservations.is_empty() || new.without_https {
-        return Err("Fixed addresses and HTTPS belong to each site".into());
+    if !new.reservations.is_empty() || !new.blocked.is_empty() || new.without_https {
+        return Err("Fixed addresses, blocked devices and HTTPS belong to each site".into());
     }
     if new.networks.len() > MAX_NETWORKS {
         return Err(format!("At most {MAX_NETWORKS} networks"));
@@ -530,6 +530,7 @@ async fn add(
         }
         let settings = SiteSettings {
             reservations: Vec::new(),
+            blocked: Vec::new(),
             without_https: false,
             ..site.settings.clone()
         };

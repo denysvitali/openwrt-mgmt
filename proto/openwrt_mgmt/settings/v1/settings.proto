@@ -17,6 +17,15 @@ message SiteSettings {
   uint32 last_id = 5;
   // LuCI, the web interface of the routers, also opens without encryption.
   bool without_https = 6;
+  // They cannot join the Wi-Fi of the site.
+  repeated BlockedDevice blocked = 10;
+}
+
+message BlockedDevice {
+  uint32 id = 1;
+  // Only for people. Can be empty.
+  string name = 2;
+  string mac = 3;
 }
 
 // Which items of a site stand for those of its blueprint.

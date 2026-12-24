@@ -1,11 +1,14 @@
 import { create } from "@bufbuild/protobuf";
-import { Anchor, Button, Card, EmptyState, Text } from "@mantine/core";
+import { Anchor, Button, Card, EmptyState, Group, Text } from "@mantine/core";
 import {
+  IconBan,
   IconDeviceDesktop,
   IconDevices,
   IconDevicesOff,
   IconPin,
   IconPinFilled,
+  IconPlugConnectedX,
+  IconSearch,
   IconWifi,
   IconWifi1,
   IconWifi2,
@@ -18,13 +21,15 @@ import type {
   SiteDetail,
 } from "../gen/openwrt_mgmt/portal/v1/portal_pb";
 import {
+  type BlockedDevice,
+  BlockedDeviceSchema,
   type Reservation,
   ReservationSchema,
 } from "../gen/openwrt_mgmt/settings/v1/settings_pb";
 import { type Act, Loading } from "./App";
 import * as api from "./api";
 import { band, bitRate, bytes, dbm, downUp, duration } from "./format";
-import { ReservationForm } from "./Site";
+import { BlockedForm, ReservationForm } from "./Site";
 import {
   Dialog,
   ErrorNotice,
@@ -50,6 +55,7 @@ const FILTERS: Filter<Client>[] = [
   { label: "Cable", test: (c) => !c.wifi && !c.away },
   { label: "Away", test: (c) => c.away },
   { label: "Lost after a change", test: (c) => c.missing },
+  { label: "Blocked", test: (c) => c.blocked },
 ];
 
 const isV4 = (address: string) => /^\d+\./.test(address);
@@ -140,7 +146,10 @@ export function Clients({
 
 /** Where a client is, in a few words. */
 function Place({ client }: { client: Client }) {
-  const { wifi, port, away, missing } = client;
+  const { wifi, port, away, missing, blocked } = client;
+  // Until it is applied, it can still be there.
+  if (blocked && (away || missing))
+    return <Status color="gray">Blocked</Status>;
   if (missing) return <Status color="orange">Lost after a change</Status>;
   if (away) return <Status color="gray">Away</Status>;
   return (
@@ -293,6 +302,10 @@ function Details({
     detail: SiteDetail;
     item: Reservation;
   }>();
+  const [blocking, setBlocking] = useState<{
+    detail: SiteDetail;
+    item: BlockedDevice;
+  }>();
   const { busy, error, run } = useAction();
   const ip = addresses.find(isV4);
 
@@ -307,6 +320,26 @@ function Details({
       setReserving({ detail, item });
     });
 
+  const block = () =>
+    run(async () => {
+      const detail = await api.site(siteId);
+      if (detail.unavailable) throw new Error(detail.unavailable);
+      const known = detail.settings?.blocked.find((b) => b.mac === mac);
+      const item = known ?? create(BlockedDeviceSchema, { name, mac });
+      setBlocking({ detail, item });
+    });
+
+  if (blocking)
+    return (
+      <BlockedForm
+        save={(detail) => api.saveSite(siteId, detail)}
+        detail={blocking.detail}
+        item={blocking.item}
+        act={act}
+        onClose={onClose}
+        onSaved={onClose}
+      />
+    );
   if (reserving)
     return (
       <ReservationForm
@@ -382,6 +415,26 @@ function Details({
           {fixed ? "Change its fixed address" : `Always give it ${ip}`}
         </Button>
       )}
+      <Group className="edits" gap="sm" grow>
+        {client.wifi && router && (
+          <Button
+            variant="default"
+            leftSection={<IconPlugConnectedX size={18} />}
+            loading={busy}
+            onClick={() => run(() => act(() => api.disconnect(router.id, mac)))}
+          >
+            Disconnect
+          </Button>
+        )}
+        <Button
+          variant="default"
+          leftSection={<IconBan size={18} />}
+          loading={busy}
+          onClick={block}
+        >
+          {client.blocked ? "Blocked, change" : "Block from the Wi-Fi"}
+        </Button>
+      </Group>
       {(wifi || client.away) && (
         <ClientCharts client={client} devices={devices} />
       )}

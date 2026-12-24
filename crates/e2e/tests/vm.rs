@@ -4,8 +4,9 @@
 use openwrt_mgmt_e2e::{FakeServer, section};
 use openwrt_mgmt_proto::settings::{Network, Reservation, SiteSettings};
 use openwrt_mgmt_proto::v1::{
-    Apply, FailureKind, FindFirmware, FirmwareStep, Https, InstallFirmware, Package, Report,
-    Section, Tailscale, TailscaleStatus, UpgradeStep, server_message::Body,
+    Apply, DisconnectClient, FailureKind, FindFirmware, FirmwareStep, Https, InstallFirmware,
+    Option as UciOption, Package, Report, Section, StringList, Tailscale, TailscaleStatus,
+    UpgradeStep, option::Value, server_message::Body,
 };
 use openwrt_mgmt_server::render;
 use std::collections::HashMap;
@@ -743,8 +744,63 @@ fn measures_wifi() {
         let mut surveys = r.access_points.iter().filter_map(|a| a.survey);
         surveys.any(|s| s.noise_dbm == Some(-92) && s.active_ms > Some(0))
     };
-    server.wait_for_report(APPLY, |r| has_client(r) && is_measured(r));
+    let report = server.wait_for_report(APPLY, |r| has_client(r) && is_measured(r));
     needs_little_memory(&mut vm);
+    keeps_a_device_off_the_wifi(&mut vm, &server, &report);
+}
+
+fn keeps_a_device_off_the_wifi(vm: &mut Vm, server: &FakeServer, report: &Report) {
+    let mut on_air = report.access_points.iter();
+    let ap = on_air.find(|a| !a.stations.is_empty()).unwrap();
+    let mac = ap.stations[0].mac.clone();
+    vm.ok("logger -t test asked");
+    server.say(Body::DisconnectClient(DisconnectClient {
+        mac: mac.clone(),
+    }));
+    vm.eventually(&format!(
+        "logread | awk '/test: asked/ {{ asked = 1 }} asked && /AP-STA-DISCONNECTED {mac}/ {{ gone = 1 }} END {{ exit !gone }}'"
+    ));
+
+    let block = |revision, macs: &[&str]| {
+        let sections = ["default_radio0", "default_radio1"].map(|name| {
+            let mut wifi = section("wifi-iface", name, &[("macfilter", "deny")]);
+            wifi.patch = true;
+            let values = macs.iter().map(|m| m.to_string()).collect();
+            wifi.options.push(UciOption {
+                name: "maclist".into(),
+                value: Some(Value::List(StringList { values })),
+                ..Default::default()
+            });
+            wifi
+        });
+        Apply {
+            revision,
+            packages: vec![Package {
+                name: "wireless".into(),
+                sections: sections.into(),
+            }],
+            ..Default::default()
+        }
+    };
+    let someone = "02:00:00:00:00:99";
+    server.desire(block(1, &[someone]), true);
+    server.wait_for(APPLY, |s| s.applied_revision == 1);
+    vm.eventually(&format!("cat /var/run/hostapd-*.maclist | grep {someone}"));
+    server.wait_for_report(APPLY, |r| {
+        r.access_points.iter().any(|a| !a.stations.is_empty())
+    });
+    // Now only the file with the list changes, which hostapd has to notice.
+    server.desire(block(2, &[someone, &mac]), true);
+    server.wait_for(APPLY, |s| s.applied_revision == 2);
+    server.wait_for_report(APPLY, |r| {
+        r.access_points.len() == 2 && r.access_points.iter().all(|a| a.stations.is_empty())
+    });
+    // It keeps trying.
+    sleep(Duration::from_secs(20));
+    vm.ok(&format!(
+        "! iw dev {} station dump | grep {mac}",
+        ap.interface
+    ));
 }
 
 fn install(vm: &mut Vm, root: &Path, server: &FakeServer, version: &str) {
