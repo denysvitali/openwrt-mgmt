@@ -45,6 +45,7 @@ struct Row {
     recent: bool,
     silent: bool,
     update_error: String,
+    failing_secs: f64,
 }
 
 impl Row {
@@ -62,7 +63,8 @@ impl Row {
 async fn rows(app: &App, org: Option<i64>, device: Option<i64>) -> Result<Vec<Row>, sqlx::Error> {
     sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT o.id, agent_version, protocol_version, rolling_updates, update_requested,
-         update_sent, {RECENT} AS recent, {SILENT} AS silent, update_error
+         update_sent, {RECENT} AS recent, {SILENT} AS silent, update_error,
+         coalesce(extract(epoch FROM now() - update_failing_since), 0)::float8 AS failing_secs
          FROM device o JOIN site ON site.id = site_id
          WHERE approved AND ($1::bigint IS NULL OR o.org_id = $1) AND ($2::bigint IS NULL OR o.id = $2)"
     )))
@@ -79,13 +81,21 @@ pub async fn store_failure(
 ) -> Result<(), sqlx::Error> {
     let clean = |text: &str| crate::device::clean(text);
     let undone = failure.filter(|f| f.rolled_back);
+    let rows = rows(app, None, Some(device)).await?;
+    // Another version may be next already.
+    let works = (rows.iter()).all(|r| r.agent_version == r.update_sent || r.newer(app).is_none());
     sqlx::query(
-        "UPDATE device SET update_failed = $2, update_error = $3
-         WHERE id = $1 AND (update_failed, update_error) IS DISTINCT FROM ($2, $3)",
+        "UPDATE device SET update_failed = $2, update_error = $3,
+         update_failing_since = CASE WHEN $4 THEN NULL
+             WHEN $3 <> '' THEN coalesce(update_failing_since, now())
+             ELSE update_failing_since END
+         WHERE id = $1 AND ((update_failed, update_error) IS DISTINCT FROM ($2, $3)
+             OR CASE WHEN update_failing_since IS NULL THEN $3 <> '' AND NOT $4 ELSE $4 END)",
     )
     .bind(device)
     .bind(undone.map(|f| clean(&f.version)).unwrap_or_default())
     .bind(failure.map(|f| clean(&f.reason)).unwrap_or_default())
+    .bind(works)
     .execute(&app.0.db)
     .await?;
     Ok(())
@@ -183,6 +193,8 @@ pub struct Update {
     pub state: AgentUpdate,
     /// Why it failed.
     pub error: String,
+    /// Since it failed first, also while it is tried again.
+    pub failing_secs: f64,
     /// Empty if there is nothing newer.
     pub version: String,
 }
@@ -192,11 +204,12 @@ pub async fn states(app: &App, org: Option<i64>) -> Result<HashMap<i64, Update>,
     let rows = rows(app, org, None).await?;
     let update = |row: Row| {
         // Even if it should have another version by now, as the others wait for it.
-        if row.silent {
+        // One that is back is noted as seen within a minute.
+        if row.silent && !app.0.online.contains(row.id) {
             let update = Update {
                 state: AgentUpdate::Silent,
-                error: String::new(),
                 version: row.update_sent,
+                ..Default::default()
             };
             return (row.id, update);
         }
@@ -222,6 +235,7 @@ pub async fn states(app: &App, org: Option<i64>) -> Result<HashMap<i64, Update>,
             } else {
                 String::new()
             },
+            failing_secs: row.failing_secs,
             version: version.into(),
         };
         (row.id, update)

@@ -28,7 +28,6 @@ Found by reading and checked in the code, but not reproduced. Each starts with a
       Keep the target through the login, put the org into the link, and say "This router is not here".
 - [ ] **Charts hide short problems** (S). A minute without any connection is 0.6% loss in the month view. Send the highest value too, which the query
       has already, and draw it as a faint band. Show `ping.time.longest`, which we store and never use.
-- [ ] **The alert for failed agent updates may never fire** (S). Each retry resets its hour. Store since when it fails.
 
 ## 2. Killer features
 

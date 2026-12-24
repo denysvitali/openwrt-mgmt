@@ -1051,6 +1051,65 @@ async fn a_config_waits_until_the_agent_is_updated(db: PgPool) {
     router.wait_for_config(3).await;
 }
 
+/// Trying again must not look as if it had worked, or nobody gets an alert.
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn an_update_fails_until_it_works(db: PgPool) {
+    use server_message::Body::{Upgrade, Welcome};
+    let (server, ca) = setup(db.clone()).await;
+    let set = async |change: &str| {
+        let query = sqlx::AssertSqlSafe(format!("UPDATE device SET {change}"));
+        sqlx::query(query).execute(&db).await.unwrap();
+    };
+    let moment = async || tokio::time::sleep(Duration::from_secs(1)).await;
+    let mut status = Status {
+        protocol_version: 4,
+        agent_version: "0.0.1".into(),
+        ..Default::default()
+    };
+    let token = server.add_site_and_token().await;
+    let router = Scripted::connect(&server, &ca, &token, status.clone());
+    let id = server.wait_for_device("pending", true, false).await;
+    let approve = format!("/api/devices/{id}/approve");
+    server.change(Method::POST, &approve, ()).await;
+    router.wait(|b| matches!(b, Welcome(w) if w.approved)).await;
+    router.report(None);
+    router.wait(|b| matches!(b, Upgrade(_))).await;
+    let failing = "openwrt_mgmt_router_agent_update_failing_seconds";
+    assert_eq!(server.gauge(failing, id).await, 0.0);
+
+    let failure = UpgradeFailure {
+        version: env!("CARGO_PKG_VERSION").into(),
+        reason: "no space".into(),
+        ..Default::default()
+    };
+    router.report(Some(failure.clone()));
+    moment().await;
+    let ago = "update_sent_at = now() - interval '11 minutes',
+        update_failing_since = update_failing_since - interval '2 hours'";
+    set(ago).await;
+    router.heard.lock().unwrap().clear();
+    router.report(Some(failure.clone()));
+    router.wait(|b| matches!(b, Upgrade(_))).await;
+    router.report(None);
+    moment().await;
+    let device = server.overview().await.devices.remove(0);
+    assert_eq!(device.agent_update(), AgentUpdate::Running);
+    assert!(server.gauge(failing, id).await > 7000.0);
+    router.report(Some(failure));
+    moment().await;
+    assert!(server.gauge(failing, id).await > 7000.0);
+
+    drop(router);
+    status.agent_version = env!("CARGO_PKG_VERSION").into();
+    let router = Scripted::connect(&server, &ca, "", status);
+    router.wait(|b| matches!(b, Welcome(_))).await;
+    router.report(None);
+    moment().await;
+    // The next version starts from zero.
+    set("agent_version = '0.0.1'").await;
+    assert_eq!(server.gauge(failing, id).await, 0.0);
+}
+
 /// Edits a file of a router that is not connected.
 fn edit(dir: &TempDir, name: &str, from: &str, to: &str) -> String {
     let path = dir.path().join("config").join(name);
@@ -1370,6 +1429,16 @@ async fn a_router_lost_in_an_update_holds_back_the_others(db: PgPool) {
     let gauge = "openwrt_mgmt_router_agent_update_silent";
     assert_eq!(server.gauge(gauge, lost_id).await, 1.0);
     assert_eq!(server.gauge(gauge, other_id).await, 0.0);
+    // One that is connected did come back, even if that is not noted yet.
+    set(&format!(
+        "update_sent = '{latest}', {told}, {seen} WHERE id = {other_id}"
+    ))
+    .await;
+    assert_eq!(server.gauge(gauge, other_id).await, 0.0);
+    set(&format!(
+        "update_sent = '', update_sent_at = NULL, last_seen = now() WHERE id = {other_id}"
+    ))
+    .await;
     // The next version may have the same problem.
     set(&format!("update_sent = '0.0.2' WHERE id = {lost_id}")).await;
     assert!(!is_told().await);
