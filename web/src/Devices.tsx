@@ -359,7 +359,14 @@ function traffic({ accessPoint, summary }: Device) {
   return down !== undefined && downUp(bitRate(down), bitRate(up ?? 0));
 }
 
-const RouterList = ({ devices }: { devices: Device[] }) => (
+export const RouterList = ({
+  devices,
+  inSite,
+}: {
+  devices: Device[];
+  /** On the page of their site. */
+  inSite?: boolean;
+}) => (
   <List
     items={devices}
     id={(d) => d.id}
@@ -384,7 +391,7 @@ const RouterList = ({ devices }: { devices: Device[] }) => (
         ),
       },
       { title: "Model", cell: (d) => d.model },
-      { title: "Site", cell: (d) => d.site },
+      ...(inSite ? [] : [{ title: "Site", cell: (d: Device) => d.site }]),
       {
         title: "Processor",
         cell: ({ summary }) =>

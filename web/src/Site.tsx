@@ -1,6 +1,7 @@
 import { create } from "@bufbuild/protobuf";
 import {
   Alert,
+  Anchor,
   Button,
   Checkbox,
   Group,
@@ -21,6 +22,7 @@ import {
 } from "@tabler/icons-react";
 import { type ReactNode, useContext, useState } from "react";
 import type {
+  Device,
   SiteDetail,
   Site as SiteInfo,
 } from "../gen/openwrt_mgmt/portal/v1/portal_pb";
@@ -38,6 +40,8 @@ import {
 } from "../gen/openwrt_mgmt/settings/v1/settings_pb";
 import { type Act, Loading } from "./App";
 import * as api from "./api";
+import { RouterList } from "./Devices";
+import { Rollout } from "./Rollout";
 import {
   CanEdit,
   type Column,
@@ -81,15 +85,21 @@ type Editing =
 
 export function Site({
   site,
+  devices,
   rollingAgent,
   act,
+  onAddRouter,
 }: {
   site: SiteInfo;
+  /** All of the organization. */
+  devices: Device[];
   /** Empty if the server only offers releases. */
   rollingAgent: string;
   act: Act;
+  onAddRouter: () => void;
 }) {
   const { id } = site;
+  const routers = devices.filter((d) => d.siteId === id);
   const { data: detail, error, reload } = useLoad(() => api.site(id), [id]);
   // With what it was opened on, so that saving notices changes by others.
   const [editing, setEditing] = useState<Editing & { detail: SiteDetail }>();
@@ -136,9 +146,12 @@ export function Site({
       </Header>
 
       {detail.unavailable && <ErrorNotice>{detail.unavailable}</ErrorNotice>}
+      <Rollout devices={routers.filter((d) => d.approved)} />
       {settings.wifi.length > 0 && !settings.country && (
         <Country id={id} detail={detail} act={act} onSaved={reload} />
       )}
+
+      <Routers devices={routers} onAdd={onAddRouter} />
 
       {!detail.unavailable && (
         <>
@@ -256,6 +269,40 @@ export function Site({
         <ReservationForm {...dialog} item={editing.item} />
       )}
     </>
+  );
+}
+
+function Routers({ devices, onAdd }: { devices: Device[]; onAdd: () => void }) {
+  const approved = devices.filter((d) => d.approved);
+  const pending = devices.length - approved.length;
+  return (
+    <Section
+      title="Routers"
+      about={
+        devices.length === 0 && "Routers you add here get the settings below."
+      }
+      action={
+        <Button
+          className="edits"
+          variant="light"
+          style={{ flexShrink: 0 }}
+          leftSection={<IconPlus size={18} />}
+          onClick={onAdd}
+        >
+          Add router
+        </Button>
+      }
+    >
+      {pending > 0 && (
+        <Status color="orange">
+          <Anchor href="#routers">
+            {pending} {pending === 1 ? "router waits" : "routers wait"} for
+            approval
+          </Anchor>
+        </Status>
+      )}
+      <RouterList devices={approved} inSite />
+    </Section>
   );
 }
 

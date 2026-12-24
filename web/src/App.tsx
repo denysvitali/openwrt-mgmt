@@ -288,8 +288,10 @@ function Portal({
           <SitePage
             key={site.id}
             site={site}
+            devices={devices}
             rollingAgent={rollingAgent}
             act={act}
+            onAddRouter={() => setAdding({ site })}
           />
         );
       // Those that wait for approval are in the list.
