@@ -4,10 +4,12 @@ import {
   Badge,
   List as Bullets,
   Button,
+  Card,
   Checkbox,
   Group,
+  Input,
   Menu,
-  NativeSelect,
+  SegmentedControl,
   Stack,
   Text,
 } from "@mantine/core";
@@ -34,6 +36,7 @@ import {
   Dialog,
   ErrorNotice,
   Key,
+  nameOf,
   Status,
   useAction,
   useLoad,
@@ -53,7 +56,7 @@ export const configText = ({ config }: Device) => BADGES[config]?.[1];
 /** These need a decision, or explain why nothing happens. */
 const ROLLOUT_BADGES: Partial<Record<RolloutState, string[]>> = {
   [RolloutState.PAUSED]: ["orange", "Paused"],
-  [RolloutState.TRIAL]: ["blue", "Goes back unless kept"],
+  [RolloutState.TRIAL]: ["orange", "Goes back unless kept"],
   [RolloutState.UNDOING]: ["blue", "Going back…"],
   [RolloutState.STUCK]: ["red", "Could not go back"],
 };
@@ -73,10 +76,10 @@ export const needsReview = ({ config, localChanges }: Device) =>
   );
 
 const UNDO = [
-  { value: "0", label: "Keep it" },
-  { value: "15", label: "Go back after 15 minutes" },
-  { value: "60", label: "Go back after 1 hour" },
-  { value: "1440", label: "Go back after 24 hours" },
+  { value: "0", label: "Never" },
+  { value: "15", label: "15 minutes" },
+  { value: "60", label: "1 hour" },
+  { value: "1440", label: "24 hours" },
 ];
 
 /** What a config means for a router, in words. The config itself on demand. */
@@ -127,7 +130,7 @@ export function Changes({
           aria-expanded={opened}
           onClick={() => setOpened(!opened)}
         >
-          Config
+          {opened ? "Hide config" : "Show config"}
         </Button>
       )}
       {opened && lines}
@@ -174,6 +177,7 @@ function Warnings({
       {duplicates.length > 0 && (
         <Button
           className="edits"
+          variant="default"
           size="xs"
           loading={busy}
           onClick={async () => {
@@ -187,6 +191,9 @@ function Warnings({
     </Notes>
   );
 }
+
+const routers = (count: number) =>
+  `${count} ${count === 1 ? "router" : "routers"}`;
 
 /**
  * Stays in view on every page while changes wait. On the page of a router, a
@@ -210,7 +217,11 @@ export function Waiting({
   blueprint?: bigint;
   act: Act;
 }) {
-  const [reviewing, setReviewing] = useState<{ of: string; only?: bigint }>();
+  const [reviewing, setReviewing] = useState<{
+    of: string;
+    name: string;
+    only?: bigint;
+  }>();
   const waiting = devices.filter(
     (d) =>
       d.approved &&
@@ -228,31 +239,48 @@ export function Waiting({
   const shown = own ? [own] : here.length > 0 ? here : waiting;
   const sites = new Map(shown.map((d) => [d.siteId, d.site]));
   const [first, ...others] = sites;
-  const routers = (some = shown) =>
-    `${some.length} ${some.length === 1 ? "router" : "routers"}`;
   // Those with changes in several sites, which can be reviewed together.
   const shared = blueprints
     .map((b) => ({ ...b, waiting: shown.filter((d) => follows(d, b.id)) }))
     .filter((b) => new Set(b.waiting.map((d) => d.siteId)).size > 1);
   const whole = here.length > 0 && blueprint && `blueprints/${blueprint}`;
-  let text = `Changes wait for ${routers()}`;
-  if (own)
-    text =
-      own.localChanges > 0
-        ? "Managed settings were edited on the router"
-        : "There are changes to apply";
-  else if (first && others.length === 0 && here.length === 0)
-    text += ` in ${first[1]}`;
+  const blueprintName = blueprints.find((b) => b.id === blueprint)?.name ?? "";
+  const edited = own && own.localChanges > 0;
+  const where = own
+    ? nameOf(own)
+    : whole
+      ? blueprintName
+      : others.length > 0
+        ? `${sites.size} sites`
+        : first?.[1];
   return (
     <>
       {first && (
         <div className="change-bar edits" role="status">
-          <Status color="orange">{text}</Status>
+          <div>
+            <Status color="orange">
+              <Text span size="sm" fw={600}>
+                {edited
+                  ? "Managed settings were edited on the router"
+                  : own
+                    ? "Changes to apply"
+                    : `Changes for ${routers(shown.length)}`}
+              </Text>
+            </Status>
+            <Text size="xs" c="dimmed" lineClamp={1}>
+              {where}
+              {!own &&
+                others.length === 0 &&
+                shown.length <= 3 &&
+                `: ${shown.map(nameOf).join(", ")}`}
+            </Text>
+          </div>
           {whole || others.length === 0 ? (
             <Button
               onClick={() =>
                 setReviewing({
                   of: whole || `sites/${first[0]}`,
+                  name: own ? nameOf(own) : whole ? blueprintName : first[1],
                   only: own?.id,
                 })
               }
@@ -271,18 +299,21 @@ export function Waiting({
                 {shared.map(({ id, name, waiting }) => (
                   <Menu.Item
                     key={id}
-                    onClick={() => setReviewing({ of: `blueprints/${id}` })}
+                    onClick={() =>
+                      setReviewing({ of: `blueprints/${id}`, name })
+                    }
                   >
-                    {name}: {routers(waiting)}
+                    {name}: {routers(waiting.length)}
                   </Menu.Item>
                 ))}
                 {shared.length > 0 && <Menu.Label>Sites</Menu.Label>}
                 {[...sites].map(([id, name]) => (
                   <Menu.Item
                     key={id}
-                    onClick={() => setReviewing({ of: `sites/${id}` })}
+                    onClick={() => setReviewing({ of: `sites/${id}`, name })}
                   >
-                    {name}: {routers(shown.filter((d) => d.siteId === id))}
+                    {name}:{" "}
+                    {routers(shown.filter((d) => d.siteId === id).length)}
                   </Menu.Item>
                 ))}
               </Menu.Dropdown>
@@ -304,12 +335,15 @@ export function Waiting({
 /** Shows what would change on some routers, and applies it. */
 function Review({
   of,
+  name,
   only,
   act,
   onClose,
 }: {
   /** What `api.preview` takes. */
   of: string;
+  /** Of the site or blueprint, or of the router if there is only one. */
+  name: string;
   /** Just this router. */
   only?: bigint;
   act: Act;
@@ -317,101 +351,84 @@ function Review({
 }) {
   const { data, error, reload } = useLoad(() => api.preview(of), []);
   const [skipped, setSkipped] = useState(new Set<bigint>());
-  const [overwrite, setOverwrite] = useState(false);
+  const [overwritten, setOverwritten] = useState(new Set<bigint>());
   const [undo, setUndo] = useState("0");
   const { busy, error: failed, run } = useAction();
 
   const changes = data?.changes.filter((c) => !only || c.deviceId === only);
   const possible = changes?.filter((c) => !c.problem) ?? [];
   const sites = new Set(changes?.map((c) => c.site));
+  const blocked = (changes?.length ?? 0) - possible.length;
   const chosen = possible.filter((c) => !skipped.has(c.deviceId));
-  const lost = undo === "0" ? [] : chosen.filter((c) => c.lost.length > 0);
-  const edited = chosen.some((c) => c.localChanges.length > 0);
+  const edited = chosen.filter((c) => c.localChanges.length > 0).length;
+  const time = UNDO.find((u) => u.value === undo && undo !== "0")?.label;
+  const lost = time ? chosen.filter((c) => c.lost.length > 0) : [];
   const close = () => busy || onClose();
 
   async function apply() {
     const items = chosen.map(({ deviceId, digest }) => ({
       deviceId,
       digest,
-      overwrite,
+      overwrite: overwritten.has(deviceId),
     }));
     if (await run(() => act(() => api.apply(items, Number(undo))))) onClose();
   }
 
   return (
-    <Dialog title="Review changes" kind="wide" onClose={close}>
+    <Dialog title={`Review changes: ${name}`} kind="wide" onClose={close}>
       {error && <ErrorNotice>{error}</ErrorNotice>}
       {!changes && !error && <Text c="dimmed">Loading…</Text>}
       {changes?.length === 0 && (
         <Text>Every router has what the settings ask for.</Text>
       )}
-      {changes?.map((change) => (
-        <Stack key={change.deviceId} component="section" gap="xs">
-          <Checkbox
-            disabled={change.problem !== ""}
-            checked={!change.problem && !skipped.has(change.deviceId)}
-            onChange={(e) => {
-              const next = new Set(skipped);
-              if (e.target.checked) next.delete(change.deviceId);
-              else next.add(change.deviceId);
-              setSkipped(next);
-            }}
-            label={
-              <Group component="span" gap="xs">
-                <strong>{change.name || "Unnamed router"}</strong>
-                {sites.size > 1 && (
-                  <Text span size="sm">
-                    in {change.site}
-                  </Text>
-                )}
-                <Key value={change.fingerprint} />
-                {!change.online && (
-                  <Text span size="sm" c="dimmed">
-                    offline, gets it once it is back
-                  </Text>
-                )}
-              </Group>
-            }
-          />
-          {change.problem ? (
-            <ErrorNotice>
-              {change.problem}{" "}
-              <Anchor
-                href={`#routers/${change.deviceId}/network`}
-                onClick={onClose}
-              >
-                Open its networks
-              </Anchor>
-            </ErrorNotice>
-          ) : (
-            <Changes summary={change.summary} diff={change.diff} />
+      {changes && changes.length > 1 && (
+        <Group gap="4px 16px">
+          <Text size="sm" fw={600} role="status">
+            {chosen.length} of {routers(changes.length)} chosen
+          </Text>
+          {blocked > 0 && (
+            <Status color="red">{blocked} cannot be configured</Status>
           )}
-          <Warnings change={change} act={act} onChanged={reload} />
-          {change.localChanges.length > 0 && (
-            <Group gap="xs" wrap="nowrap" c="orange">
-              <IconAlertTriangle size={18} style={{ flexShrink: 0 }} />
-              <Text size="sm">
-                Edited on the router: {change.localChanges.join(", ")}
-              </Text>
-            </Group>
+          {edited > 0 && (
+            <Status color="orange">{edited} edited on the router</Status>
           )}
-        </Stack>
-      ))}
-      {edited && (
-        <Checkbox
-          checked={overwrite}
-          onChange={(e) => setOverwrite(e.target.checked)}
-          label="Overwrite what was edited on the routers"
-        />
+        </Group>
       )}
-      {possible.length > 0 && (
-        <NativeSelect
-          label="If nobody presses Keep"
-          description="Going back helps if you could lock yourself out. The time starts once the change works on the first router."
-          value={undo}
-          onChange={(e) => setUndo(e.target.value)}
-          data={UNDO}
+      {changes?.map((change) => (
+        <RouterChange
+          key={change.deviceId}
+          change={change}
+          showSite={sites.size > 1}
+          chosen={!skipped.has(change.deviceId)}
+          onChoose={(on) => setSkipped(toggled(skipped, change.deviceId, !on))}
+          overwrite={overwritten.has(change.deviceId)}
+          onOverwrite={(on) =>
+            setOverwritten(toggled(overwritten, change.deviceId, on))
+          }
+          act={act}
+          onChanged={reload}
+          onLeave={onClose}
         />
+      ))}
+      {possible.length > 0 && (
+        <Input.Wrapper
+          label="Go back unless someone presses Keep"
+          labelElement="div"
+        >
+          <SegmentedControl
+            fullWidth
+            mt={4}
+            aria-label="Go back unless someone presses Keep"
+            value={undo}
+            onChange={setUndo}
+            data={UNDO}
+          />
+          <Text size="sm" mt="xs" role="status">
+            {time
+              ? `Every router that got the changes goes back to its old config after ${time}, unless someone presses Keep here. The time starts once they work on the first router.`
+              : "The changes stay. Choose a time if they could lock you or others out."}
+          </Text>
+        </Input.Wrapper>
       )}
       <Notes
         lines={lost.flatMap((c) =>
@@ -438,11 +455,116 @@ function Review({
             onClick={apply}
             className="edits"
           >
-            Apply to {chosen.length}{" "}
-            {chosen.length === 1 ? "router" : "routers"}
+            Apply to {routers(chosen.length)}
           </Button>
         )}
       </Actions>
     </Dialog>
+  );
+}
+
+function toggled(set: Set<bigint>, id: bigint, on: boolean) {
+  const next = new Set(set);
+  if (on) next.add(id);
+  else next.delete(id);
+  return next;
+}
+
+/** What one router gets, and what has to be decided about it. */
+function RouterChange({
+  change,
+  showSite,
+  chosen,
+  onChoose,
+  overwrite,
+  onOverwrite,
+  act,
+  onChanged,
+  onLeave,
+}: {
+  change: PlannedChange;
+  /** The routers are from several sites. */
+  showSite: boolean;
+  chosen: boolean;
+  onChoose: (on: boolean) => void;
+  /** Replace what was edited on the router. */
+  overwrite: boolean;
+  onOverwrite: (on: boolean) => void;
+  act: Act;
+  onChanged: () => void;
+  /** Closes the review to show something else. */
+  onLeave: () => void;
+}) {
+  const { deviceId, problem, localChanges } = change;
+  const who = (
+    <Group component="span" gap="4px 8px">
+      <Text span size="sm" fw={600}>
+        {change.name || "Unnamed router"}
+      </Text>
+      {showSite && (
+        <Text span size="sm">
+          in {change.site}
+        </Text>
+      )}
+      <Key value={change.fingerprint} />
+      {!change.online && (
+        <Status color="red">
+          {problem ? "Offline" : "Offline, gets it once it is back"}
+        </Status>
+      )}
+    </Group>
+  );
+  return (
+    <Card component="section">
+      <Stack gap="sm">
+        {problem ? (
+          who
+        ) : (
+          <Checkbox
+            checked={chosen}
+            onChange={(e) => onChoose(e.target.checked)}
+            label={who}
+          />
+        )}
+        {problem ? (
+          <ErrorNotice>
+            {problem}{" "}
+            <Anchor
+              size="sm"
+              href={`#routers/${deviceId}/network`}
+              onClick={onLeave}
+            >
+              Open its networks
+            </Anchor>
+          </ErrorNotice>
+        ) : !chosen ? (
+          <Text size="sm" c="dimmed">
+            Keeps its config for now.
+          </Text>
+        ) : (
+          <Changes summary={change.summary} diff={change.diff} />
+        )}
+        {(problem || chosen) && (
+          <Warnings change={change} act={act} onChanged={onChanged} />
+        )}
+        {!problem && chosen && localChanges.length > 0 && (
+          <Alert
+            color="orange"
+            icon={<IconAlertTriangle size={20} />}
+            title="Edited on the router"
+          >
+            <Stack gap="xs">
+              <Text size="sm">{localChanges.join(", ")}</Text>
+              <Checkbox
+                checked={overwrite}
+                onChange={(e) => onOverwrite(e.target.checked)}
+                label="Overwrite these edits"
+                description="Without this, the router may refuse the changes."
+              />
+            </Stack>
+          </Alert>
+        )}
+      </Stack>
+    </Card>
   );
 }

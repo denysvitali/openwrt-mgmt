@@ -1,4 +1,4 @@
-import { Badge, Group, Stack, Text } from "@mantine/core";
+import { Stack, Text } from "@mantine/core";
 import {
   IconArrowRight,
   IconDoorEnter,
@@ -6,7 +6,7 @@ import {
   IconShield,
 } from "@tabler/icons-react";
 import { OpeningStatus } from "../Devices";
-import { Section, Status } from "../ui";
+import { Facts, Section, Status } from "../ui";
 import { type Entry, isOn, names, one } from "./config";
 import { EntryCard, EntryList, type Field, type TabProps } from "./Edit";
 
@@ -59,7 +59,16 @@ function Policy({ entry, name }: { entry: Entry; name: string }) {
   const value = one(entry, name).toUpperCase();
   const label = POLICIES.find((p) => p.value === value)?.label ?? "–";
   return (
-    <Status color={value === "ACCEPT" ? "green" : value ? "red" : "gray"}>
+    <Status
+      color={
+        // A rule that is off does nothing.
+        !value || !isOn(one(entry, "enabled"), true)
+          ? "gray"
+          : value === "ACCEPT"
+            ? "green"
+            : "red"
+      }
+    >
       {label}
     </Status>
   );
@@ -131,12 +140,14 @@ export function Firewall(props: TabProps) {
             PROTOCOL,
             {
               name: "src_dport",
+              group: "From",
               label: "Port on the internet",
               help: "A port, or a range such as 5000-5010",
               required: true,
             },
             {
               name: "dest_ip",
+              group: "To",
               label: "Address of the device",
               placeholder: "192.168.1.20",
               help: "Give the device a fixed address, so that it stays the same.",
@@ -144,17 +155,25 @@ export function Firewall(props: TabProps) {
             },
             {
               name: "dest_port",
+              group: "To",
               label: "Port on the device",
               placeholder: "The same",
             },
             {
               name: "src",
-              label: "From",
+              group: "From",
+              label: "Zone",
               kind: "select",
               choices: zones,
               required: true,
             },
-            { name: "dest", label: "To", kind: "select", choices: zones },
+            {
+              name: "dest",
+              group: "To",
+              label: "Zone",
+              kind: "select",
+              choices: zones,
+            },
             {
               name: "src_ip",
               rare: true,
@@ -205,7 +224,8 @@ export function Firewall(props: TabProps) {
             PROTOCOL,
             {
               name: "src",
-              label: "From",
+              group: "From",
+              label: "Zone",
               kind: "select",
               choices: [
                 ...zones,
@@ -221,14 +241,16 @@ export function Firewall(props: TabProps) {
             },
             {
               name: "src_port",
-              label: "From these ports",
+              group: "From",
+              label: "Ports",
               placeholder: "Any",
               // Hardly ever what people want.
               when: () => false,
             },
             {
               name: "dest",
-              label: "To",
+              group: "To",
+              label: "Zone",
               kind: "select",
               choices: [
                 { value: "", label: "The router itself" },
@@ -238,12 +260,14 @@ export function Firewall(props: TabProps) {
             },
             {
               name: "dest_ip",
-              label: "To these addresses",
+              group: "To",
+              label: "Addresses",
               placeholder: "Any",
             },
             {
               name: "dest_port",
-              label: "To these ports",
+              group: "To",
+              label: "Ports",
               placeholder: "Any, or for example 80 443",
               when: (v) => !["icmp", "all"].includes(v.proto?.[0] ?? ""),
             },
@@ -254,7 +278,12 @@ export function Firewall(props: TabProps) {
               suggestions: ["echo-request", "echo-reply", "time-exceeded"],
               when: (v) => v.proto?.[0] === "icmp",
             },
-            { name: "src_mac", label: "MAC address", when: () => false },
+            {
+              name: "src_mac",
+              group: "From",
+              label: "MAC address",
+              when: () => false,
+            },
             {
               name: "limit",
               label: "At most",
@@ -306,11 +335,18 @@ export function Firewall(props: TabProps) {
               kind: "list",
               suggestions: networks,
             },
-            policy("input", "Connections to the router itself"),
-            policy("output", "Connections from the router"),
-            policy("forward", "Between networks of this zone"),
+            {
+              ...policy("input", "To the router itself"),
+              group: "Connections",
+            },
+            { ...policy("output", "From the router"), group: "Connections" },
+            {
+              ...policy("forward", "Between networks of this zone"),
+              group: "Connections",
+            },
             {
               name: "masq",
+              group: "Connections",
               label: "Hide devices behind the router's address (NAT)",
               help: "Needed on the way to the internet.",
               kind: "switch",
@@ -422,25 +458,20 @@ export function Firewall(props: TabProps) {
         }}
       >
         {(e) => (
-          <Group>
-            {(
+          <Facts
+            facts={[
+              ["To the router", <Policy key="in" entry={e} name="input" />],
+              ["From the router", <Policy key="out" entry={e} name="output" />],
               [
-                ["input", "To the router"],
-                ["output", "From the router"],
-                ["forward", "Through the router"],
-              ] as const
-            ).map(([name, label]) => (
-              <Group key={name} gap={6}>
-                <Text size="sm" c="dimmed">
-                  {label}
-                </Text>
-                <Policy entry={e} name={name} />
-              </Group>
-            ))}
-            {isOn(one(e, "flow_offloading"), false) && (
-              <Badge color="gray">Flow offloading</Badge>
-            )}
-          </Group>
+                "Through the router",
+                <Policy key="through" entry={e} name="forward" />,
+              ],
+              [
+                "Flow offloading",
+                isOn(one(e, "flow_offloading"), false) && "On",
+              ],
+            ]}
+          />
         )}
       </EntryCard>
     </>

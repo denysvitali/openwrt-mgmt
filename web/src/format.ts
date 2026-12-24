@@ -73,3 +73,39 @@ export const day = (seconds: bigint) =>
   new Date(Number(seconds) * 1000).toLocaleDateString([], {
     dateStyle: "medium",
   });
+
+const isThisYear = (date: Date) =>
+  date.getFullYear() === new Date().getFullYear();
+
+/** Unix time. Only says the year if it is another one. */
+export function dateTime(seconds: number | bigint) {
+  const date = new Date(Number(seconds) * 1000);
+  return date.toLocaleString([], {
+    year: isThisYear(date) ? undefined : "numeric",
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  });
+}
+
+export const time = (seconds: number | bigint) =>
+  new Date(Number(seconds) * 1000).toLocaleTimeString([], {
+    hour: "numeric",
+    minute: "2-digit",
+  });
+
+/** To put above what happened on that day. */
+export function dayTitle(seconds: number | bigint) {
+  const date = new Date(Number(seconds) * 1000);
+  const yesterday = new Date();
+  if (date.toDateString() === yesterday.toDateString()) return "Today";
+  yesterday.setDate(yesterday.getDate() - 1);
+  if (date.toDateString() === yesterday.toDateString()) return "Yesterday";
+  return date.toLocaleDateString([], {
+    weekday: "long",
+    year: isThisYear(date) ? undefined : "numeric",
+    month: "long",
+    day: "numeric",
+  });
+}

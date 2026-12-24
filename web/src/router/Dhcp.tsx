@@ -1,9 +1,9 @@
-import { Badge, Group, Text } from "@mantine/core";
 import {
   IconAddressBook,
   IconMapPin2,
   IconWorldWww,
 } from "@tabler/icons-react";
+import { Facts } from "../ui";
 import { type Entry, isOn, lanOf, names, one } from "./config";
 import { EntryCard, EntryList, type Field, type TabProps } from "./Edit";
 
@@ -245,19 +245,20 @@ export function Dhcp(props: TabProps) {
         }}
       >
         {(e) => (
-          <Group>
-            <Text size="sm">
-              {one(e, "server")
-                ? `Asks ${one(e, "server")}`
-                : "Asks the servers of the provider"}
-            </Text>
-            {one(e, "domain") && (
-              <Badge color="gray">Domain {one(e, "domain")}</Badge>
-            )}
-            {isOn(one(e, "rebind_protection"), true) && (
-              <Badge color="gray">Rebind protection</Badge>
-            )}
-          </Group>
+          <Facts
+            facts={[
+              [
+                "Asks",
+                one(e, "server").replaceAll(" ", ", ") ||
+                  "The servers of the provider",
+              ],
+              ["Domain", one(e, "domain")],
+              [
+                "Public names with private addresses",
+                isOn(one(e, "rebind_protection"), true) ? "Refused" : "Allowed",
+              ],
+            ]}
+          />
         )}
       </EntryCard>
     </>

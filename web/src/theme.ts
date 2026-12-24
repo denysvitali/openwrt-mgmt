@@ -6,6 +6,7 @@ import {
   Card,
   createTheme,
   Drawer,
+  Input,
   type MantineColorsTuple,
   Modal,
   NativeSelect,
@@ -55,20 +56,23 @@ const gray: MantineColorsTuple = [
   "#212327",
 ];
 
+/** What is behind a dialog can still be read. */
+const OVERLAY = { backgroundOpacity: 0.35 };
+
 export const theme = createTheme({
   primaryColor: "brand",
   primaryShade: 6,
   colors: { brand, dark, gray },
   black: "#212327",
   fontFamily: "Inter Variable, system-ui, sans-serif",
-  fontSizes: { xs: "11px", sm: "13px", md: "14px", lg: "16px", xl: "18px" },
+  fontSizes: { xs: "12px", sm: "13px", md: "14px", lg: "16px", xl: "20px" },
   radius: { xs: "2px", sm: "4px", md: "6px", lg: "8px", xl: "12px" },
-  defaultRadius: "sm",
+  defaultRadius: "md",
   cursorType: "pointer",
   autoContrast: true,
   headings: { fontWeight: "600" },
   components: {
-    ActionIcon: ActionIcon.extend({ defaultProps: { radius: "sm" } }),
+    ActionIcon: ActionIcon.extend({ defaultProps: { radius: "md" } }),
     Alert: Alert.extend({ defaultProps: { radius: "lg" } }),
     Badge: Badge.extend({
       defaultProps: { variant: "light", radius: "sm", tt: "none", fw: 500 },
@@ -82,8 +86,18 @@ export const theme = createTheme({
     Card: Card.extend({
       defaultProps: { withBorder: true, radius: "lg", padding: "md" },
     }),
-    Drawer: Drawer.extend({ defaultProps: { padding: "lg" } }),
-    Modal: Modal.extend({ defaultProps: { radius: "lg", padding: "lg" } }),
+    Drawer: Drawer.extend({
+      defaultProps: { padding: "lg", overlayProps: OVERLAY },
+    }),
+    // As high as the buttons next to them.
+    Input: Input.extend({
+      vars: (_, { size }) => ({
+        wrapper: size === "sm" ? { "--input-height": "var(--control)" } : {},
+      }),
+    }),
+    Modal: Modal.extend({
+      defaultProps: { radius: "lg", padding: "lg", overlayProps: OVERLAY },
+    }),
     NativeSelect: NativeSelect.extend({ defaultProps: { size: "sm" } }),
     PasswordInput: PasswordInput.extend({ defaultProps: { size: "sm" } }),
     Switch: Switch.extend({ defaultProps: { size: "sm" } }),

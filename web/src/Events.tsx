@@ -1,8 +1,27 @@
 import { Anchor } from "@mantine/core";
+import {
+  IconAlertTriangle,
+  IconArrowBackUp,
+  IconBan,
+  IconCheck,
+  IconDatabaseImport,
+  IconDownload,
+  IconGitCompare,
+  IconKey,
+  IconMapPin,
+  IconPencil,
+  IconPointFilled,
+  IconRotate,
+  IconRouter,
+  IconUser,
+  IconWifi,
+  IconWorld,
+} from "@tabler/icons-react";
 import { useState } from "react";
 import { type Event, EventKind } from "../gen/openwrt_mgmt/portal/v1/portal_pb";
 import * as api from "./api";
-import { type Column, ErrorNotice, List, Section, useLoad } from "./ui";
+import { dayTitle, time } from "./format";
+import { type Column, ErrorNotice, List, Section, Status, useLoad } from "./ui";
 
 export const WHAT: Record<EventKind, string> = {
   [EventKind.UNSPECIFIED]: "Something else",
@@ -58,6 +77,51 @@ export const WHAT: Record<EventKind, string> = {
   [EventKind.WEBHOOK_SAVED]: "Notifications set up",
   [EventKind.WEBHOOK_REMOVED]: "Notifications turned off",
 };
+
+const ICONS: Partial<Record<EventKind, typeof IconCheck>> = {
+  [EventKind.ENROLLED]: IconRouter,
+  [EventKind.APPROVED]: IconRouter,
+  [EventKind.REMOVED]: IconRouter,
+  [EventKind.SETTINGS_SAVED]: IconPencil,
+  [EventKind.IMPORTED]: IconDatabaseImport,
+  [EventKind.CONFIG_APPLIED]: IconGitCompare,
+  [EventKind.CONFIG_CONTINUED]: IconGitCompare,
+  [EventKind.CONFIG_CANCELLED]: IconBan,
+  [EventKind.CONFIG_WORKS]: IconCheck,
+  [EventKind.CONFIG_KEPT]: IconCheck,
+  [EventKind.CONFIG_UNDONE]: IconArrowBackUp,
+  [EventKind.UPDATE_REQUESTED]: IconDownload,
+  [EventKind.UPDATED]: IconDownload,
+  [EventKind.RESTARTED]: IconRotate,
+  [EventKind.RESTART_REQUESTED]: IconRotate,
+  [EventKind.NEW_ADDRESS]: IconWorld,
+  [EventKind.SCANNED]: IconWifi,
+  [EventKind.SITE_ADDED]: IconMapPin,
+  [EventKind.SITE_REMOVED]: IconMapPin,
+  [EventKind.SITE_SAVED]: IconPencil,
+  [EventKind.TOKEN_ADDED]: IconKey,
+  [EventKind.AUTO_UPDATE_ON]: IconDownload,
+  [EventKind.AUTO_UPDATE_OFF]: IconDownload,
+  [EventKind.ROLLING_UPDATES_ON]: IconDownload,
+  [EventKind.ROLLING_UPDATES_OFF]: IconDownload,
+  [EventKind.MEMBER_SAVED]: IconUser,
+  [EventKind.MEMBER_JOINED]: IconUser,
+  [EventKind.MEMBER_REMOVED]: IconUser,
+  [EventKind.INVITATION_DECLINED]: IconUser,
+  [EventKind.INVITATION_REMOVED]: IconUser,
+  [EventKind.KEY_ADDED]: IconKey,
+  [EventKind.KEY_REMOVED]: IconKey,
+};
+
+const hasFailed = ({ kind }: Event) =>
+  kind === EventKind.CONFIG_FAILED || kind === EventKind.UPDATE_FAILED;
+
+function EventIcon({ event }: { event: Event }) {
+  if (hasFailed(event))
+    return <IconAlertTriangle size={18} color="var(--mantine-color-red-6)" />;
+  const Icon = ICONS[event.kind] ?? IconPointFilled;
+  return <Icon size={18} stroke={1.6} />;
+}
 
 /** What happened, also to things that are gone, and who did it. */
 export function Events({
@@ -123,17 +187,20 @@ export function Events({
         id={(e) => e.id}
         title="What"
         name={(e) => WHAT[e.kind] ?? WHAT[EventKind.UNSPECIFIED]}
+        icon={(e) => <EventIcon event={e} />}
+        group={(e) => dayTitle(e.at)}
         columns={[
-          {
-            title: "When",
-            cell: (e) =>
-              new Date(Number(e.at) * 1000).toLocaleString([], {
-                dateStyle: "medium",
-                timeStyle: "short",
-              }),
-          },
+          { title: "Time", cell: (e) => time(e.at) },
           ...(known ? [about] : []),
-          { title: "Details", cell: (e) => e.detail },
+          {
+            title: "Details",
+            cell: (e) =>
+              hasFailed(e) ? (
+                <Status color="red">{e.detail || "Failed"}</Status>
+              ) : (
+                e.detail
+              ),
+          },
           { title: "By", cell: (e) => e.actor },
         ]}
         loadMore={(older ?? data)?.more ? loadOlder : undefined}

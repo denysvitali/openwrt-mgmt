@@ -1,15 +1,17 @@
-import { Button, Card, EmptyState, TextInput } from "@mantine/core";
+import { Button, Card, EmptyState, Group, TextInput } from "@mantine/core";
 import { IconMapPin, IconPlus, IconTemplate } from "@tabler/icons-react";
 import { useState } from "react";
-import type {
-  Blueprint,
-  Device,
-  Site,
+import {
+  type Blueprint,
+  ConfigState,
+  type Device,
+  type Site,
 } from "../gen/openwrt_mgmt/portal/v1/portal_pb";
 import type { Act } from "./App";
 import * as api from "./api";
 import { AddBlueprint } from "./Blueprint";
 import { urgency } from "./Devices";
+import { bitRate, downUp } from "./format";
 import { needsReview } from "./Review";
 import { FormDialog, Header, List, Section, Status } from "./ui";
 
@@ -64,6 +66,7 @@ export function Sites({
                 devices: devices.filter((d) => d.siteId === site.id),
               }))
               .sort((a, b) => worst(a.devices) - worst(b.devices))}
+            order="What needs attention"
             id={(s) => s.id}
             title="Name"
             name={(s) => s.name}
@@ -76,15 +79,33 @@ export function Sites({
               },
               {
                 title: "Routers",
-                cell: (s) => s.devices.filter((d) => d.approved).length,
+                cell: ({ devices }) => {
+                  const approved = devices.filter((d) => d.approved);
+                  const online = approved.filter((d) => d.online).length;
+                  return approved.length === online
+                    ? online
+                    : `${online} of ${approved.length} online`;
+                },
+                by: (s) => s.devices.filter((d) => d.approved).length,
+                descending: true,
               },
               {
                 title: "Wi-Fi clients",
-                cell: (s) =>
-                  s.devices.reduce(
-                    (n, d) => n + (d.summary?.wifiClients ?? 0),
-                    0,
+                cell: (s) => clients(s.devices),
+                by: (s) => clients(s.devices),
+                descending: true,
+              },
+              {
+                title: "Internet",
+                cell: ({ devices }) =>
+                  devices.some(isGateway) &&
+                  downUp(
+                    bitRate(sum(devices, (d) => d.summary?.receivedPerSec)),
+                    bitRate(sum(devices, (d) => d.summary?.sentPerSec)),
                   ),
+                by: ({ devices }) =>
+                  sum(devices, (d) => d.summary?.receivedPerSec),
+                descending: true,
               },
               {
                 title: "Agent updates",
@@ -154,16 +175,44 @@ export function Sites({
 
 const worst = (devices: Device[]) => Math.min(2, ...devices.map(urgency));
 
-function Health({ devices }: { devices: Device[] }) {
+const isGateway = ({ accessPoint, summary }: Device) =>
+  !accessPoint && summary?.receivedPerSec !== undefined;
+
+/** Of the gateways, as access points send the same traffic through them. */
+const sum = (devices: Device[], rate: (d: Device) => number | undefined) =>
+  devices.filter(isGateway).reduce((n, d) => n + (rate(d) ?? 0), 0);
+
+const clients = (devices: Device[]) =>
+  devices.reduce((n, d) => n + (d.summary?.wifiClients ?? 0), 0);
+
+/** Everything that needs attention at a site, the worst first. */
+export function Health({ devices }: { devices: Device[] }) {
   const approved = devices.filter((d) => d.approved);
-  const pending = devices.length - approved.length;
-  const offline = approved.filter((d) => !d.online).length;
-  const review = approved.filter(needsReview).length;
-  if (pending) return <Status color="orange">{pending} to approve</Status>;
-  if (offline) return <Status color="red">{offline} offline</Status>;
-  if (review) return <Status color="orange">{review} to review</Status>;
-  if (approved.length === 0) return <Status color="gray">No routers</Status>;
-  return <Status color="green">All online</Status>;
+  const failed = (d: Device) =>
+    [ConfigState.FAILED, ConfigState.BLOCKED].includes(d.config);
+  const problems = [
+    ["red", approved.filter((d) => !d.online), "offline"],
+    ["red", approved.filter(failed), "not configured"],
+    ["orange", devices.filter((d) => !d.approved), "to approve"],
+    [
+      "orange",
+      approved.filter((d) => needsReview(d) && !failed(d)),
+      "to review",
+    ],
+    ["orange", approved.filter((d) => d.vulnerable), "with a security hole"],
+  ] as const;
+  const found = problems.filter(([, { length }]) => length > 0);
+  if (devices.length === 0) return <Status color="gray">No routers</Status>;
+  if (found.length === 0) return <Status color="green">All online</Status>;
+  return (
+    <Group gap="0 12px">
+      {found.map(([color, { length }, what]) => (
+        <Status key={what} color={color}>
+          {length} {what}
+        </Status>
+      ))}
+    </Group>
+  );
 }
 
 function AddSite({

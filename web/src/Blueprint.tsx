@@ -7,10 +7,11 @@ import * as api from "./api";
 import {
   CountryField,
   type Editing,
+  NetworkItems,
   SharedForm,
-  SharedItems,
   saving,
   settingsOf,
+  WifiItems,
 } from "./Site";
 import {
   ErrorNotice,
@@ -62,7 +63,7 @@ export function Blueprint({ id, act }: { id: bigint; act: Act }) {
         title="Sites"
         about={
           data.sites.length === 0
-            ? 'None yet. Choose "Use a blueprint" on the page of a site.'
+            ? 'None yet. Choose "Use a blueprint" in the settings of a site.'
             : "What is different in a site stays when the blueprint changes"
         }
       >
@@ -86,7 +87,8 @@ export function Blueprint({ id, act }: { id: bigint; act: Act }) {
           ]}
         />
       </Section>
-      <SharedItems detail={detail} ofBlueprint edit={edit} />
+      <WifiItems detail={detail} ofBlueprint edit={edit} />
+      <NetworkItems detail={detail} ofBlueprint edit={edit} />
 
       {dialog && editing.kind === "site" && (
         <BlueprintForm {...dialog} id={id} />

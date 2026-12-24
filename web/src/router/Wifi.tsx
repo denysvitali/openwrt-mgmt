@@ -75,7 +75,7 @@ export function Wifi(props: TabProps & { loadedAt?: Date }) {
           device.online
             ? accessPoints.length === 0 && device.silentWifi.length === 0
               ? "This router has no Wi-Fi turned on."
-              : undefined
+              : "What this router sends right now"
             : "The router is offline."
         }
         action={
@@ -148,7 +148,6 @@ export function Wifi(props: TabProps & { loadedAt?: Date }) {
           onClose={() => setScanning(false)}
         />
       )}
-      <RadioCharts device={device} loadedAt={loadedAt} />
       <Radios
         {...props}
         // Starts over with what was saved, also by someone else.
@@ -186,6 +185,7 @@ export function Wifi(props: TabProps & { loadedAt?: Date }) {
           },
         ]}
       />
+      <RadioCharts device={device} loadedAt={loadedAt} />
     </>
   );
 }
@@ -242,12 +242,31 @@ function Radios({
   return (
     <form onSubmit={submit}>
       <Section
-        title="Radios"
+        title={
+          <Group gap="xs">
+            Radios
+            {isChanged && <Status color="orange">Not saved</Status>}
+          </Group>
+        }
+        about="What this router does with the Wi-Fi of the site"
         action={
           isChanged && (
-            <Button type="submit" className="edits" loading={busy}>
-              Save
-            </Button>
+            <Group className="edits" gap="xs">
+              <Button
+                variant="default"
+                disabled={busy}
+                onClick={() => {
+                  setRadios(settings.radios);
+                  setWithoutWifi(settings.withoutWifi);
+                  setLeftOutWifi(settings.leftOutWifi);
+                }}
+              >
+                Discard
+              </Button>
+              <Button type="submit" loading={busy}>
+                Save
+              </Button>
+            </Group>
           )
         }
       >

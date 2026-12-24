@@ -1,15 +1,24 @@
 import {
   Badge,
   Button,
+  Fieldset,
+  Group,
   NativeSelect,
   PasswordInput,
+  Stack,
   Switch,
   TagsInput,
   Text,
   TextInput,
 } from "@mantine/core";
-import { IconArrowBackUp, IconPencil, IconPlus } from "@tabler/icons-react";
-import { type ReactNode, useContext, useState } from "react";
+import {
+  IconArrowBackUp,
+  IconChevronDown,
+  IconMapPin,
+  IconPencil,
+  IconPlus,
+} from "@tabler/icons-react";
+import { Fragment, type ReactNode, useContext, useState } from "react";
 import type {
   Device,
   DeviceDetail,
@@ -25,6 +34,7 @@ import {
   IconButton,
   List,
   Section,
+  Status,
   useAction,
 } from "../ui";
 import {
@@ -63,8 +73,10 @@ export type Field = {
   help?: string;
   placeholder?: string;
   required?: boolean;
-  /** Few people need it. Shown on demand, or if it is set. */
+  /** Few people need it. Below the others, on demand unless it is set. */
   rare?: boolean;
+  /** The heading above it and those that follow with the same one. */
+  group?: string;
   /** Whether it matters with these values. It is always shown if it is set. */
   when?: (values: Values) => boolean;
 } & (
@@ -173,6 +185,43 @@ function changesOf(fields: Field[], before: Values, after: Values) {
   return changes;
 }
 
+/** A part of a form with a heading. */
+export const FieldGroup = ({
+  title,
+  children,
+}: {
+  title: string;
+  children: ReactNode;
+}) => (
+  <Fieldset variant="unstyled" legend={title} className="field-group">
+    <Stack gap="md">{children}</Stack>
+  </Fieldset>
+);
+
+/** What few people need. Stays in the form, so that opening it is no change. */
+export function Rare({ children }: { children: ReactNode }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      {!open && (
+        <Button
+          variant="subtle"
+          size="compact-sm"
+          px={0}
+          style={{ alignSelf: "flex-start" }}
+          rightSection={<IconChevronDown size={16} />}
+          onClick={() => setOpen(true)}
+        >
+          Show more options
+        </Button>
+      )}
+      <div hidden={!open}>
+        <Stack gap="md">{children}</Stack>
+      </div>
+    </>
+  );
+}
+
 type Kind = {
   /** Package and type in UCI. */
   of: [string, string];
@@ -206,10 +255,21 @@ export function EntryForm({
   const isNew = entry.key === "new";
   const values = { ...entry.values, ...edited };
   const fields = typeof all === "function" ? all(entry) : all;
-  const [everything, setEverything] = useState(false);
   const isSet = (f: Field) => (entry.values[f.name]?.length ?? 0) > 0;
   const possible = fields.filter((f) => !f.when || f.when(values) || isSet(f));
-  const shown = possible.filter((f) => everything || !f.rare || isSet(f));
+  const common = possible.filter((f) => !f.rare);
+  const rare = possible.filter((f) => f.rare);
+  const unset = rare.filter((f) => !isSet(f));
+  const groups = [...new Set(common.map((f) => f.group))];
+  const input = (field: Field) => (
+    <Input
+      key={field.name}
+      field={field}
+      values={values}
+      hidden={entry.hidden.includes(field.name)}
+      set={(change) => setEdited({ ...edited, ...change })}
+    />
+  );
   const others = entry.hidden.filter((h) => !fields.some((f) => f.name === h));
   const current = { ...entry, name, values };
   return (
@@ -247,24 +307,21 @@ export function EntryForm({
           onChange={(e) => setName(e.target.value)}
         />
       )}
-      {shown.map((field) => (
-        <Input
-          key={field.name}
-          field={field}
-          values={values}
-          hidden={entry.hidden.includes(field.name)}
-          set={(change) => setEdited({ ...edited, ...change })}
-        />
-      ))}
-      {shown.length < possible.length && (
-        <Button
-          variant="subtle"
-          size="compact-sm"
-          style={{ alignSelf: "flex-start" }}
-          onClick={() => setEverything(true)}
-        >
-          Show more options
-        </Button>
+      {groups.map((group) => {
+        const inputs = common.filter((f) => f.group === group).map(input);
+        return group ? (
+          <FieldGroup key={group} title={group}>
+            {inputs}
+          </FieldGroup>
+        ) : (
+          <Fragment key="">{inputs}</Fragment>
+        );
+      })}
+      {rare.length > 0 && (
+        <FieldGroup title="Advanced">
+          {rare.filter(isSet).map(input)}
+          {unset.length > 0 && <Rare>{unset.map(input)}</Rare>}
+        </FieldGroup>
       )}
       {others.length > 0 && (
         <Text size="sm" c="dimmed">
@@ -277,19 +334,49 @@ export function EntryForm({
 }
 
 const STATES = {
-  new: ["blue", "New"],
-  changed: ["orange", "Changed"],
+  new: ["orange", "To be added"],
+  changed: ["orange", "To be changed"],
   removed: ["red", "To be removed"],
   lost: ["red", "Gone from the router"],
 } as const;
 
 /** What is waiting to be applied, and what the site decides. */
-export const EntryBadge = ({ entry }: { entry: Entry }) => {
-  if (entry.fromSite) return <Badge color="gray">From the site</Badge>;
+const EntryBadge = ({ entry, device }: { entry: Entry; device: Device }) => {
+  if (entry.fromSite)
+    return (
+      <Badge
+        component="a"
+        href={`#sites/${device.siteId}`}
+        title={`Edit it in ${device.site}`}
+        color="brand"
+        variant="transparent"
+        px={0}
+        style={{
+          color: "var(--mantine-color-brand-light-color)",
+          cursor: "pointer",
+        }}
+        leftSection={<IconMapPin size={14} />}
+      >
+        From the site
+      </Badge>
+    );
   if (!entry.state) return null;
   const [color, text] = STATES[entry.state];
   return <Badge color={color}>{text}</Badge>;
 };
+
+/** A title that says how much below it the router does not have yet. */
+const PendingTitle = ({ title, count }: { title: string; count: number }) =>
+  count === 0 ? (
+    title
+  ) : (
+    <Group gap="xs">
+      {title}
+      <Status color="orange">
+        {count === 1 ? "1 change" : `${count} changes`} not applied
+      </Status>
+    </Group>
+  );
 
 /** Sections of one type, with everything needed to change them. */
 export function EntryList({
@@ -338,7 +425,12 @@ export function EntryList({
 
   return (
     <Section
-      title={title}
+      title={
+        <PendingTitle
+          title={title}
+          count={list.filter((e) => e.state && !e.fromSite).length}
+        />
+      }
       about={list.length === 0 ? empty : about}
       action={
         start &&
@@ -362,7 +454,7 @@ export function EntryList({
         title="Name"
         name={kind.label}
         icon={icon}
-        badge={(e) => <EntryBadge entry={e} />}
+        badge={(e) => <EntryBadge entry={e} device={device} />}
         columns={columns}
         removed={isGone}
         onOpen={(e) =>
@@ -442,7 +534,7 @@ export function EntryCard({
   if (!entry) return null;
   return (
     <Section
-      title={title}
+      title={<PendingTitle title={title} count={entry.state ? 1 : 0} />}
       about={about}
       action={
         detail.fullControl && (
@@ -470,11 +562,6 @@ export function EntryCard({
       }
     >
       {error && <ErrorNotice>{error}</ErrorNotice>}
-      {entry.state && (
-        <div>
-          <EntryBadge entry={entry} />
-        </div>
-      )}
       {children(entry)}
       {editing && (
         <EntryForm

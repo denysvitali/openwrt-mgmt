@@ -37,7 +37,7 @@ import {
   useAction,
 } from "../ui";
 import { entries, lanOf, one } from "./config";
-import { save, type TabProps } from "./Edit";
+import { FieldGroup, Rare, save, type TabProps } from "./Edit";
 
 const STATES: Record<string, [string, string]> = {
   Running: ["green", "Connected"],
@@ -324,6 +324,16 @@ function TailscaleForm(props: TabProps & { onClose: () => void }) {
     old ?? create(TailscaleSchema, { advertiseRoutes: lan ? [lan] : [] }),
   );
   const set = (change: Partial<Wanted>) => setDraft({ ...draft, ...change });
+  const server = (
+    <TextInput
+      label="Control server"
+      description="Only if you run your own, such as Headscale."
+      placeholder="https://controlplane.tailscale.com"
+      type="url"
+      value={draft.loginServer}
+      onChange={(e) => set({ loginServer: e.target.value.trim() })}
+    />
+  );
   return (
     <FormDialog
       title={old ? "Tailscale" : "Set up Tailscale"}
@@ -358,40 +368,37 @@ function TailscaleForm(props: TabProps & { onClose: () => void }) {
         value={draft.hostname}
         onChange={(e) => set({ hostname: e.target.value })}
       />
-      <TagsInput
-        label="Networks to offer"
-        description={
-          lan
-            ? `Others in the tailnet reach devices in them. Your LAN is ${lan}.`
-            : "Others in the tailnet reach devices in them."
-        }
-        data={lan ? [lan] : []}
-        splitChars={[",", " "]}
-        value={draft.advertiseRoutes}
-        onChange={(advertiseRoutes) => set({ advertiseRoutes })}
-      />
-      <Switch
-        labelPosition="left"
-        label="Offer to be an exit node"
-        description="Others in the tailnet can use the internet connection of this router."
-        checked={draft.advertiseExitNode}
-        onChange={(e) => set({ advertiseExitNode: e.target.checked })}
-      />
-      <Switch
-        labelPosition="left"
-        label="Reach networks that others offer"
-        description="Devices in your LAN can use them too."
-        checked={draft.acceptRoutes}
-        onChange={(e) => set({ acceptRoutes: e.target.checked })}
-      />
-      <TextInput
-        label="Control server"
-        description="Only if you run your own, such as Headscale."
-        placeholder="https://controlplane.tailscale.com"
-        type="url"
-        value={draft.loginServer}
-        onChange={(e) => set({ loginServer: e.target.value.trim() })}
-      />
+      <FieldGroup title="Sharing">
+        <TagsInput
+          label="Networks to offer"
+          description={
+            lan
+              ? `Others in the tailnet reach devices in them. Your LAN is ${lan}.`
+              : "Others in the tailnet reach devices in them."
+          }
+          data={lan ? [lan] : []}
+          splitChars={[",", " "]}
+          value={draft.advertiseRoutes}
+          onChange={(advertiseRoutes) => set({ advertiseRoutes })}
+        />
+        <Switch
+          labelPosition="left"
+          label="Offer to be an exit node"
+          description="Others in the tailnet can use the internet connection of this router."
+          checked={draft.advertiseExitNode}
+          onChange={(e) => set({ advertiseExitNode: e.target.checked })}
+        />
+        <Switch
+          labelPosition="left"
+          label="Reach networks that others offer"
+          description="Devices in your LAN can use them too."
+          checked={draft.acceptRoutes}
+          onChange={(e) => set({ acceptRoutes: e.target.checked })}
+        />
+      </FieldGroup>
+      <FieldGroup title="Advanced">
+        {old?.loginServer ? server : <Rare>{server}</Rare>}
+      </FieldGroup>
     </FormDialog>
   );
 }

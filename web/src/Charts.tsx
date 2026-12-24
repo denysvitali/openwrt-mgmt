@@ -10,6 +10,7 @@ import {
   add,
   Chart,
   combined,
+  Charts as Group,
   type Line,
   line,
   Measurements,
@@ -91,100 +92,110 @@ function All({
       add,
     );
 
+  const heat = named(data, "hw.temperature");
   return (
     <>
-      <Chart
-        title="Processor"
-        lines={named(data, "system.cpu.utilization").map((s) =>
-          withHighest(s, "Used"),
-        )}
-        {...time}
-        max={1}
-        format={percent}
-      />
-      <Chart
-        title="Memory"
-        lines={memory(data)}
-        {...time}
-        max={1}
-        format={percent}
-      />
-      <Chart
-        title="Network"
-        lines={
-          // The router sends what its clients download.
-          shown === WIFI
-            ? [
-                ...direction("transmit", "Download"),
-                ...direction("receive", "Upload"),
-              ]
-            : [
-                ...direction("receive", "Received"),
-                ...direction("transmit", "Sent"),
-              ]
-        }
-        {...time}
-        // Bytes, shown as bits.
-        unit={1 / 8}
-        max={1000 / 8}
-        format={bitRate}
-      >
-        <NativeSelect
-          size="xs"
-          aria-label="Network interface"
-          value={shown}
-          onChange={(e) => setChosen(e.target.value)}
-          data={choices}
-        />
-      </Chart>
-      <Chart
-        title="Lost on this interface"
-        about="Broken packets, and those there was no room for, per second."
-        lines={[
-          ...combined(faults("system.network.errors"), "Broken", add),
-          ...combined(faults("system.network.packet.dropped"), "Dropped", add),
-        ]}
-        {...time}
-        format={(n) => String(Math.round(n * 100) / 100)}
-      />
-      <Chart
-        title="Packet loss"
-        lines={targets(data, "ping.loss")}
-        {...time}
-        max={0.05}
-        format={percent}
-      />
-      <Chart
-        title="Delay"
-        about="How long an answer takes on average."
-        // The next chart has the longest. Bands on top of each other make mud.
-        lines={targets(data, "ping.time.average", line)}
-        {...time}
-        format={milliseconds}
-      />
-      <Chart
-        title="Longest delay"
-        about="The slowest answer of each minute. Calls and games stutter if it is high."
-        lines={targets(data, "ping.time.longest")}
-        {...time}
-        format={milliseconds}
-      />
-      <Chart
-        title="Wi-Fi clients"
-        lines={combined(named(data, "wifi.clients"), "Clients", add)}
-        {...time}
-        max={4}
-        format={(n) => String(Math.round(n * 10) / 10)}
-      />
-      {named(data, "hw.temperature").length > 0 && (
+      <Group title="Connection">
         <Chart
-          title="Temperature"
-          lines={temperatures(named(data, "hw.temperature"))}
+          title="Traffic"
+          lines={
+            // The router sends what its clients download.
+            shown === WIFI
+              ? [
+                  ...direction("transmit", "Download"),
+                  ...direction("receive", "Upload"),
+                ]
+              : [
+                  ...direction("receive", "Received"),
+                  ...direction("transmit", "Sent"),
+                ]
+          }
           {...time}
-          max={60}
-          format={(n) => `${Math.round(n)} °C`}
+          // Bytes, shown as bits.
+          unit={1 / 8}
+          max={1000 / 8}
+          format={bitRate}
+        >
+          <NativeSelect
+            size="xs"
+            aria-label="Network interface"
+            value={shown}
+            onChange={(e) => setChosen(e.target.value)}
+            data={choices}
+          />
+        </Chart>
+        <Chart
+          title="Wi-Fi clients"
+          lines={combined(named(data, "wifi.clients"), "Clients", add)}
+          {...time}
+          max={4}
+          format={(n) => String(Math.round(n * 10) / 10)}
         />
-      )}
+        <Chart
+          title="Delay"
+          about="How long an answer takes on average."
+          // The next chart has the longest. Bands on top of each other make mud.
+          lines={targets(data, "ping.time.average", line)}
+          {...time}
+          format={milliseconds}
+        />
+        <Chart
+          title="Longest delay"
+          about="The slowest answer of each minute. Calls and games stutter if it is high."
+          lines={targets(data, "ping.time.longest")}
+          {...time}
+          format={milliseconds}
+        />
+        <Chart
+          title="Packet loss"
+          about="How many answers never came."
+          lines={targets(data, "ping.loss")}
+          {...time}
+          max={0.05}
+          format={percent}
+        />
+        <Chart
+          title={`Lost on ${shown === WIFI ? "Wi-Fi" : shown}`}
+          about="Broken packets, and those there was no room for, per second."
+          lines={[
+            ...combined(faults("system.network.errors"), "Broken", add),
+            ...combined(
+              faults("system.network.packet.dropped"),
+              "Dropped",
+              add,
+            ),
+          ]}
+          {...time}
+          format={(n) => String(Math.round(n * 100) / 100)}
+        />
+      </Group>
+      <Group title="Device" cols={{ base: 1, md: 2, lg: heat.length ? 3 : 2 }}>
+        <Chart
+          title="Processor"
+          lines={named(data, "system.cpu.utilization").map((s) =>
+            withHighest(s, "Used"),
+          )}
+          {...time}
+          max={1}
+          format={percent}
+        />
+        <Chart
+          title="Memory"
+          lines={memory(data)}
+          {...time}
+          max={1}
+          format={percent}
+        />
+        {heat.length > 0 && (
+          <Chart
+            title="Temperature"
+            lines={temperatures(heat)}
+            {...time}
+            max={60}
+            format={(n) => `${Math.round(n)} °C`}
+          />
+        )}
+      </Group>
     </>
   );
 }

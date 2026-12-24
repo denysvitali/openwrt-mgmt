@@ -4,15 +4,23 @@ import {
   Anchor,
   Badge,
   Button,
+  Card,
   Checkbox,
+  EmptyState,
   Group,
   NativeSelect,
   PasswordInput,
+  Stack,
   Switch,
+  Tabs,
   Text,
   TextInput,
+  Title,
 } from "@mantine/core";
+import { useMediaQuery } from "@mantine/hooks";
 import {
+  IconGauge,
+  IconMapPin,
   IconMapPin2,
   IconPlus,
   IconSettings,
@@ -21,7 +29,7 @@ import {
   IconWifiOff,
   IconWorld,
 } from "@tabler/icons-react";
-import { type ReactNode, useContext, useState } from "react";
+import { type ReactNode, useContext, useEffect, useRef, useState } from "react";
 import type {
   ArchivedDevice,
   Blueprint,
@@ -48,18 +56,20 @@ import { RouterList } from "./Devices";
 import { Outages } from "./Outages";
 import { Rollout } from "./Rollout";
 import { Shared } from "./Shared";
+import { Health } from "./Sites";
 import {
   CanEdit,
   type Column,
   ErrorNotice,
+  Facts,
   FormDialog,
-  Header,
   List,
   Section,
   Status,
   useAction,
   useLoad,
 } from "./ui";
+import { useView } from "./view";
 
 const BANDS = [
   [Band.BAND_2G, "2.4 GHz"],
@@ -81,6 +91,24 @@ const SECURITY_SHORT: Partial<Record<Security, string>> = {
 
 export const settingsOf = (detail: SiteDetail) =>
   detail.settings ?? create(SiteSettingsSchema);
+
+/** The settings are only there if the server can read them. */
+const TABS = [
+  { id: "overview", title: "Overview", icon: IconGauge },
+  { id: "wifi", title: "Wi-Fi", icon: IconWifi, items: "wifi" },
+  { id: "networks", title: "Networks", icon: IconSitemap, items: "networks" },
+  {
+    id: "addresses",
+    title: "Addresses",
+    icon: IconMapPin2,
+    items: "reservations",
+  },
+  { id: "settings", title: "Settings", icon: IconSettings },
+] as const;
+
+/** So that 192.168.1.9 comes before 192.168.1.10. */
+const ipNumber = (ip: string) =>
+  ip.split(".").reduce((n, part) => n * 256 + Number(part), 0);
 
 type Item = { id: number };
 /** One of the lists below, or the thing they belong to. */
@@ -119,10 +147,25 @@ export function Site({
   // With what it was opened on, so that saving notices changes by others.
   const [editing, setEditing] = useState<Editing & { detail: SiteDetail }>();
 
+  const { tab } = useView();
+  const wide = useMediaQuery("(min-width: 62em)", undefined, {
+    getInitialValueInEffect: false,
+  });
+
+  const list = useRef<HTMLDivElement>(null);
+  const loaded = !!detail;
+  // On small screens, the tab may be out of sight.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: when it changes
+  useEffect(() => {
+    const element = list.current?.querySelector<HTMLElement>("[data-active]");
+    list.current?.scrollTo({ left: (element?.offsetLeft ?? 0) - 100 });
+  }, [tab, wide, loaded]);
+
   if (!detail) return error ? <ErrorNotice>{error}</ErrorNotice> : <Loading />;
 
   const settings = settingsOf(detail);
   const edit = (what: Editing) => setEditing({ ...what, detail });
+
   const dialog = editing && {
     save: (detail: SiteDetail) => api.saveSite(id, detail),
     act,
@@ -134,39 +177,21 @@ export function Site({
     },
   };
 
-  return (
-    <>
-      <Header
-        title={detail.name}
-        back={{ href: "#sites", label: "Sites" }}
-        about="Every router of the site gets these settings"
-      >
-        {!detail.unavailable && (
-          <Button
-            variant="default"
-            className="edits"
-            style={{ flexShrink: 0 }}
-            leftSection={<IconSettings size={18} />}
-            onClick={() => edit({ kind: "site" })}
-          >
-            Edit site
-          </Button>
-        )}
-      </Header>
+  const tabs = TABS.filter((t) => !("items" in t) || !detail.unavailable);
+  const active = tabs.find((t) => t.id === tab)?.id ?? "overview";
 
-      {detail.unavailable && <ErrorNotice>{detail.unavailable}</ErrorNotice>}
-      <Rollout devices={routers.filter((d) => d.approved)} act={act} />
-      {settings.wifi.length > 0 && !settings.country && (
-        <Country id={id} detail={detail} act={act} onSaved={reload} />
-      )}
-
-      <Routers devices={routers} onAdd={onAddRouter} />
-
-      {!detail.unavailable && (
-        <>
-          <SharedItems detail={detail} edit={edit} />
+  function part(detail: SiteDetail) {
+    switch (active) {
+      case "wifi":
+        return <WifiItems detail={detail} edit={edit} />;
+      case "networks":
+        return <NetworkItems detail={detail} edit={edit} />;
+      case "addresses":
+        return (
           <Items
             title="Fixed addresses"
+            about="These devices get the same IP address every time"
+            order="In the order they were added"
             icon={() => <IconMapPin2 size={18} />}
             empty="Give a device the same IP address every time."
             add="Add address"
@@ -177,29 +202,150 @@ export function Site({
             onEdit={(item) => edit({ kind: "reservation", item })}
             label={(r) => r.name}
             columns={[
-              { title: "IP address", cell: (r) => r.ip },
+              {
+                title: "IP address",
+                cell: (r) => r.ip,
+                by: (r) => ipNumber(r.ip),
+              },
               { title: "MAC address", cell: (r) => r.mac },
             ]}
           />
-          <Shared
-            site={site}
-            sites={sites}
-            blueprints={blueprints}
-            detail={detail}
-            act={act}
-            onSaved={reload}
-          />
-        </>
-      )}
+        );
+      case "settings":
+        return (
+          <>
+            <Section
+              title="Site"
+              action={
+                !detail.unavailable && (
+                  <Button
+                    variant="default"
+                    className="edits"
+                    onClick={() => edit({ kind: "site" })}
+                  >
+                    Edit site
+                  </Button>
+                )
+              }
+            >
+              <Facts
+                facts={[
+                  ["Name", detail.name],
+                  [
+                    "Country",
+                    !detail.unavailable &&
+                      (countryName(settings.country) || "What each router has"),
+                  ],
+                  [
+                    "LuCI",
+                    !detail.unavailable &&
+                      (settings.withoutHttps
+                        ? "Also opens without encryption"
+                        : "Always uses HTTPS"),
+                  ],
+                ]}
+              />
+            </Section>
+            {!detail.unavailable && (
+              <Shared
+                site={site}
+                sites={sites}
+                blueprints={blueprints}
+                detail={detail}
+                act={act}
+                onSaved={reload}
+              />
+            )}
+            <Updates site={site} rollingAgent={rollingAgent} act={act} />
+          </>
+        );
+      default:
+        return (
+          <>
+            <Routers devices={routers} onAdd={onAddRouter} />
+            {routers.some((d) => d.approved) && (
+              <Outages
+                of={`sites/${id}`}
+                devices={routers}
+                loadedAt={loadedAt}
+              />
+            )}
+            <Archive
+              routers={archived.filter((d) => d.siteId === id)}
+              devices={devices}
+            />
+          </>
+        );
+    }
+  }
 
-      {routers.some((d) => d.approved) && (
-        <Outages of={`sites/${id}`} devices={routers} loadedAt={loadedAt} />
-      )}
-      <Archive
-        routers={archived.filter((d) => d.siteId === id)}
-        devices={devices}
-      />
-      <Updates site={site} rollingAgent={rollingAgent} act={act} />
+  return (
+    <>
+      <div className="router-id">
+        <span className="router-icon">
+          <IconMapPin size={26} stroke={1.6} />
+        </span>
+        <div className="router-name">
+          <Text size="xs">
+            <Anchor href="#sites" inherit c="dimmed">
+              ‹ Sites
+            </Anchor>
+          </Text>
+          <Title order={1} size="xl" lineClamp={2}>
+            {detail.name}
+          </Title>
+          <Health devices={routers} />
+        </div>
+      </div>
+      <Tabs
+        className="router"
+        value={active}
+        onChange={(to) => {
+          location.hash = `#sites/${id}/${to}`;
+        }}
+        keepMounted={false}
+        orientation={wide ? "vertical" : "horizontal"}
+      >
+        <aside>
+          <Tabs.List
+            ref={list}
+            className={wide ? "side-tabs" : "scroll-tabs"}
+            aria-label={`Parts of ${detail.name}`}
+          >
+            {tabs.map(({ id, title, icon: Icon, ...rest }) => (
+              <Tabs.Tab
+                key={id}
+                value={id}
+                // All of them fit on a phone without icons.
+                leftSection={wide && <Icon size={18} stroke={1.6} />}
+                rightSection={
+                  "items" in rest && (
+                    <Text span size="xs" c="dimmed" className="number">
+                      {settings[rest.items].length}
+                    </Text>
+                  )
+                }
+              >
+                {title}
+              </Tabs.Tab>
+            ))}
+          </Tabs.List>
+        </aside>
+        <Tabs.Panel value={active}>
+          <Stack gap="md">
+            {detail.unavailable && (
+              <ErrorNotice>{detail.unavailable}</ErrorNotice>
+            )}
+            <Rollout devices={routers.filter((d) => d.approved)} act={act} />
+            {!detail.unavailable &&
+              settings.wifi.length > 0 &&
+              !settings.country && (
+                <Country id={id} detail={detail} act={act} onSaved={reload} />
+              )}
+            {part(detail)}
+          </Stack>
+        </Tabs.Panel>
+      </Tabs>
 
       {dialog && editing.kind === "site" && <SiteForm {...dialog} id={id} />}
       {dialog && <SharedForm {...dialog} editing={editing} />}
@@ -210,120 +356,139 @@ export function Site({
   );
 }
 
-/** What a site can have in common with others. */
-export function SharedItems({
-  detail,
-  ofBlueprint,
-  edit,
-}: {
+type ItemsProps = {
   detail: SiteDetail;
   ofBlueprint?: boolean;
   edit: (what: Editing) => void;
-}) {
+};
+
+/** Marks what a site has from its blueprint. */
+const FromAbove = ({ detail, item }: { detail: SiteDetail; item: Item }) =>
+  detail.inherited.some((i) => i.id === item.id) && (
+    <Badge color="gray">Blueprint</Badge>
+  );
+
+export function WifiItems({ detail, ofBlueprint, edit }: ItemsProps) {
   const settings = settingsOf(detail);
+  const of = ofBlueprint ? "its sites" : "this site";
   const networkName = (network: number) =>
     network === 0
       ? "LAN"
       : settings.networks.find((n) => n.id === network)?.name;
-  const nextVlan = Math.max(10, ...settings.networks.map((n) => n.vlan)) + 10;
-  const badge = ({ id }: Item) =>
-    detail.inherited.some((i) => i.id === id) && (
-      <Badge color="gray">Blueprint</Badge>
-    );
   return (
-    <>
-      <Items
-        title="Wi-Fi"
-        about={
-          ofBlueprint
-            ? "On every router of its sites"
-            : "On every router of this site"
-        }
-        icon={(w) =>
-          w.disabled ? <IconWifiOff size={18} /> : <IconWifi size={18} />
-        }
-        empty={`Wi-Fi networks you add here go to every router of ${ofBlueprint ? "its sites" : "this site"}.`}
-        add="Add Wi-Fi"
-        onAdd={() =>
-          edit({
-            kind: "wifi",
-            item: create(WifiSchema, {
-              security: Security.WPA2_WPA3,
-              bands: [Band.BAND_2G, Band.BAND_5G],
-            }),
-          })
-        }
-        badge={badge}
-        items={settings.wifi}
-        onEdit={(item) => edit({ kind: "wifi", item })}
-        label={(w) => w.ssid}
-        columns={[
-          {
-            title: "Status",
-            cell: (w) => (
-              <Status color={w.disabled ? "gray" : "green"}>
-                {w.disabled ? "Off" : "On"}
-              </Status>
+    <Items
+      title="Wi-Fi"
+      about={`On every router of ${of}, unless the router leaves it out`}
+      icon={(w) =>
+        w?.disabled ? <IconWifiOff size={18} /> : <IconWifi size={18} />
+      }
+      empty={`Wi-Fi networks you add here go to every router of ${of}.`}
+      add="Add Wi-Fi"
+      onAdd={() =>
+        edit({
+          kind: "wifi",
+          item: create(WifiSchema, {
+            security: Security.WPA2_WPA3,
+            bands: [Band.BAND_2G, Band.BAND_5G],
+          }),
+        })
+      }
+      badge={(w) => <FromAbove detail={detail} item={w} />}
+      items={settings.wifi}
+      onEdit={(item) => edit({ kind: "wifi", item })}
+      label={(w) => w.ssid}
+      columns={[
+        {
+          title: "Status",
+          cell: (w) => (
+            <Status color={w.disabled ? "gray" : "green"}>
+              {w.disabled ? "Off" : "On"}
+            </Status>
+          ),
+        },
+        {
+          title: "Bands",
+          cell: (w) =>
+            BANDS.filter(([b]) => w.bands.includes(b))
+              .map(([, name]) => name)
+              .join(", "),
+        },
+        { title: "Network", cell: (w) => networkName(w.network) },
+        {
+          title: "Security",
+          cell: (w) =>
+            w.security === Security.OPEN ? (
+              <Status color="orange">Open</Status>
+            ) : (
+              SECURITY_SHORT[w.security]
             ),
-          },
-          {
-            title: "Bands",
-            cell: (w) =>
-              BANDS.filter(([b]) => w.bands.includes(b))
-                .map(([, name]) => name)
-                .join(", "),
-          },
-          { title: "Network", cell: (w) => networkName(w.network) },
-          {
-            title: "Security",
-            cell: (w) =>
-              w.security === Security.OPEN ? (
-                <Status color="orange">Open</Status>
-              ) : (
-                SECURITY_SHORT[w.security]
-              ),
-          },
-        ]}
-      />
-      <Items
-        title="Networks"
-        about="Next to the LAN, each on its own VLAN"
-        icon={() => <IconSitemap size={18} />}
-        empty="Add a network to keep guests or smart devices away from your LAN. The LAN itself is set up on each router."
-        add="Add network"
-        onAdd={() =>
-          edit({
-            kind: "network",
-            item: create(NetworkSchema, {
-              vlan: nextVlan,
-              address: `10.0.${nextVlan % 256}.1/24`,
-            }),
-          })
-        }
-        badge={badge}
-        items={settings.networks}
-        onEdit={(item) => edit({ kind: "network", item })}
-        label={(n) => n.name}
-        columns={[
-          { title: "VLAN", cell: (n) => n.vlan },
-          {
-            title: ofBlueprint ? "Gateway, or the next free" : "Gateway",
-            cell: (n) => n.address,
-          },
-          {
-            title: "Reaches",
-            cell: (n) =>
-              [!n.withoutInternet && "Internet", n.reachesLan && "LAN"]
-                .filter(Boolean)
-                .join(" and ") || "Nothing",
-          },
-          {
-            title: "Reached from",
-            cell: (n) => (n.reachedFromLan ? "LAN" : "Nowhere"),
-          },
-        ]}
-      />
-    </>
+        },
+        {
+          title: "Options",
+          cell: (w) =>
+            [
+              w.hidden && "Hidden",
+              w.fastRoaming && "Fast roaming",
+              w.isolate && "Devices separated",
+            ]
+              .filter(Boolean)
+              .join(", "),
+        },
+      ]}
+    />
+  );
+}
+
+export function NetworkItems({ detail, ofBlueprint, edit }: ItemsProps) {
+  const settings = settingsOf(detail);
+  const nextVlan = Math.max(10, ...settings.networks.map((n) => n.vlan)) + 10;
+  return (
+    <Items
+      title="Networks"
+      about="Next to the LAN, each on its own VLAN"
+      icon={() => <IconSitemap size={18} />}
+      empty="Add a network to keep guests or smart devices away from your LAN. The LAN itself is set up on each router."
+      add="Add network"
+      onAdd={() =>
+        edit({
+          kind: "network",
+          item: create(NetworkSchema, {
+            vlan: nextVlan,
+            address: `10.0.${nextVlan % 256}.1/24`,
+          }),
+        })
+      }
+      badge={(n) => <FromAbove detail={detail} item={n} />}
+      items={settings.networks}
+      onEdit={(item) => edit({ kind: "network", item })}
+      label={(n) => n.name}
+      columns={[
+        { title: "VLAN", cell: (n) => n.vlan },
+        {
+          title: ofBlueprint ? "Gateway, or the next free" : "Gateway",
+          cell: (n) => n.address,
+        },
+        {
+          title: "Wi-Fi",
+          cell: (n) =>
+            settings.wifi
+              .filter((w) => w.network === n.id)
+              .map((w) => w.ssid)
+              .join(", "),
+        },
+        {
+          title: "Reaches",
+          cell: (n) =>
+            [!n.withoutInternet && "Internet", n.reachesLan && "LAN"]
+              .filter(Boolean)
+              .join(" and ") || "Nothing",
+        },
+        {
+          title: "Reached from",
+          cell: (n) => (n.reachedFromLan ? "LAN" : "Nowhere"),
+        },
+      ]}
+    />
   );
 }
 
@@ -334,7 +499,8 @@ function Routers({ devices, onAdd }: { devices: Device[]; onAdd: () => void }) {
     <Section
       title="Routers"
       about={
-        devices.length === 0 && "Routers you add here get the settings below."
+        devices.length === 0 &&
+        "Routers you add here get the Wi-Fi, networks and addresses of this site."
       }
       action={
         <Button
@@ -392,8 +558,7 @@ function Country({
               if (await run(() => act(save))) onSaved();
             }}
           >
-            Use {countryList().find((c) => c.value === country)?.label}, like
-            the routers
+            Use {countryName(country)}, like the routers
           </Button>
         )}
       </Group>
@@ -459,10 +624,12 @@ function Items<T extends Item>({
   onEdit,
   label,
   columns,
+  order,
 }: {
   title: string;
   about?: string;
-  icon: (item: T) => ReactNode;
+  /** Without an item if there is none. */
+  icon: (item?: T) => ReactNode;
   empty: string;
   add: string;
   onAdd: () => void;
@@ -471,23 +638,33 @@ function Items<T extends Item>({
   onEdit: (item: T) => void;
   label: (item: T) => string;
   columns: Column<T>[];
+  order?: string;
 }) {
-  return (
-    <Section
-      title={title}
-      about={items.length === 0 ? empty : about}
-      action={
-        <Button
-          className="edits"
-          variant="light"
-          style={{ flexShrink: 0 }}
-          leftSection={<IconPlus size={18} />}
-          onClick={onAdd}
-        >
-          {add}
-        </Button>
-      }
+  const button = (
+    <Button
+      className="edits"
+      variant="light"
+      style={{ flexShrink: 0 }}
+      leftSection={<IconPlus size={18} />}
+      onClick={onAdd}
     >
+      {add}
+    </Button>
+  );
+  if (items.length === 0)
+    return (
+      <Card>
+        <EmptyState
+          icon={icon()}
+          title={`No ${title === "Wi-Fi" ? title : title.toLowerCase()} yet`}
+          description={empty}
+        >
+          <EmptyState.Actions>{button}</EmptyState.Actions>
+        </EmptyState>
+      </Card>
+    );
+  return (
+    <Section title={title} about={about} action={button}>
       <List
         items={items}
         id={(item) => item.id}
@@ -496,6 +673,7 @@ function Items<T extends Item>({
         icon={icon}
         badge={badge}
         columns={columns}
+        order={order}
         onOpen={(item) => () => onEdit(item)}
       />
     </Section>
@@ -510,7 +688,7 @@ type FormProps = {
   onSaved: () => void;
 };
 
-/** The dialog for an item of `SharedItems`. */
+/** The dialog for an item of `WifiItems` or `NetworkItems`. */
 export function SharedForm({
   editing,
   ...props
@@ -571,6 +749,9 @@ function countryList() {
     .sort((a, b) => a.label.localeCompare(b.label));
   return countries;
 }
+
+const countryName = (code: string) =>
+  countryList().find((c) => c.value === code)?.label;
 
 /** `none` is what it means to choose nothing. */
 export const CountryField = ({

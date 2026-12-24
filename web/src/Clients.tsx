@@ -1,21 +1,11 @@
 import { create } from "@bufbuild/protobuf";
-import {
-  Anchor,
-  Button,
-  Card,
-  EmptyState,
-  Group,
-  NativeSelect,
-  Stack,
-  TextInput,
-} from "@mantine/core";
+import { Anchor, Button, Card, EmptyState, Text } from "@mantine/core";
 import {
   IconDeviceDesktop,
   IconDevices,
   IconDevicesOff,
   IconPin,
   IconPinFilled,
-  IconSearch,
   IconWifi,
   IconWifi1,
   IconWifi2,
@@ -40,24 +30,26 @@ import {
   ErrorNotice,
   Facts,
   type Filter,
-  Filters,
   Header,
   List,
+  NoMatches,
   nameOf,
+  Stat,
+  Stats,
   Status,
+  Toolbar,
   useAction,
+  useFilters,
   useLoad,
 } from "./ui";
-import { setParams, useView } from "./view";
 import { ClientCharts } from "./WifiCharts";
 
-const ALL: Filter<Client> = { label: "All", test: () => true };
-const FILTERS = [
-  ALL,
-  { label: "Wi-Fi", test: (c: Client) => !!c.wifi },
-  { label: "Cable", test: (c: Client) => !c.wifi && !c.away },
-  { label: "Away", test: (c: Client) => c.away },
-  { label: "Lost after a change", test: (c: Client) => c.missing },
+const FILTERS: Filter<Client>[] = [
+  { label: "All", test: () => true },
+  { label: "Wi-Fi", test: (c) => !!c.wifi },
+  { label: "Cable", test: (c) => !c.wifi && !c.away },
+  { label: "Away", test: (c) => c.away },
+  { label: "Lost after a change", test: (c) => c.missing },
 ];
 
 const isV4 = (address: string) => /^\d+\./.test(address);
@@ -89,10 +81,8 @@ export function Clients({
   act: Act;
 }) {
   const { data, error } = useLoad(api.clients, [loadedAt]);
-  const { params } = useView();
-  const filter = FILTERS.find((f) => f.label === params.get("filter")) ?? ALL;
-  const search = params.get("search") ?? "";
-  const site = sites.find((s) => String(s.id) === params.get("site"));
+  const { filter, search, site: siteId } = useFilters(FILTERS);
+  const site = sites.find((s) => String(s.id) === siteId);
   const found = (data?.clients ?? []).filter(
     (c) => (!site || c.siteId === site.id) && matches(c, search),
   );
@@ -106,57 +96,42 @@ export function Clients({
       {error && <ErrorNotice>{error}</ErrorNotice>}
       {!data && !error && <Loading />}
       {data && data.clients.length > 0 && (
-        <Stack gap="sm">
-          <Group gap="sm">
-            <TextInput
-              type="search"
-              flex="1 1 200px"
-              leftSection={<IconSearch size={18} />}
-              aria-label="Search by name, address, Wi-Fi or network"
-              placeholder="Search clients"
-              value={search}
-              onChange={(event) => setParams({ search: event.target.value })}
-            />
-            {sites.length > 1 && (
-              <NativeSelect
-                aria-label="Site"
-                value={String(site?.id ?? "")}
-                onChange={(event) => setParams({ site: event.target.value })}
-                data={[
-                  { value: "", label: "All sites" },
-                  ...sites.map((s) => ({ value: String(s.id), label: s.name })),
-                ]}
-              />
-            )}
-          </Group>
-          <Filters
+        <>
+          <Toolbar
+            what="clients"
+            by="name, address, Wi-Fi or network"
+            sites={sites}
             filters={FILTERS}
             items={found}
-            chosen={filter}
-            onChange={({ label }) =>
-              setParams({ filter: label === ALL.label ? "" : label })
-            }
           />
-        </Stack>
-      )}
-      {data && (
-        <Card padding={0}>
           {shown.length > 0 ? (
-            <ClientList clients={shown} devices={devices} act={act} />
+            <Card padding={0}>
+              <ClientList clients={shown} devices={devices} act={act} />
+            </Card>
           ) : (
-            <EmptyState
-              p="lg"
-              icon={data.clients.length ? <IconSearch /> : <IconDevicesOff />}
-              title={
-                data.clients.length ? "No matching clients" : "No clients yet"
-              }
-              description={
-                data.clients.length
-                  ? undefined
-                  : "Your routers report who is connected about a minute after they come online."
-              }
-            />
+            <NoMatches what="clients" />
           )}
+        </>
+      )}
+      {data?.clients.length === 0 && (
+        <Card>
+          <EmptyState
+            icon={<IconDevicesOff />}
+            title="No clients yet"
+            description={
+              devices.length
+                ? "Your routers report who is connected about a minute after they come online."
+                : "Add a router first. It reports who is connected to it."
+            }
+          >
+            {devices.length === 0 && (
+              <EmptyState.Actions>
+                <Button component="a" href="#routers">
+                  Go to routers
+                </Button>
+              </EmptyState.Actions>
+            )}
+          </EmptyState>
         </Card>
       )}
     </>
@@ -177,15 +152,18 @@ function Place({ client }: { client: Client }) {
   );
 }
 
-const signal = ({ wifi }: Client) => wifi && dbm(wifi.signalDbm);
-/** The link itself, not how much it is used. */
-const speed = ({ wifi }: Client) =>
-  wifi &&
-  wifi.downloadBitrate > 0 &&
-  downUp(
-    bitRate(Number(wifi.downloadBitrate) / 8),
-    bitRate(Number(wifi.uploadBitrate) / 8),
-  );
+/** How well its router hears it: a color and a word. */
+const quality = (dbm: number) =>
+  dbm > -65
+    ? (["green", "Good"] as const)
+    : dbm > -75
+      ? (["orange", "Fair"] as const)
+      : (["red", "Weak"] as const);
+
+const Signal = ({ dbm: value }: { dbm: number }) => (
+  <Status color={quality(value)[0]}>{dbm(value)}</Status>
+);
+
 const traffic = ({ wifi }: Client) =>
   wifi &&
   downUp(
@@ -235,6 +213,13 @@ export function ClientList({
         onShow={(c) => setShown(key(c))}
         columns={[
           { title: "Status", cell: (c) => <Place client={c} /> },
+          {
+            title: "Signal",
+            cell: ({ wifi }) => wifi && <Signal dbm={wifi.signalDbm} />,
+            minor: ({ wifi }) => !wifi || quality(wifi.signalDbm)[1] !== "Weak",
+            // The weakest first.
+            by: ({ wifi }) => wifi?.signalDbm,
+          },
           ...(devices.length > 1
             ? [{ title: "Router", cell: name, by: name }]
             : []),
@@ -246,14 +231,6 @@ export function ClientList({
               return (v4.length ? v4 : addresses.slice(0, 1)).join(", ");
             },
             by: ({ addresses }) => addresses.find(isV4) ?? addresses[0],
-          },
-          { title: "MAC address", cell: (c) => c.mac, minor: true },
-          {
-            title: "Signal",
-            cell: signal,
-            minor: true,
-            // The weakest first.
-            by: (c) => c.wifi?.signalDbm,
           },
           {
             title: "Traffic",
@@ -268,6 +245,15 @@ export function ClientList({
             cell: since,
             minor: true,
             by: ({ wifi }) => wifi && Number(wifi.connectedSecs),
+          },
+          {
+            title: "MAC address",
+            cell: (c) => (
+              <Text span size="xs" c="dimmed">
+                {c.mac}
+              </Text>
+            ),
+            minor: true,
           },
         ]}
       />
@@ -285,6 +271,10 @@ export function ClientList({
   );
 }
 
+/** The speed of the link itself, not how much it is used. */
+const linked = (bitrate: bigint) =>
+  bitrate > 0 && `link ${bitRate(Number(bitrate) / 8)}`;
+
 function Details({
   client,
   router,
@@ -298,7 +288,7 @@ function Details({
   act: Act;
   onClose: () => void;
 }) {
-  const { mac, name, addresses, siteId, fixed } = client;
+  const { mac, name, addresses, siteId, fixed, wifi } = client;
   const [reserving, setReserving] = useState<{
     detail: SiteDetail;
     item: Reservation;
@@ -330,6 +320,33 @@ function Details({
     );
   return (
     <Dialog title={label(client)} kind="side" onClose={onClose}>
+      {wifi && (
+        <Stats>
+          <Stat
+            label="Signal"
+            value={dbm(wifi.signalDbm)}
+            about={
+              <Status color={quality(wifi.signalDbm)[0]}>
+                {quality(wifi.signalDbm)[1]}
+              </Status>
+            }
+          />
+          <Stat
+            label="Connected for"
+            value={duration(Number(wifi.connectedSecs))}
+          />
+          <Stat
+            label="Downloaded"
+            value={bytes(Number(wifi.downloadedBytes))}
+            about={linked(wifi.downloadBitrate)}
+          />
+          <Stat
+            label="Uploaded"
+            value={bytes(Number(wifi.uploadedBytes))}
+            about={linked(wifi.uploadBitrate)}
+          />
+        </Stats>
+      )}
       <Facts
         cols={2}
         facts={[
@@ -343,16 +360,12 @@ function Details({
             ),
           ],
           ["Network", client.network],
-          ["Signal", signal(client)],
-          ["Link speed", speed(client)],
-          ["Traffic", traffic(client)],
-          ["Connected for", since(client)],
-          ["MAC address", mac],
           [
             addresses.length > 1 ? "Addresses" : "Address",
             addresses.length > 0 &&
               addresses.map((a) => <div key={a}>{a}</div>),
           ],
+          ["MAC address", mac],
         ]}
       />
       {error && <ErrorNotice>{error}</ErrorNotice>}
@@ -369,7 +382,7 @@ function Details({
           {fixed ? "Change its fixed address" : `Always give it ${ip}`}
         </Button>
       )}
-      {(client.wifi || client.away) && (
+      {(wifi || client.away) && (
         <ClientCharts client={client} devices={devices} />
       )}
     </Dialog>
@@ -380,12 +393,8 @@ function Details({
 function Connection({ client: { wifi, away } }: { client: Client }) {
   if (away) return <IconDevices size={18} opacity={0.5} />;
   if (!wifi) return <IconDeviceDesktop size={18} />;
-  const [color, Bars] =
-    wifi.signalDbm > -65
-      ? (["green", IconWifi] as const)
-      : wifi.signalDbm > -75
-        ? (["orange", IconWifi2] as const)
-        : (["red", IconWifi1] as const);
+  const [color] = quality(wifi.signalDbm);
+  const Bars = { green: IconWifi, orange: IconWifi2, red: IconWifi1 }[color];
   const together = { size: 18, style: { gridArea: "1 / 1" } };
   return (
     <span style={{ display: "grid" }}>

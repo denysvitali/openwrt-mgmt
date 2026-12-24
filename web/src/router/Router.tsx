@@ -1,6 +1,7 @@
 import {
   ActionIcon,
   Alert,
+  Anchor,
   Button,
   Card,
   EmptyState,
@@ -45,6 +46,7 @@ import { type Act, Loading } from "../App";
 import * as api from "../api";
 import {
   Exposed,
+  isExposed,
   OnlineStatus,
   RemoveRouter,
   RouterIcon,
@@ -140,6 +142,96 @@ export function Router({
 
   return (
     <>
+      <div className="router-id">
+        <span className="router-icon" data-online={device.online}>
+          <RouterIcon device={device} size={26} />
+        </span>
+        <div className="router-name">
+          <Title order={1} size="xl" lineClamp={2}>
+            {nameOf(device)}
+          </Title>
+          <Text size="sm" c="dimmed">
+            {device.model || "Unknown model"} at{" "}
+            <Anchor href={`#sites/${device.siteId}`} inherit>
+              {device.site}
+            </Anchor>
+          </Text>
+          <Group gap="2px var(--mantine-spacing-md)" mt={4}>
+            <OnlineStatus device={device} />
+            {isExposed(device) && (
+              <Anchor href={`#routers/${device.id}/firewall`}>
+                <Exposed device={device} />
+              </Anchor>
+            )}
+            {device.silentWifi.length > 0 && (
+              <Anchor href={`#routers/${device.id}/wifi`}>
+                <SilentWifi device={device} />
+              </Anchor>
+            )}
+            {device.vulnerable && (
+              <Vulnerable>
+                Security hole in OpenWrt {device.openwrtRelease}
+              </Vulnerable>
+            )}
+          </Group>
+        </div>
+        <Menu position="bottom-end" width={220} shadow="md">
+          <Menu.Target>
+            <ActionIcon
+              className="edits"
+              variant="default"
+              size="lg"
+              aria-label="More"
+            >
+              <IconDotsVertical size={18} />
+            </ActionIcon>
+          </Menu.Target>
+          <Menu.Dropdown>
+            <Menu.Item
+              leftSection={<IconDatabaseImport size={16} />}
+              disabled={!data?.fullControl}
+              onClick={() => setImporting(true)}
+            >
+              Import to the site
+            </Menu.Item>
+            <Menu.Item
+              leftSection={<IconReplace size={16} />}
+              disabled={!device.online || !data?.fullControl}
+              onClick={() => setPlacing("replace")}
+            >
+              Replace a broken router
+            </Menu.Item>
+            <Menu.Item
+              leftSection={<IconMapPin size={16} />}
+              disabled={sites.length < 2}
+              onClick={() => setPlacing("move")}
+            >
+              Move to another site
+            </Menu.Item>
+            <Menu.Item
+              leftSection={<IconFileText size={16} />}
+              disabled={!device.online}
+              onClick={() => setShowingLog(true)}
+            >
+              System log
+            </Menu.Item>
+            <Menu.Item
+              leftSection={<IconRotate size={16} />}
+              disabled={!device.online}
+              onClick={() => setRestarting(true)}
+            >
+              Restart
+            </Menu.Item>
+            <Menu.Item
+              color="red"
+              leftSection={<IconTrash size={16} />}
+              onClick={() => setRemoving(true)}
+            >
+              Remove router
+            </Menu.Item>
+          </Menu.Dropdown>
+        </Menu>
+      </div>
       <Tabs
         className="router"
         value={active.id}
@@ -148,83 +240,6 @@ export function Router({
         orientation={wide ? "vertical" : "horizontal"}
       >
         <aside>
-          <div className="router-id">
-            <span className="router-icon" data-online={device.online}>
-              <RouterIcon device={device} size={26} />
-            </span>
-            <div className="router-name">
-              <Title order={1} size="lg" lineClamp={2}>
-                {nameOf(device)}
-              </Title>
-              <Text size="xs" c="dimmed" lineClamp={1}>
-                {device.model || "Unknown model"}
-              </Text>
-              <Group gap="xs">
-                <OnlineStatus device={device} />
-                <Exposed device={device} />
-                <SilentWifi device={device} />
-                {device.vulnerable && (
-                  <Vulnerable>{device.openwrtRelease}</Vulnerable>
-                )}
-              </Group>
-            </div>
-            <Menu position="bottom-end" width={220} shadow="md">
-              <Menu.Target>
-                <ActionIcon
-                  className="edits"
-                  variant="default"
-                  size="lg"
-                  aria-label="More"
-                >
-                  <IconDotsVertical size={18} />
-                </ActionIcon>
-              </Menu.Target>
-              <Menu.Dropdown>
-                <Menu.Item
-                  leftSection={<IconDatabaseImport size={16} />}
-                  disabled={!data?.fullControl}
-                  onClick={() => setImporting(true)}
-                >
-                  Import to the site
-                </Menu.Item>
-                <Menu.Item
-                  leftSection={<IconReplace size={16} />}
-                  disabled={!device.online || !data?.fullControl}
-                  onClick={() => setPlacing("replace")}
-                >
-                  Replace a broken router
-                </Menu.Item>
-                <Menu.Item
-                  leftSection={<IconMapPin size={16} />}
-                  disabled={sites.length < 2}
-                  onClick={() => setPlacing("move")}
-                >
-                  Move to another site
-                </Menu.Item>
-                <Menu.Item
-                  leftSection={<IconFileText size={16} />}
-                  disabled={!device.online}
-                  onClick={() => setShowingLog(true)}
-                >
-                  System log
-                </Menu.Item>
-                <Menu.Item
-                  leftSection={<IconRotate size={16} />}
-                  disabled={!device.online}
-                  onClick={() => setRestarting(true)}
-                >
-                  Restart
-                </Menu.Item>
-                <Menu.Item
-                  color="red"
-                  leftSection={<IconTrash size={16} />}
-                  onClick={() => setRemoving(true)}
-                >
-                  Remove router
-                </Menu.Item>
-              </Menu.Dropdown>
-            </Menu>
-          </div>
           <Tabs.List
             ref={list}
             className={wide ? "side-tabs" : "scroll-tabs"}

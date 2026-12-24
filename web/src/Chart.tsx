@@ -2,11 +2,13 @@ import {
   Group,
   SegmentedControl,
   SimpleGrid,
+  type SimpleGridProps,
   Text,
   Title,
 } from "@mantine/core";
 import {
   type CSSProperties,
+  type KeyboardEvent,
   type PointerEvent,
   type ReactNode,
   useId,
@@ -65,26 +67,44 @@ const COLORS = ["#1f80ff", "#a259ff", "#f5a524", "#17c3b2"];
 const WIDTH = 600;
 const HEIGHT = 120;
 
-/** Charts of the same time range, which can be changed. */
+/** Charts next to each other, with their parts in line. */
+export const Charts = ({
+  title,
+  cols = { base: 1, md: 2 },
+  children,
+}: {
+  title?: string;
+  cols?: SimpleGridProps["cols"];
+  children: ReactNode;
+}) => (
+  <div>
+    {title && (
+      <Title order={3} size="sm" c="dimmed" mb="xs">
+        {title}
+      </Title>
+    )}
+    <SimpleGrid cols={cols} spacing="xl" verticalSpacing={0}>
+      {children}
+    </SimpleGrid>
+  </div>
+);
+
+/** `Charts` of the same time range, which can be changed. */
 export function Measurements({
   title,
-  about,
   load,
   router,
   subject,
   loadedAt,
-  cols = { base: 1, md: 2 },
   children,
 }: {
   title: string;
-  about?: string;
   load: (hours: number) => Promise<Metrics>;
   /** Whose outages and events to show in the charts. */
   router?: bigint;
   /** What is loaded. Loads again if it changes. */
   subject: string | bigint;
   loadedAt?: Date;
-  cols?: number | { base: number; md: number };
   children: (data: Metrics, time: Time) => ReactNode;
 }) {
   const [hovered, setHovered] = useState<number>();
@@ -109,20 +129,27 @@ export function Measurements({
   );
   const outages = away?.outages ?? [];
   const online = away?.availability[0]?.share;
+  const start = Date.now() / 1000 - hours * 3600;
+  const about = [
+    outages.length > 0 &&
+      online !== undefined &&
+      `Online ${availability(online)} of the time. It was away where the charts are gray.`,
+    events.some((e) => Number(e.at) >= start) &&
+      "Dashed lines are changes, updates and restarts.",
+  ].filter(Boolean);
   return (
     <Section
       title={title}
-      about={
-        outages.length > 0 && online !== undefined
-          ? `Online ${availability(online)} of the time. It was away where the charts are gray.`
-          : about
-      }
+      about={about.join(" ")}
       action={
         <SegmentedControl
           size="xs"
           aria-label="Time range"
           value={String(hours)}
-          onChange={(value) => setHours(Number(value))}
+          onChange={(value) => {
+            setHours(Number(value));
+            setHovered(undefined);
+          }}
           data={RANGES.map(([value, label]) => ({
             value: String(value),
             label,
@@ -134,18 +161,16 @@ export function Measurements({
       {data?.series.length === 0 && (
         <Text c="dimmed">Nothing was measured in this time.</Text>
       )}
-      {data && data.series.length > 0 && (
-        <SimpleGrid cols={cols} spacing="xl" verticalSpacing="lg">
-          {children(data, {
-            step: data.step,
-            hours,
-            hovered,
-            setHovered,
-            outages,
-            events,
-          })}
-        </SimpleGrid>
-      )}
+      {data &&
+        data.series.length > 0 &&
+        children(data, {
+          step: data.step,
+          hours,
+          hovered,
+          setHovered,
+          outages,
+          events,
+        })}
     </Section>
   );
 }
@@ -326,7 +351,7 @@ export function Chart({
   const first = times[0] ?? end;
   const last = times.at(-1) ?? end;
 
-  function hover(event: PointerEvent<SVGSVGElement>) {
+  function hover(event: PointerEvent<HTMLElement>) {
     const box = event.currentTarget.getBoundingClientRect();
     const at = start + ((event.clientX - box.left) / box.width) * (end - start);
     // Where nothing was measured, the closest value says more than none.
@@ -336,6 +361,30 @@ export function Chart({
         last,
       ),
     );
+  }
+
+  /** The arrow keys go through the values. */
+  function move(event: KeyboardEvent) {
+    const i = times.indexOf(hovered ?? last);
+    const far = Math.ceil(times.length / 12);
+    const next = {
+      ArrowLeft: i - 1,
+      ArrowDown: i - 1,
+      ArrowRight: i + 1,
+      ArrowUp: i + 1,
+      PageDown: i - far,
+      PageUp: i + far,
+      Home: 0,
+      End: times.length - 1,
+    }[event.key];
+    if (event.key === "Escape" && hovered !== undefined) {
+      setHovered(undefined);
+      // It would close the dialog the chart is in.
+      event.stopPropagation();
+    }
+    if (next === undefined) return;
+    event.preventDefault();
+    setHovered(times[Math.min(Math.max(next, 0), times.length - 1)]);
   }
 
   const at = hovered ?? last;
@@ -355,42 +404,54 @@ export function Chart({
   const isCovered = (time: number) =>
     isDated &&
     Math.abs(part(time) - part(at)) < (hours > 24 || happened ? 0.4 : 0.15);
+  const shown = lines.map(({ label, points, highest }) => {
+    const value = points.get(at);
+    const text = value === undefined ? "–" : format(value);
+    const most = format(highest?.get(at) ?? value ?? 0);
+    return {
+      label,
+      text,
+      most: value !== undefined && most !== text ? ` up to ${most}` : "",
+    };
+  });
+  const moment = `${hours > 24 ? `${day(at)}, ` : ""}${clock(at)}${happened && ` · ${happened}`}`;
   return (
     <figure className="chart">
-      <Group justify="space-between" h={30}>
-        <Title order={3} size="sm">
-          {title}
-        </Title>
-        {children}
-      </Group>
-      {about && (
-        <Text size="xs" c="dimmed" mb={4}>
-          {about}
-        </Text>
-      )}
+      <figcaption>
+        <Group justify="space-between" mih={30} wrap="nowrap">
+          <Text size="sm" fw={600}>
+            {title}
+          </Text>
+          {children}
+        </Group>
+        {about && (
+          <Text size="xs" c="dimmed">
+            {about}
+          </Text>
+        )}
+      </figcaption>
       {times.length === 0 ? (
-        <Text c="dimmed" size="sm">
+        <Text className="chart-none" c="dimmed" size="sm">
           No data
         </Text>
       ) : (
         <>
-          <Group gap="0 var(--mantine-spacing-md)" mb="xs" className="number">
-            {lines.map(({ label, points, highest }, i) => {
-              const value = points.get(at);
-              const text = value === undefined ? "–" : format(value);
-              const most = format(highest?.get(at) ?? value ?? 0);
-              return (
-                <Text
-                  key={label}
-                  size="sm"
-                  className="chart-key"
-                  style={color(i)}
-                >
-                  {label} <strong>{text}</strong>
-                  {value !== undefined && most !== text && ` up to ${most}`}
-                </Text>
-              );
-            })}
+          <Group
+            gap="0 var(--mantine-spacing-md)"
+            style={{ alignContent: "flex-start" }}
+            className="number"
+          >
+            {shown.map(({ label, text, most }, i) => (
+              <Text
+                key={label}
+                size="sm"
+                className="chart-key"
+                style={color(i)}
+              >
+                {label} <strong>{text}</strong>
+                {most}
+              </Text>
+            ))}
           </Group>
           <div className="chart-plot">
             {marks.map((mark) => (
@@ -409,7 +470,13 @@ export function Chart({
                 style={{ left: `${part(time) * 100}%` }}
               >
                 {!isCovered(time) && (
-                  <span>{hours > 24 ? day(time) : clock(time)}</span>
+                  <span>
+                    {hours > 24
+                      ? day(time)
+                      : hours > 1
+                        ? hour(time)
+                        : clock(time)}
+                  </span>
                 )}
               </span>
             ))}
@@ -421,63 +488,89 @@ export function Chart({
                 No data
               </span>
             )}
-            <svg
-              viewBox={`0 0 ${WIDTH} ${HEIGHT}`}
-              preserveAspectRatio="none"
-              role="img"
-              aria-label={`${title}, last ${hours} hours, at most ${format(Math.max(...values))}`}
+            <div
+              className="chart-area"
+              role="slider"
+              tabIndex={0}
+              aria-label={`${title}, at most ${format(Math.max(...values))}`}
+              aria-valuemin={first}
+              aria-valuemax={last}
+              aria-valuenow={at}
+              aria-valuetext={`${moment}: ${shown.map((s) => `${s.label} ${s.text}${s.most}`).join(", ")}`}
+              onKeyDown={move}
               onPointerMove={hover}
-              onPointerDown={hover}
-              onPointerLeave={() => setHovered(undefined)}
+              onPointerDown={(event) => {
+                // So that a tap somewhere else ends it.
+                event.currentTarget.focus({
+                  preventScroll: true,
+                  focusVisible: false,
+                });
+                hover(event);
+              }}
+              onPointerLeave={(event) => {
+                // A finger covers the values, so they stay once it is gone.
+                if (event.pointerType !== "touch") setHovered(undefined);
+              }}
+              onBlur={() => setHovered(undefined)}
             >
-              {outages.map(({ startedAt, endedAt }) => {
-                const from = x(Math.max(Number(startedAt), start));
-                const to = x(Math.min(Number(endedAt ?? end), end));
-                // Short ones stay visible in a month.
-                return (
-                  <rect
-                    key={startedAt}
-                    className="chart-outage"
-                    x={from}
-                    width={Math.max(to - from, 1.5)}
-                    height={HEIGHT}
-                  />
-                );
-              })}
-              {lines.map((l, i) => (
-                <g key={l.label} style={color(i)}>
-                  <linearGradient id={`${id}-${i}`} x2="0" y2="1">
-                    <stop
-                      offset="0"
-                      stopColor="var(--color)"
-                      stopOpacity=".3"
+              <svg
+                viewBox={`0 0 ${WIDTH} ${HEIGHT}`}
+                preserveAspectRatio="none"
+                aria-hidden="true"
+              >
+                {outages.map(({ startedAt, endedAt }) => {
+                  const from = x(Math.max(Number(startedAt), start));
+                  const to = x(Math.min(Number(endedAt ?? end), end));
+                  // Short ones stay visible in a month.
+                  return (
+                    <rect
+                      key={startedAt}
+                      className="chart-outage"
+                      x={from}
+                      width={Math.max(to - from, 1.5)}
+                      height={HEIGHT}
                     />
-                    <stop offset="1" stopColor="var(--color)" stopOpacity="0" />
-                  </linearGradient>
-                  {/* Several on top of each other only make mud. */}
-                  {lines.length === 1 && (
-                    <path fill={`url(#${id}-${i})`} d={path(l, true)} />
-                  )}
-                  {(l.highest?.size ?? 0) > 0 && (
-                    <path className="chart-band" d={band(l)} />
-                  )}
-                  <path className="chart-line" d={path(l)} />
-                </g>
-              ))}
-              {events
-                .filter((e) => Number(e.at) >= start)
-                .map((e) => (
-                  <line
-                    key={e.id}
-                    className="chart-event"
-                    x1={x(Number(e.at))}
-                    x2={x(Number(e.at))}
-                    y1={0}
-                    y2={HEIGHT}
-                  />
+                  );
+                })}
+                {lines.map((l, i) => (
+                  <g key={l.label} style={color(i)}>
+                    <linearGradient id={`${id}-${i}`} x2="0" y2="1">
+                      <stop
+                        offset="0"
+                        stopColor="var(--color)"
+                        stopOpacity=".3"
+                      />
+                      <stop
+                        offset="1"
+                        stopColor="var(--color)"
+                        stopOpacity="0"
+                      />
+                    </linearGradient>
+                    {/* Several on top of each other only make mud. */}
+                    {lines.length === 1 && (
+                      <path fill={`url(#${id}-${i})`} d={path(l, true)} />
+                    )}
+                    {(l.highest?.size ?? 0) > 0 && (
+                      <path className="chart-band" d={band(l)} />
+                    )}
+                    <path className="chart-line" d={path(l)} />
+                  </g>
                 ))}
-              {isDated && <line x1={x(at)} x2={x(at)} y1={0} y2={HEIGHT} />}
-            </svg>
+                {events
+                  .filter((e) => Number(e.at) >= start)
+                  .map((e) => (
+                    <line
+                      key={e.id}
+                      className="chart-event"
+                      x1={x(Number(e.at))}
+                      x2={x(Number(e.at))}
+                      y1={0}
+                      y2={HEIGHT}
+                    />
+                  ))}
+                {isDated && <line x1={x(at)} x2={x(at)} y1={0} y2={HEIGHT} />}
+              </svg>
+            </div>
             {isDated && (
               <span
                 className="chart-at"
@@ -487,9 +580,7 @@ export function Chart({
                   transform: `translateX(-${part(at) * 100}%)`,
                 }}
               >
-                {hours > 24 && `${day(at)}, `}
-                {clock(at)}
-                {happened && ` · ${happened}`}
+                {moment}
               </span>
             )}
           </div>
@@ -501,6 +592,9 @@ export function Chart({
 
 const clock = (time: number) =>
   new Date(time * 1000).toLocaleTimeString([], { timeStyle: "short" });
+
+const hour = (time: number) =>
+  new Date(time * 1000).toLocaleTimeString([], { hour: "numeric" });
 
 const day = (time: number) =>
   new Date(time * 1000).toLocaleDateString([], {

@@ -238,7 +238,19 @@ function Portal({
   );
   // They are on the page of the sites.
   const section = view.page === "blueprints" ? "sites" : view.page;
-  const title = `${count}${PAGES.find((p) => p.page === section)?.title} · ${NAME}`;
+  const router = [
+    ...(overview?.devices ?? []),
+    ...(overview?.archived ?? []),
+  ].find((d) => d.id === view.id);
+  const named = {
+    sites: overview?.sites,
+    blueprints: overview?.blueprints,
+  }[view.page as string];
+  const subject =
+    view.page === "routers"
+      ? router && (router.hostname.trim() || "Unnamed router")
+      : named?.find((s) => s.id === view.id)?.name;
+  const title = `${count}${subject ?? PAGES.find((p) => p.page === section)?.title} · ${NAME}`;
   useEffect(() => {
     document.title = title;
     return () => {
@@ -445,7 +457,7 @@ function Portal({
           ))}
         </AppShell.Footer>
 
-        <AppShell.Main>
+        <AppShell.Main className="shell-main">
           <Stack gap="md" maw={1440} mx="auto">
             {loadedAt && loadError && (
               <Alert
@@ -559,6 +571,7 @@ const Badged = ({
       </>
     }
     size={16}
+    offset={{ x: -2, y: 3 }}
     color="orange"
     disabled={count === 0}
   >
@@ -624,6 +637,7 @@ function Account({
       <Menu.Target>{children}</Menu.Target>
       <Menu.Dropdown>
         <Menu.Label>{session.user}</Menu.Label>
+        {session.orgs.length > 1 && <Menu.Divider />}
         {session.orgs.length > 1 &&
           session.orgs.map((o) => (
             <Menu.Item
@@ -638,6 +652,7 @@ function Account({
         <SegmentedControl
           fullWidth
           size="xs"
+          m={6}
           aria-label="Colors"
           value={colorScheme}
           onChange={(value) => setColorScheme(value as typeof colorScheme)}

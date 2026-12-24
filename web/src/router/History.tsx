@@ -8,6 +8,7 @@ import {
 import type { Act } from "../App";
 import * as api from "../api";
 import { Events } from "../Events";
+import { dateTime } from "../format";
 import { Changes, Notes } from "../Review";
 import {
   Actions,
@@ -25,7 +26,8 @@ const STATES: Record<RevisionState, [string, string]> = {
   [RevisionState.UNSPECIFIED]: ["gray", "Unknown"],
   [RevisionState.QUEUED]: ["gray", "Waiting"],
   [RevisionState.SENT]: ["blue", "Applying…"],
-  [RevisionState.APPLIED]: ["green", "Applied"],
+  // The one in use is green.
+  [RevisionState.APPLIED]: ["gray", "Applied"],
   [RevisionState.FAILED]: ["red", "Failed"],
   [RevisionState.CANCELLED]: ["gray", "Cancelled"],
   [RevisionState.SUPERSEDED]: ["gray", "Replaced"],
@@ -64,12 +66,7 @@ export function History({
           id={(s) => s.number}
           title="Applied"
           name={({ revision }) =>
-            revision
-              ? new Date(Number(revision.createdAt) * 1000).toLocaleString([], {
-                  dateStyle: "medium",
-                  timeStyle: "short",
-                })
-              : "Before the first change"
+            revision ? dateTime(revision.createdAt) : "Before the first change"
           }
           columns={[
             {
@@ -78,11 +75,16 @@ export function History({
                 if (!revision) return "";
                 const [color, label] = STATES[revision.state];
                 return (
-                  <Status color={color}>
+                  <Status color={revision === current ? "green" : color}>
                     {revision === current ? "On the router" : label}
                   </Status>
                 );
               },
+            },
+            // What the events call it.
+            {
+              title: "Revision",
+              cell: ({ revision }) => revision && String(revision.number),
             },
             { title: "By", cell: ({ revision }) => revision?.author },
             { title: "Note", cell: ({ revision }) => revision?.reason },

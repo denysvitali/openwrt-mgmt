@@ -5,21 +5,20 @@ import {
   Center,
   EmptyState,
   Group,
-  NativeSelect,
   Stack,
   Text,
-  TextInput,
   Tooltip,
+  VisuallyHidden,
 } from "@mantine/core";
+import { useMediaQuery } from "@mantine/hooks";
 import {
   IconAccessPoint,
   IconAlertTriangle,
   IconMapPin,
   IconPlus,
   IconRouter,
-  IconSearch,
 } from "@tabler/icons-react";
-import { type ReactNode, useRef, useState } from "react";
+import { type ReactNode, useState } from "react";
 import {
   AgentUpdate,
   ConfigState,
@@ -38,34 +37,34 @@ import { ConfigBadge, needsReview } from "./Review";
 import {
   ErrorNotice,
   type Filter,
-  Filters,
   FormDialog,
   Header,
   Key,
   List,
+  NoMatches,
   nameOf,
   Section,
   Share,
   Stat,
   Stats,
   Status,
+  Toolbar,
   useAction,
+  useFilters,
 } from "./ui";
-import { setParams, useView } from "./view";
 
 /** In a way that hardly anyone wants. Port forwards alone are fine. */
-function isExposed({ openings }: Device) {
+export function isExposed({ openings }: Device) {
   return openings.some((o) => o.kind === OpeningKind.RISKY);
 }
 
-const ALL: Filter<Device> = { label: "All", test: () => true };
-const FILTERS = [
-  ALL,
-  { label: "Online", test: (d: Device) => d.online },
-  { label: "Offline", test: (d: Device) => !d.online },
+const FILTERS: Filter<Device>[] = [
+  { label: "All", test: () => true },
+  { label: "Online", test: (d) => d.online },
+  { label: "Offline", test: (d) => !d.online },
   { label: "To review", test: needsReview },
   { label: "Open to the internet", test: isExposed },
-  { label: "Needs update", test: (d: Device) => d.vulnerable },
+  { label: "Needs update", test: (d) => d.vulnerable },
 ];
 
 function matches(device: Device, search: string) {
@@ -88,16 +87,13 @@ export function Devices({
   act: Act;
   onAddRouter: () => void;
 }) {
-  const { params } = useView();
-  const filter = FILTERS.find((f) => f.label === params.get("filter")) ?? ALL;
-  const search = params.get("search") ?? "";
+  const { filter, search, site: siteId } = useFilters(FILTERS);
   // An id, so the dialog goes away with its router, whoever removed it.
   const [rejecting, setRejecting] = useState<bigint>();
-  const searchInput = useRef<HTMLInputElement>(null);
 
   const pending = devices.filter((d) => !d.approved);
   const approved = devices.filter((d) => d.approved);
-  const site = sites.find((s) => String(s.id) === params.get("site"));
+  const site = sites.find((s) => String(s.id) === siteId);
   const found = approved.filter(
     (d) => (!site || d.siteId === site.id) && matches(d, search),
   );
@@ -116,8 +112,6 @@ export function Devices({
   return (
     <>
       <Header title="Routers">{devices.length > 0 && add}</Header>
-
-      {approved.length > 0 && <Totals devices={approved} />}
 
       {pending.length > 0 && (
         <Section
@@ -154,6 +148,8 @@ export function Devices({
         </Section>
       )}
 
+      {approved.length > 0 && <Totals devices={approved} />}
+
       {devices.length === 0 && (
         <Card>
           <EmptyState
@@ -180,62 +176,19 @@ export function Devices({
 
       {approved.length > 0 && (
         <>
-          <Stack gap="sm">
-            <Group gap="sm">
-              <TextInput
-                ref={searchInput}
-                type="search"
-                flex="1 1 200px"
-                leftSection={<IconSearch size={18} />}
-                aria-label="Search by name, model, key or target"
-                placeholder="Search routers"
-                value={search}
-                onChange={(event) => setParams({ search: event.target.value })}
-              />
-              {sites.length > 1 && (
-                <NativeSelect
-                  aria-label="Site"
-                  value={String(site?.id ?? "")}
-                  onChange={(event) => setParams({ site: event.target.value })}
-                  data={[
-                    { value: "", label: "All sites" },
-                    ...sites.map((s) => ({
-                      value: String(s.id),
-                      label: s.name,
-                    })),
-                  ]}
-                />
-              )}
-            </Group>
-            <Filters
-              filters={FILTERS}
-              items={found}
-              chosen={filter}
-              onChange={({ label }) =>
-                setParams({ filter: label === ALL.label ? "" : label })
-              }
-            />
-          </Stack>
+          <Toolbar
+            what="routers"
+            by="name, model, key or target"
+            sites={sites}
+            filters={FILTERS}
+            items={found}
+          />
           {shown.length > 0 ? (
             <Card padding={0}>
               <RouterList devices={shown} />
             </Card>
           ) : (
-            <Card>
-              <EmptyState icon={<IconSearch />} title="No matching routers">
-                <EmptyState.Actions>
-                  <Button
-                    variant="default"
-                    onClick={() => {
-                      setParams({ filter: "", search: "", site: "" });
-                      searchInput.current?.focus();
-                    }}
-                  >
-                    Clear filters
-                  </Button>
-                </EmptyState.Actions>
-              </EmptyState>
-            </Card>
+            <NoMatches what="routers" />
           )}
         </>
       )}
@@ -263,7 +216,17 @@ function Totals({ devices }: { devices: Device[] }) {
   ) => devices.reduce((n, d) => n + ((d.summary && value(d.summary)) ?? 0), 0);
   return (
     <Stats>
-      <Stat label="Online" value={online} about={`of ${devices.length}`} />
+      <Stat
+        label="Online"
+        value={online}
+        about={
+          online < devices.length ? (
+            <Status color="red">{devices.length - online} offline</Status>
+          ) : (
+            `of ${devices.length}`
+          )
+        }
+      />
       <Stat label="Wi-Fi clients" value={sum(devices, (s) => s.wifiClients)} />
       {gateways.length > 0 && (
         <>
@@ -381,105 +344,133 @@ export function urgency(device: Device) {
     : 2;
 }
 
-export const RouterList = ({
+/** Small screens only show how much is used from here on. */
+const SCARCE = 0.9;
+
+export function RouterList({
   devices,
   inSite,
 }: {
   devices: Device[];
   /** On the page of their site. */
   inSite?: boolean;
-}) => (
-  <List
-    items={[...devices].sort((a, b) => urgency(a) - urgency(b))}
-    order="What needs attention"
-    id={(d) => d.id}
-    title="Name"
-    name={nameOf}
-    href={(d) => `#routers/${d.id}`}
-    icon={(d) => <RouterIcon device={d} />}
-    badge={(d) => (
-      <>
-        {d.agentUpdate !== AgentUpdate.MANUAL && <ConfigBadge device={d} />}
-        <AgentBadge device={d} />
-        <OpenwrtBadge device={d} />
-      </>
-    )}
-    columns={[
-      {
-        title: "Status",
-        cell: (d) => (
-          <Stack gap={0} align="flex-start">
-            <OnlineStatus device={d} />
-            <Exposed device={d} />
-            <SilentWifi device={d} />
-          </Stack>
-        ),
-        by: (d) => (d.online ? 0 : 1 + d.secondsSinceSeen),
-        descending: true,
-      },
-      { title: "Model", cell: (d) => d.model, by: (d) => d.model },
-      ...(inSite
-        ? []
-        : [
-            {
-              title: "Site",
-              cell: (d: Device) => d.site,
-              by: (d: Device) => d.site,
-            },
-          ]),
-      {
-        title: "Processor",
-        cell: ({ summary }) =>
-          summary?.cpu !== undefined && (
-            <Used label="Processor" value={summary.cpu} />
+}) {
+  // Between a phone and a large screen, names and warnings need its room.
+  const narrow = useMediaQuery(
+    "(min-width: 48em) and (max-width: 75em)",
+    false,
+    {
+      getInitialValueInEffect: false,
+    },
+  );
+  return (
+    <List
+      items={[...devices].sort((a, b) => urgency(a) - urgency(b))}
+      order="What needs attention"
+      id={(d) => d.id}
+      title="Name"
+      name={nameOf}
+      href={(d) => `#routers/${d.id}`}
+      icon={(d) => <RouterIcon device={d} />}
+      badge={(d) => (
+        <>
+          {d.agentUpdate !== AgentUpdate.MANUAL && <ConfigBadge device={d} />}
+          <AgentBadge device={d} />
+          <OpenwrtBadge device={d} />
+        </>
+      )}
+      columns={[
+        {
+          title: "Status",
+          cell: (d) => (
+            <div className="router-status">
+              <OnlineStatus device={d} />
+              <Exposed device={d} />
+              <SilentWifi device={d} />
+            </div>
           ),
-        by: ({ summary }) => summary?.cpu,
-        descending: true,
-      },
-      {
-        title: "Memory",
-        cell: ({ summary }) =>
-          summary && (
-            <Used
-              label="Memory"
-              value={summary.memoryUsed / summary.memoryTotal}
-            />
-          ),
-        by: ({ summary }) =>
-          summary && summary.memoryUsed / summary.memoryTotal,
-        descending: true,
-      },
-      {
-        title: "Clients",
-        cell: ({ summary }) => summary?.wifiClients,
-        by: ({ summary }) => summary?.wifiClients,
-        descending: true,
-      },
-      {
-        title: "Traffic",
-        cell: (d) => {
-          const [down, up] = rates(d);
-          return down !== undefined && downUp(bitRate(down), bitRate(up ?? 0));
+          by: (d) => (d.online ? 0 : 1 + d.secondsSinceSeen),
+          descending: true,
         },
-        by: (d) => {
-          const [down, up] = rates(d);
-          return down !== undefined ? down + (up ?? 0) : undefined;
+        ...(narrow
+          ? []
+          : [
+              {
+                title: "Model",
+                cell: (d: Device) => d.model,
+                by: (d: Device) => d.model,
+                minor: true,
+              },
+            ]),
+        ...(inSite
+          ? []
+          : [
+              {
+                title: "Site",
+                cell: (d: Device) => d.site,
+                by: (d: Device) => d.site,
+              },
+            ]),
+        {
+          title: "Processor",
+          cell: ({ summary }) =>
+            summary?.cpu !== undefined && (
+              <Used label="Processor" value={summary.cpu} />
+            ),
+          by: ({ summary }) => summary?.cpu,
+          minor: ({ summary }) => (summary?.cpu ?? 0) <= SCARCE,
+          descending: true,
         },
-        descending: true,
-      },
-      {
-        title: "OpenWrt",
-        cell: (d) =>
-          d.vulnerable ? (
-            <Vulnerable>{d.openwrtRelease}</Vulnerable>
-          ) : (
-            d.openwrtRelease
-          ),
-        by: (d) => d.openwrtRelease,
-      },
-    ]}
-  />
-);
+        {
+          title: "Memory",
+          cell: ({ summary }) =>
+            summary && (
+              <Used
+                label="Memory"
+                value={summary.memoryUsed / summary.memoryTotal}
+              />
+            ),
+          by: ({ summary }) =>
+            summary && summary.memoryUsed / summary.memoryTotal,
+          minor: ({ summary }) =>
+            !summary || summary.memoryUsed / summary.memoryTotal <= SCARCE,
+          descending: true,
+        },
+        {
+          title: "Clients",
+          cell: ({ summary }) => summary?.wifiClients,
+          by: ({ summary }) => summary?.wifiClients,
+          descending: true,
+        },
+        {
+          title: "Traffic",
+          cell: (d) => {
+            const [down, up] = rates(d);
+            return (
+              down !== undefined && downUp(bitRate(down), bitRate(up ?? 0))
+            );
+          },
+          by: (d) => {
+            const [down, up] = rates(d);
+            return down !== undefined ? down + (up ?? 0) : undefined;
+          },
+          descending: true,
+        },
+        {
+          title: "OpenWrt",
+          cell: (d) =>
+            d.vulnerable ? (
+              <Vulnerable>{d.openwrtRelease}</Vulnerable>
+            ) : (
+              d.openwrtRelease
+            ),
+          by: (d) => d.openwrtRelease,
+          minor: (d) => !d.vulnerable,
+        },
+      ]}
+    />
+  );
+}
 
 const Used = ({ label, value }: { label: string; value: number }) => (
   <span className="used">
@@ -488,14 +479,24 @@ const Used = ({ label, value }: { label: string; value: number }) => (
   </span>
 );
 
+/** A button, as fingers and keyboards only reach the reason through one. */
 export const Vulnerable = ({ children }: { children: ReactNode }) => (
   <Tooltip
-    label="Has a security hole in the web interface. Update OpenWrt to 25.12.7."
+    label="Has a security hole in the web interface. Update OpenWrt to 25.12.7 or newer."
     multiline
     maw={260}
+    events={{ hover: true, focus: true, touch: true }}
   >
-    <Badge color="orange" leftSection={<IconAlertTriangle size={12} />}>
+    <Badge
+      component="button"
+      type="button"
+      color="orange"
+      miw="max-content"
+      style={{ cursor: "help" }}
+      leftSection={<IconAlertTriangle size={12} />}
+    >
       {children}
+      <VisuallyHidden> has a security hole</VisuallyHidden>
     </Badge>
   </Tooltip>
 );

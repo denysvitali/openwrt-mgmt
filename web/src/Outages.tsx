@@ -1,15 +1,15 @@
-import { Anchor, Text } from "@mantine/core";
+import { Anchor, Button, Group, Text } from "@mantine/core";
+import { useState } from "react";
 import {
   type Device,
   type Outage,
   OutageCause,
 } from "../gen/openwrt_mgmt/portal/v1/portal_pb";
 import * as api from "./api";
-import { availability, duration } from "./format";
+import { availability, dateTime, duration } from "./format";
 import {
   type Column,
   ErrorNotice,
-  Facts,
   List,
   nameOf,
   Section,
@@ -18,6 +18,8 @@ import {
 } from "./ui";
 
 const DAYS = 30;
+/** The worst of them. The rest is shown on demand. */
+const SHARES = 8;
 const CAUSES: Record<OutageCause, string> = {
   [OutageCause.UNSPECIFIED]: "Unknown",
   [OutageCause.POWER]: "No power, or it restarted",
@@ -43,12 +45,19 @@ export function Outages({
     () => api.outages(of, DAYS * 24),
     [of, minute],
   );
+  const [all, setAll] = useState(false);
   const single = devices.length === 1;
   const name = (id: bigint) => {
     const device = devices.find((d) => d.id === id);
     return device ? nameOf(device) : "Former router";
   };
-  const shares = data?.availability.filter((a) => a.share < 1) ?? [];
+  const shares = (data?.availability.filter((a) => a.share < 1) ?? []).sort(
+    (a, b) => a.share - b.share,
+  );
+  // What is still going on comes first, then the newest.
+  const outages = (data?.outages ?? []).toSorted(
+    (a, b) => Number(b.endedAt === undefined) - Number(a.endedAt === undefined),
+  );
   const router: Column<Outage> = {
     title: "Router",
     cell: (o) => (
@@ -64,29 +73,48 @@ export function Outages({
     >
       {error && <ErrorNotice>{error}</ErrorNotice>}
       {data?.outages.length === 0 && <Text c="dimmed">There were none.</Text>}
-      <Facts
-        facts={shares.map(({ deviceId, share }) => [
-          single ? "Online" : `${name(deviceId)} online`,
-          availability(share),
-        ])}
-      />
+      {shares.length > 0 && (
+        <Group gap="6px 20px">
+          <Text size="sm" c="dimmed">
+            Online
+          </Text>
+          {(all ? shares : shares.slice(0, SHARES)).map(
+            ({ deviceId, share }) => (
+              <Status
+                key={deviceId}
+                color={share < 0.95 ? "red" : share < 0.99 ? "orange" : "green"}
+              >
+                {!single && <span>{name(deviceId)}</span>}
+                <strong className="number">{availability(share)}</strong>
+              </Status>
+            ),
+          )}
+          {!all && shares.length > SHARES && (
+            <Button
+              variant="subtle"
+              size="compact-sm"
+              onClick={() => setAll(true)}
+            >
+              {shares.length - SHARES} more
+            </Button>
+          )}
+        </Group>
+      )}
       <List
-        items={data?.outages ?? []}
+        items={outages}
         id={(o) => `${o.deviceId} ${o.startedAt}`}
         title="Since"
-        name={(o) =>
-          new Date(Number(o.startedAt) * 1000).toLocaleString([], {
-            dateStyle: "medium",
-            timeStyle: "short",
-          })
-        }
+        name={(o) => dateTime(o.startedAt)}
         columns={[
           ...(single ? [] : [router]),
           {
             title: "Lasted",
             cell: ({ startedAt, endedAt }) =>
               endedAt === undefined ? (
-                <Status color="red">Still away</Status>
+                <Status color="red">
+                  Still away,{" "}
+                  {duration(Math.max(0, Date.now() / 1000 - Number(startedAt)))}
+                </Status>
               ) : (
                 duration(Number(endedAt - startedAt))
               ),

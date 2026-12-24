@@ -26,10 +26,10 @@ export const installCommand = (version: string) =>
 
 const BADGES = {
   [AgentUpdate.UNSPECIFIED]: undefined,
-  [AgentUpdate.AVAILABLE]: ["blue", "Agent update available"],
+  [AgentUpdate.AVAILABLE]: ["blue", "Agent update"],
   [AgentUpdate.MANUAL]: ["orange", "Update the agent"],
   [AgentUpdate.REQUESTED]: ["gray", "Agent update waiting"],
-  [AgentUpdate.RUNNING]: ["blue", "Updating the agent…"],
+  [AgentUpdate.RUNNING]: ["blue", "Updating agent…"],
   [AgentUpdate.FAILED]: ["red", "Agent update failed"],
   [AgentUpdate.SILENT]: ["red", "Did not come back after the update"],
 };

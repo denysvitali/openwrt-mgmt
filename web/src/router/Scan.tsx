@@ -38,6 +38,7 @@ export function Scan({
       </Text>
       <Button
         className="edits"
+        style={{ alignSelf: "flex-start" }}
         variant={found ? "default" : "filled"}
         loading={busy}
         onClick={() => run(async () => setFound(await api.scan(device.id)))}
@@ -93,9 +94,11 @@ export function Scan({
                 {
                   title: "From",
                   cell: (n) =>
-                    found?.routers[n.bssid] !== undefined
-                      ? "This site"
-                      : n.bssid,
+                    found?.routers[n.bssid] !== undefined ? (
+                      <Status color="green">This site</Status>
+                    ) : (
+                      n.bssid
+                    ),
                 },
                 {
                   title: "Clients",
@@ -108,7 +111,7 @@ export function Scan({
                 },
                 {
                   title: "Security",
-                  cell: (n) => (n.encrypted ? "Yes" : "Open"),
+                  cell: (n) => (n.encrypted ? "Encrypted" : "Open"),
                 },
               ]}
             />

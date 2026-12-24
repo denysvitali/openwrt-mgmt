@@ -6,6 +6,7 @@ import {
   Chip,
   CopyButton,
   Drawer,
+  EmptyState,
   Group,
   Code as Inline,
   Modal,
@@ -15,6 +16,7 @@ import {
   type SimpleGridProps,
   Stack,
   Text,
+  TextInput,
   Title,
   VisuallyHidden,
 } from "@mantine/core";
@@ -25,12 +27,15 @@ import {
   IconArrowsSort,
   IconArrowUp,
   IconCheck,
+  IconChevronLeft,
   IconCopy,
+  IconSearch,
   IconTrash,
 } from "@tabler/icons-react";
 import {
   type CSSProperties,
   createContext,
+  Fragment,
   type ReactNode,
   type SubmitEvent,
   useCallback,
@@ -39,7 +44,7 @@ import {
   useRef,
   useState,
 } from "react";
-import type { Device } from "../gen/openwrt_mgmt/portal/v1/portal_pb";
+import type { Device, Site } from "../gen/openwrt_mgmt/portal/v1/portal_pb";
 import type { Act } from "./App";
 import { useBackButton } from "./back";
 import { type Sortable, sorted } from "./sort";
@@ -96,7 +101,7 @@ export function Dialog({
   };
   if (kind === "side" || (mobile && kind === "wide"))
     return <Drawer {...common} position="right" size={mobile ? "100%" : 420} />;
-  return <Modal {...common} centered size={kind === "wide" ? "xl" : "md"} />;
+  return <Modal {...common} centered size={kind === "wide" ? 840 : "md"} />;
 }
 
 /** The buttons at the end of a dialog. */
@@ -170,7 +175,9 @@ export function FormDialog({
           {children}
           {error && <ErrorNotice>{error}</ErrorNotice>}
           {asking ? (
-            <Actions>
+            // The key keeps React from turning "Keep editing" into the button
+            // that saves, which the browser would then still press.
+            <Actions key="asking">
               <Text role="alert" size="sm" fw={600} w="100%">
                 Discard changes?
               </Text>
@@ -320,7 +327,13 @@ export function Header({
   children?: ReactNode;
 }) {
   return (
-    <Group justify="space-between" align="flex-start" gap="sm" wrap="nowrap">
+    <Group
+      className="page-head"
+      justify="space-between"
+      align={about || back ? "flex-start" : "center"}
+      gap="sm"
+      wrap="nowrap"
+    >
       <div style={{ minWidth: 0 }}>
         {back && (
           <Text
@@ -328,9 +341,10 @@ export function Header({
             href={back.href}
             size="sm"
             c="dimmed"
-            style={{ textDecoration: "none" }}
+            className="back"
           >
-            ‹ {back.label}
+            <IconChevronLeft size={16} />
+            {back.label}
           </Text>
         )}
         <Title order={1} size="xl">
@@ -362,19 +376,19 @@ export function Section({
   return (
     <Card component="section" className="section">
       <Stack gap="sm">
-        <Group justify="space-between" align="flex-start" gap="sm">
-          <div style={{ flex: "1 1 170px" }}>
-            <Title order={2} size="md">
+        <div>
+          <Group className="section-head" justify="space-between" gap="xs">
+            <Title order={2} size="md" flex="1 1 120px">
               {title}
             </Title>
-            {about && (
-              <Text c="dimmed" size="sm">
-                {about}
-              </Text>
-            )}
-          </div>
-          {action}
-        </Group>
+            {action}
+          </Group>
+          {about && (
+            <Text c="dimmed" size="sm" maw={720}>
+              {about}
+            </Text>
+          )}
+        </div>
         {children}
       </Stack>
     </Card>
@@ -385,12 +399,15 @@ export type Column<T> = {
   title: string;
   cell: (item: T) => ReactNode;
   /** Left out on small screens, unless the list is sorted by it. */
-  minor?: boolean;
+  minor?: boolean | ((item: T) => boolean);
   /** Lets people sort by this. */
   by?: (item: T) => Sortable;
   /** The highest first. */
   descending?: boolean;
 };
+
+/** Browsers forget what a table is once CSS turns it into something else. */
+const role = (role: string) => ({ role });
 
 /** More rows make the page slow, as it changes every few seconds. */
 const ROWS = 100;
@@ -413,6 +430,7 @@ export function List<T>({
   onOpen,
   removed,
   order,
+  group,
   loadMore,
 }: {
   items: T[];
@@ -434,6 +452,8 @@ export function List<T>({
   removed?: (item: T) => boolean;
   /** What the order of `items` is called, if people can choose another one. */
   order?: string;
+  /** Items with the same one are next to each other, below it. */
+  group?: (item: T) => string;
   /** Gets the next items, unless these are all. */
   loadMore?: () => void;
 }) {
@@ -492,9 +512,9 @@ export function List<T>({
           ]}
         />
       )}
-      <table className="list">
-        <thead>
-          <tr>
+      <table className="list" {...role("table")}>
+        <thead {...role("rowgroup")}>
+          <tr {...role("row")}>
             {heading(title)}
             {columns.map((c) => heading(c.title))}
             {actions && (
@@ -504,65 +524,88 @@ export function List<T>({
             )}
           </tr>
         </thead>
-        <tbody>
-          {all.slice(0, rows).map((item) => {
+        <tbody {...role("rowgroup")}>
+          {all.slice(0, rows).map((item, i) => {
             const text = name(item);
             const show = onShow && (() => onShow(item));
             const open = show ?? (canEdit ? onOpen?.(item) : undefined);
             return (
-              // The name does the same for keyboards and screen readers.
-              <tr
-                key={id(item)}
-                data-removed={removed?.(item) || undefined}
-                data-open={href || open ? true : undefined}
-                onClick={(event) => {
-                  // Links and buttons in it do their own thing.
-                  if (
-                    (event.target as Element).closest("a, button, label, input")
-                  )
-                    return;
-                  if (href) location.hash = href(item);
-                  else open?.();
-                }}
-              >
-                <td className="list-name">
-                  <div>
-                    <div className="list-title">
-                      {icon && <span className="list-icon">{icon(item)}</span>}
-                      {href ? (
-                        <a href={href(item)}>{text}</a>
-                      ) : open ? (
-                        <button
-                          type="button"
-                          aria-label={show ? undefined : `Edit ${text}`}
-                          onClick={open}
-                        >
-                          {text}
-                        </button>
-                      ) : (
-                        <span className="list-text">{text}</span>
-                      )}
+              <Fragment key={id(item)}>
+                {group &&
+                  group(item) !== (i ? group(all[i - 1] as T) : undefined) && (
+                    <tr className="list-group" {...role("row")}>
+                      <th
+                        {...role("rowheader")}
+                        scope="rowgroup"
+                        colSpan={columns.length + (actions ? 2 : 1)}
+                      >
+                        {group(item)}
+                      </th>
+                    </tr>
+                  )}
+                {/* The name does the same for keyboards and screen readers. */}
+                <tr
+                  {...role("row")}
+                  data-removed={removed?.(item) || undefined}
+                  data-open={href || open ? true : undefined}
+                  onClick={(event) => {
+                    // Links and buttons in it do their own thing.
+                    if (
+                      (event.target as Element).closest(
+                        "a, button, label, input",
+                      )
+                    )
+                      return;
+                    if (href) location.hash = href(item);
+                    else open?.();
+                  }}
+                >
+                  <td className="list-name" {...role("rowheader")}>
+                    <div>
+                      <div className="list-title">
+                        {icon && (
+                          <span className="list-icon">{icon(item)}</span>
+                        )}
+                        {href ? (
+                          <a href={href(item)}>{text}</a>
+                        ) : open ? (
+                          <button
+                            type="button"
+                            aria-label={show ? undefined : `Edit ${text}`}
+                            onClick={open}
+                          >
+                            {text}
+                          </button>
+                        ) : (
+                          <span className="list-text">{text}</span>
+                        )}
+                      </div>
+                      {badge?.(item)}
                     </div>
-                    {badge?.(item)}
-                  </div>
-                </td>
-                {columns.map((c) => (
-                  <td
-                    key={c.title}
-                    data-label={c.title}
-                    data-minor={
-                      (c.minor && c.title !== sort?.title) || undefined
-                    }
-                  >
-                    {c.cell(item)}
                   </td>
-                ))}
-                {actions && (
-                  <td className="list-actions">
-                    <div>{actions(item)}</div>
-                  </td>
-                )}
-              </tr>
+                  {columns.map((c) => (
+                    <td
+                      {...role("cell")}
+                      key={c.title}
+                      data-label={c.title}
+                      data-minor={
+                        ((typeof c.minor === "function"
+                          ? c.minor(item)
+                          : c.minor) &&
+                          c.title !== sort?.title) ||
+                        undefined
+                      }
+                    >
+                      {c.cell(item)}
+                    </td>
+                  ))}
+                  {actions && (
+                    <td className="list-actions" {...role("cell")}>
+                      <div>{actions(item)}</div>
+                    </td>
+                  )}
+                </tr>
+              </Fragment>
             );
           })}
         </tbody>
@@ -613,7 +656,7 @@ export function Filters<T>({
         if (filter) onChange(filter);
       }}
     >
-      <Group gap={4}>
+      <Group gap={4} className="filters">
         {filters.map((filter, i) => {
           const count = items.filter(filter.test).length;
           // The rest would only be noise.
@@ -625,7 +668,8 @@ export function Filters<T>({
               size="sm"
               variant="light"
             >
-              {filter.label} {count}
+              {filter.label}
+              <span className="number">{count}</span>
             </Chip>
           );
         })}
@@ -633,6 +677,91 @@ export function Filters<T>({
     </Chip.Group>
   );
 }
+
+/** What a page with a long list shows of it. All of it is in the URL. */
+export function useFilters<T>(filters: Filter<T>[]) {
+  const { params } = useView();
+  return {
+    filter:
+      filters.find((f) => f.label === params.get("filter")) ??
+      (filters[0] as Filter<T>),
+    search: params.get("search") ?? "",
+    site: params.get("site") ?? "",
+  };
+}
+
+/** Finds something in a long list. */
+export function Toolbar<T>({
+  what,
+  by,
+  sites,
+  filters,
+  items,
+}: {
+  /** What is in the list, such as "routers". */
+  what: string;
+  /** What the search looks at. */
+  by: string;
+  sites: Site[];
+  filters: Filter<T>[];
+  /** Before the filter, to count them. */
+  items: T[];
+}) {
+  const { filter, search, site } = useFilters(filters);
+  return (
+    <div className="toolbar">
+      <TextInput
+        type="search"
+        leftSection={<IconSearch size={18} />}
+        aria-label={`Search by ${by}`}
+        placeholder={`Search ${what}`}
+        value={search}
+        onChange={(event) => setParams({ search: event.target.value })}
+      />
+      {sites.length > 1 && (
+        <NativeSelect
+          aria-label="Site"
+          value={sites.some((s) => String(s.id) === site) ? site : ""}
+          onChange={(event) => setParams({ site: event.target.value })}
+          data={[
+            { value: "", label: "All sites" },
+            ...sites.map((s) => ({ value: String(s.id), label: s.name })),
+          ]}
+        />
+      )}
+      <div className="toolbar-filters">
+        <Filters
+          filters={filters}
+          items={items}
+          chosen={filter}
+          onChange={({ label }) =>
+            setParams({ filter: label === filters[0]?.label ? "" : label })
+          }
+        />
+      </div>
+    </div>
+  );
+}
+
+/** In place of a list, if its toolbar leaves nothing of it. */
+export const NoMatches = ({ what }: { what: string }) => (
+  <Card>
+    <EmptyState icon={<IconSearch />} title={`No matching ${what}`}>
+      <EmptyState.Actions>
+        <Button
+          variant="default"
+          onClick={() => {
+            setParams({ filter: "", search: "", site: "" });
+            // This button goes away.
+            document.querySelector<HTMLInputElement>(".toolbar input")?.focus();
+          }}
+        >
+          Clear filters
+        </Button>
+      </EmptyState.Actions>
+    </EmptyState>
+  </Card>
+);
 
 /** Whether the user may change things. The server checks it too. */
 export const CanEdit = createContext(false);
@@ -743,6 +872,7 @@ export function IconButton({
     <ActionIcon
       className="edits"
       variant="subtle"
+      color="gray"
       size="lg"
       aria-label={label}
       title={label}

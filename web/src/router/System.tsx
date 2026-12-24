@@ -1,15 +1,9 @@
-import {
-  Badge,
-  Group,
-  ScrollArea,
-  SimpleGrid,
-  Text,
-  TextInput,
-} from "@mantine/core";
+import { Group, ScrollArea, SimpleGrid, Text, TextInput } from "@mantine/core";
 import { IconSearch } from "@tabler/icons-react";
 import { type ReactNode, useState } from "react";
 import { Https } from "../../gen/openwrt_mgmt/agent/v1/agent_pb";
 import type { Device } from "../../gen/openwrt_mgmt/portal/v1/portal_pb";
+import { dateTime } from "../format";
 import { Openwrt } from "../Openwrt";
 import { Facts, Section, Status } from "../ui";
 import { type Entry, isOn, one } from "./config";
@@ -29,6 +23,7 @@ export function System(props: TabProps & { devices: Device[] }) {
       <EntryCard
         {...props}
         title="Identity"
+        about="What this router is called, and its time zone"
         kind={{
           of: ["system", "system"],
           noun: "system",
@@ -62,14 +57,7 @@ export function System(props: TabProps & { devices: Device[] }) {
               ["Description", one(e, "description")],
               ["Notes", one(e, "notes")],
               ["Time zone", one(e, "zonename") || one(e, "timezone") || "UTC"],
-              [
-                "Its clock",
-                report?.system &&
-                  new Date(Number(report.system.time) * 1000).toLocaleString(
-                    [],
-                    { dateStyle: "medium", timeStyle: "short" },
-                  ),
-              ],
+              ["Its clock", report?.system && dateTime(report.system.time)],
             ]}
           />
         )}
@@ -105,16 +93,20 @@ export function System(props: TabProps & { devices: Device[] }) {
         }}
       >
         {(e) => (
-          <Group>
-            <Text size="sm">
-              {isOn(one(e, "enabled"), true)
-                ? one(e, "server") || "No servers"
-                : "Not from the internet"}
-            </Text>
-            {isOn(one(e, "enable_server"), false) && (
-              <Badge color="gray">Serves the network</Badge>
-            )}
-          </Group>
+          <Facts
+            facts={[
+              [
+                "Time servers",
+                isOn(one(e, "enabled"), true)
+                  ? one(e, "server").replaceAll(" ", ", ") || "None"
+                  : "Not from the internet",
+              ],
+              [
+                "Serves the network",
+                isOn(one(e, "enable_server"), false) && "Yes",
+              ],
+            ]}
+          />
         )}
       </EntryCard>
       <EntryCard
@@ -143,9 +135,10 @@ export function System(props: TabProps & { devices: Device[] }) {
         items={(report?.services ?? []).map((s) => ({
           name: s.name,
           about: s.running ? (
-            <Badge color="green">Running</Badge>
+            <Status color="green">Running</Status>
           ) : (
-            <Badge color="gray">{s.enabled ? "At start" : "Off"}</Badge>
+            // It should run, unless it only has something to do at the start.
+            <Status color="gray">{s.enabled ? "At start" : "Off"}</Status>
           ),
         }))}
       />

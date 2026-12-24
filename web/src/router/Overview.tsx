@@ -14,25 +14,30 @@ export function Overview({
   loadedAt,
 }: TabProps & { loadedAt?: Date }) {
   const { report } = detail;
+  const outages = (
+    <Outages
+      of={`devices/${device.id}`}
+      devices={[device]}
+      loadedAt={loadedAt}
+    />
+  );
   return (
     <>
-      {device.summary && <Gauges {...{ device, detail }} />}
+      {/* Since when it is away, and what happened before. */}
+      {!device.online && outages}
       {device.online && report && detail.fullControl && (
         <SimpleGrid cols={{ base: 1, lg: 2 }}>
           <Uplink device={device} report={report} />
           <Ports report={report} />
         </SimpleGrid>
       )}
+      {device.summary && <Gauges {...{ device, detail }} />}
       <Charts
         device={device}
         uplink={report?.uplinkDevice ?? ""}
         loadedAt={loadedAt}
       />
-      <Outages
-        of={`devices/${device.id}`}
-        devices={[device]}
-        loadedAt={loadedAt}
-      />
+      {device.online && outages}
       <Hardware device={device} detail={detail} />
     </>
   );

@@ -7,6 +7,7 @@ import {
   Text,
   Title,
 } from "@mantine/core";
+import { IconBrandGoogle } from "@tabler/icons-react";
 import { type SubmitEvent, useEffect, useRef, useState } from "react";
 import { LoginMethod } from "../gen/openwrt_mgmt/portal/v1/portal_pb";
 import * as api from "./api";
@@ -28,14 +29,16 @@ export function Login({
 }) {
   return (
     <Center component="main" mih="100dvh" p="md">
-      <Card w="100%" maw={400} padding="xl" shadow="md">
+      <Card w="100%" maw={360} padding="xl" shadow="sm">
         <Stack gap="lg">
-          <Stack gap={4} align="center">
-            <img src="/icon.svg" alt="" width="56" height="56" />
-            <Title order={1} size="h2">
+          <Stack gap={6} align="center">
+            <img src="/icon.svg" alt="" width="48" height="48" />
+            <Title order={1} size="xl" mt="xs">
               openwrt-mgmt
             </Title>
-            <Text c="dimmed">Log in to manage your routers</Text>
+            <Text c="dimmed" size="sm">
+              Log in to manage your routers
+            </Text>
           </Stack>
           {method === LoginMethod.GOOGLE ? (
             <GoogleLogin />
@@ -64,6 +67,7 @@ function GoogleLogin() {
         size="md"
         href="/api/login/google"
         onClick={keepTarget}
+        leftSection={<IconBrandGoogle size={18} />}
       >
         Sign in with Google
       </Button>

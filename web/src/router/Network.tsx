@@ -85,13 +85,24 @@ function interfaceFields({ detail }: TabProps): Field[] {
     },
     {
       name: "ipaddr",
+      group: "Addresses",
       label: "IPv4 address",
       help: "With the size of the network, such as 192.168.1.1/24",
       kind: "list",
       when: has("static"),
     },
-    { name: "netmask", label: "Netmask", when: () => false },
-    { name: "gateway", label: "Gateway", when: has("static") },
+    {
+      name: "netmask",
+      group: "Addresses",
+      label: "Netmask",
+      when: () => false,
+    },
+    {
+      name: "gateway",
+      group: "Addresses",
+      label: "Gateway",
+      when: has("static"),
+    },
     {
       name: "ip6addr",
       rare: true,
@@ -102,20 +113,28 @@ function interfaceFields({ detail }: TabProps): Field[] {
     { name: "ip6gw", rare: true, label: "IPv6 gateway", when: has("static") },
     {
       name: "ip6assign",
+      group: "Addresses",
       label: "Size of the IPv6 network it hands on",
       placeholder: "60",
       kind: "number",
       when: has("static"),
     },
-    { name: "username", label: "User name", when: has("pppoe") },
+    {
+      name: "username",
+      group: "Login",
+      label: "User name",
+      when: has("pppoe"),
+    },
     {
       name: "password",
+      group: "Login",
       label: "Password",
       kind: "password",
       when: has("pppoe"),
     },
     {
       name: "peerdns",
+      group: "Internet and DNS",
       label: "Use the DNS servers of the provider",
       kind: "switch",
       on: true,
@@ -123,6 +142,7 @@ function interfaceFields({ detail }: TabProps): Field[] {
     },
     {
       name: "dns",
+      group: "Internet and DNS",
       label: "DNS servers",
       kind: "list",
       placeholder: "9.9.9.9",
@@ -130,6 +150,7 @@ function interfaceFields({ detail }: TabProps): Field[] {
     },
     {
       name: "defaultroute",
+      group: "Internet and DNS",
       label: "Use it to reach the internet",
       kind: "switch",
       on: true,
@@ -191,6 +212,7 @@ export function Network(props: TabProps) {
   ];
   const routes = {
     title: "IPv4 routes",
+    about: "How to reach networks behind other routers",
     empty: "Tell the router how to reach networks behind other routers.",
     start: { interface: [lan] },
     icon: () => <IconRoute size={18} />,
@@ -366,6 +388,7 @@ export function Network(props: TabProps) {
       <EntryList
         {...props}
         title="VLANs on bridges"
+        about="The bridge only lets through what is listed"
         empty="Splits the ports of a bridge into separate networks. Once there is one, the bridge only lets through what is listed."
         start={{ device: [lanBridge || "br-lan"] }}
         icon={() => <IconArrowsSplit2 size={18} />}

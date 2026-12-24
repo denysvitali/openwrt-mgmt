@@ -178,9 +178,9 @@ export function Undecided({
       `${returned(first)} Maybe they need another password, or a network that works. The other routers keep their old config until you continue.`,
     ],
     [RolloutState.TRIAL]: [
-      "blue",
+      "orange",
       `The last change goes back in ${left}`,
-      "Unless someone keeps it, every router that got it returns to what it had before.",
+      "Unless someone keeps it, every router that got it returns to its old config. Check that everything works first.",
     ],
     [RolloutState.UNDOING]: [
       "blue",
@@ -219,13 +219,17 @@ export function Undecided({
               disabled={busy}
               onClick={() => decide("undo")}
             >
-              Go back
+              Go back now
             </Button>
             <Button
               loading={busy}
               onClick={() => decide(held ? "continue" : "keep")}
             >
-              {held ? "Continue" : "Keep"}
+              {state === RolloutState.PAUSED
+                ? "Continue anyway"
+                : held
+                  ? "Do not wait"
+                  : "Keep the change"}
             </Button>
           </Group>
         )}

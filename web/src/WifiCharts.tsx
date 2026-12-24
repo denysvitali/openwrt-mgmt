@@ -9,6 +9,7 @@ import type {
 import * as api from "./api";
 import {
   Chart,
+  Charts,
   combined,
   type Line,
   line,
@@ -70,7 +71,7 @@ function Radio({
       .map((s) => line(s, label));
   const packets = get("wifi.packets");
   return (
-    <>
+    <Charts>
       <Chart
         title="Signal"
         about="As the router hears its clients. Above -65 dBm is good, below -75 dBm is bad."
@@ -116,7 +117,7 @@ function Radio({
         max={4}
         format={(n) => String(Math.round(n))}
       />
-    </>
+    </Charts>
   );
 }
 
@@ -159,7 +160,6 @@ export function ClientCharts({
       title="Wi-Fi over time"
       load={(hours) => api.clientMetrics(siteId, mac, hours)}
       subject={`${siteId} ${mac}`}
-      cols={1}
     >
       {(data, time) => <Link {...{ data, time, devices }} />}
     </Measurements>
@@ -188,7 +188,7 @@ function Link({
   const speed = (name: string, label: string) =>
     combined(named(data, name), label, Math.max);
   return (
-    <>
+    <Charts cols={1}>
       <Chart
         title="Signal"
         lines={places.flatMap((place) =>
@@ -222,6 +222,6 @@ function Link({
         {...time}
         max={1000}
       />
-    </>
+    </Charts>
   );
 }

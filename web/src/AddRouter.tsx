@@ -114,6 +114,11 @@ export function AddRouter({
       <Dialog title="Add router" kind="side" onClose={close}>
         <form onSubmit={createToken}>
           <Stack>
+            <Text size="sm">
+              You need a router with OpenWrt 25.12 that is connected to the
+              internet, and a shell on it, for example over SSH. You run two
+              commands there, and then approve the router here.
+            </Text>
             <NativeSelect
               label="Site"
               required
@@ -165,11 +170,13 @@ export function AddRouter({
         bulletSize={28}
         lineWidth={2}
       >
-        <Timeline.Item bullet="1" title="Install the agent">
+        <Timeline.Item
+          bullet={found.length > 0 ? <IconCheck size={16} /> : "1"}
+          title="Install the agent"
+        >
           <Stack gap="xs">
             <Text size="sm" c="dimmed">
-              The router needs OpenWrt 25.12 and an internet connection. Run
-              this in a shell on it:
+              Run this in a shell on the router:
             </Text>
             <Code label="Install command" text={installCommand(latest)} />
             <Text size="sm" c="dimmed">
@@ -179,7 +186,10 @@ export function AddRouter({
             </Text>
           </Stack>
         </Timeline.Item>
-        <Timeline.Item bullet="2" title="Connect it">
+        <Timeline.Item
+          bullet={found.length > 0 ? <IconCheck size={16} /> : "2"}
+          title="Connect it"
+        >
           <Stack gap="xs">
             <Text size="sm" c="dimmed">
               Run this on the router too. The token in it is shown only once and

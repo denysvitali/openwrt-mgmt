@@ -90,8 +90,8 @@ are turned off, and HTTPS for LuCI.
 Extra networks travel between routers as tagged VLANs on the LAN.
 
 LuCI, the web interface of the routers, opens with `https://` only. Browsers warn about it, because each router makes its own certificate.
-Programs that ask LuCI over `http://` have to use `https://` too, and accept that certificate. To allow `http://` again, use "Edit site", or
-the System tab for a single router.
+Programs that ask LuCI over `http://` have to use `https://` too, and accept that certificate. To allow `http://` again, use the settings of the
+site, or the System tab for a single router.
 
 A router that was set up before can bring its Wi-Fi, networks and fixed addresses to the site: choose "Import to the site" on its page.
 Its own Wi-Fi and fixed addresses are replaced in one step once you apply it. Its networks stay as they are, and the site's access points can offer them too.

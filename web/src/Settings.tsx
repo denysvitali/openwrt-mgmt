@@ -1,5 +1,4 @@
 import {
-  Badge,
   Button,
   NativeSelect,
   Radio,
@@ -47,11 +46,7 @@ const EXPIRY = [
   { value: "0", label: "Never" },
 ];
 
-const RoleBadge = ({ role }: { role: Role }) => (
-  <Badge color={role === Role.ADMIN ? "brand" : "gray"}>
-    {ROLES.find(([r]) => r === role)?.[1]}
-  </Badge>
-);
+const roleName = (role: Role) => ROLES.find(([r]) => r === role)?.[1];
 
 type Editing =
   | { kind: "invite" }
@@ -105,7 +100,7 @@ export function Settings({
       invited: true,
       name: invitation.email,
       role: invitation.role,
-      seen: "Has not joined yet",
+      seen: <Status color="gray">Has not joined yet</Status>,
       edit: { kind: "withdraw", invitation } as Editing,
     })),
   ];
@@ -133,7 +128,7 @@ export function Settings({
           title="Person"
           name={(p) => p.name}
           columns={[
-            { title: "Role", cell: (p) => <RoleBadge role={p.role} /> },
+            { title: "Role", cell: (p) => roleName(p.role) },
             { title: "Last login", cell: (p) => p.seen },
           ]}
           onOpen={(p) => () => setEditing(p.edit)}
@@ -152,7 +147,7 @@ export function Settings({
           title="Name"
           name={(k) => k.name}
           columns={[
-            { title: "Role", cell: (k) => <RoleBadge role={k.role} /> },
+            { title: "Role", cell: (k) => roleName(k.role) },
             { title: "Created by", cell: (k) => k.createdBy },
             {
               title: "Last used",
