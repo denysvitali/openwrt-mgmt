@@ -221,8 +221,8 @@ async fn greet(app: &App, socket: &mut WebSocket) -> Result<Option<(Known, Statu
     let token = digest::digest(&digest::SHA256, hello.enrollment_token.as_bytes());
     let mut tx = app.0.db.begin().await?;
     let added: Option<i64> = sqlx::query_scalar(
-        "INSERT INTO device (org_id, site_id, public_key, enrollment_token)
-         SELECT org_id, site_id, $2, sha256 FROM enrollment_token
+        "INSERT INTO device (org_id, site_id, public_key, enrollment_token, hostname)
+         SELECT org_id, site_id, $2, sha256, $4 FROM enrollment_token
          WHERE sha256 = $1 AND expires_at > now() AND $3 >
              (SELECT count(*) FROM device WHERE device.org_id = enrollment_token.org_id)
          ON CONFLICT (public_key) DO NOTHING RETURNING id",
@@ -230,6 +230,7 @@ async fn greet(app: &App, socket: &mut WebSocket) -> Result<Option<(Known, Statu
     .bind(token.as_ref())
     .bind(&hello.public_key)
     .bind(MAX_DEVICES)
+    .bind(clean(hello.device.as_ref().map_or("", |d| &d.hostname)))
     .fetch_optional(&mut *tx)
     .await?;
     let Some(added) = added else {

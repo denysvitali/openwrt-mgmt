@@ -17,9 +17,9 @@ use openwrt_mgmt_proto::settings::{
     Action, Band, DeviceSettings, Edit, OwnNetwork, Radio, Security, SiteSettings, Wifi,
 };
 use openwrt_mgmt_proto::v1::{
-    AccessPoint, AgentMessage, Hello, Interface, Option as UciOption, Report, ServerMessage,
-    Station, Status, System, SystemLog, UpgradeFailure, UpgradeProgress, UpgradeStep,
-    agent_message, option::Value, server_message,
+    AccessPoint, AgentMessage, DeviceInfo, Hello, Interface, Option as UciOption, Report,
+    ServerMessage, Station, Status, System, SystemLog, UpgradeFailure, UpgradeProgress,
+    UpgradeStep, agent_message, option::Value, server_message,
 };
 use openwrt_mgmt_proto::{Message, signed_content};
 use openwrt_mgmt_server::{App, Config, MIGRATOR, metrics, router, watch_rollouts};
@@ -338,7 +338,10 @@ impl Scripted {
                         signature: signature.as_ref().into(),
                         enrollment_token: token.clone(),
                         status: Some(status.clone()),
-                        ..Default::default()
+                        device: Some(DeviceInfo {
+                            hostname: "scripted".into(),
+                            ..Default::default()
+                        }),
                     };
                     ws.send(encode(agent_message::Body::Hello(hello))).unwrap();
                 }
@@ -2400,5 +2403,6 @@ async fn a_router_tells_why_it_was_away(db: PgPool) {
         (EventKind::Enrolled, ""),
     ];
     assert_eq!(seen, expected);
+    assert!(events.events.iter().all(|e| e.name == "scripted"));
     drop(router);
 }
