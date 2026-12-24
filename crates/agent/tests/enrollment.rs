@@ -245,6 +245,8 @@ impl Agent {
             .arg(path("state"))
             .arg("--config-dir")
             .arg(path("config"))
+            .arg("--run-dir")
+            .arg(path("run"))
             .args(["--reload-cmd", "/bin/true", "--settle-secs", "0"])
             .spawn()
             .unwrap();

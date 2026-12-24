@@ -28,8 +28,8 @@ use std::time::{Duration, Instant};
 
 pub const RELEASES: &str = "https://github.com/denysvitali/openwrt-mgmt/releases/download";
 
-/// In memory. Gone after a reboot, like the process that uses it.
-const DIR: &str = "/tmp/openwrt-mgmt";
+/// In memory. Gone after a reboot, like the processes that use it.
+pub const DIR: &str = "/tmp/openwrt-mgmt";
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(300);
 const INSTALL_TIMEOUT: Duration = Duration::from_secs(120);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(180);
@@ -40,6 +40,8 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 pub struct Source {
     pub url: String,
     pub state: PathBuf,
+    /// `DIR`, except in tests.
+    pub run_dir: PathBuf,
 }
 
 /// Something that was published with a version.
@@ -50,16 +52,6 @@ pub struct Published {
 
 pub fn temporary(name: &str) -> PathBuf {
     Path::new(DIR).join(name)
-}
-
-/// Leaves a sign that this version does its job.
-pub fn works() {
-    let _ = fs::create_dir_all(DIR).and_then(|()| fs::write(sign(), VERSION));
-}
-
-/// The version before this one looks for it, so it cannot get another name.
-fn sign() -> PathBuf {
-    temporary("connected")
 }
 
 /// The release that comes before a version such as 1.2.3.4. `None` for releases.
@@ -79,22 +71,36 @@ fn location(version: &str) -> (String, String) {
     }
 }
 
-/// How far the other process is.
-pub fn step() -> UpgradeStep {
-    let step = fs::read_to_string(temporary("step")).unwrap_or_default();
-    let step = step.parse().ok().and_then(|n: i32| n.try_into().ok());
-    step.unwrap_or_default()
-}
-
-/// Only for show, so it does not matter if this fails.
-fn set_step(step: UpgradeStep) {
-    let _ = match step {
-        UpgradeStep::Unspecified => fs::remove_file(temporary("step")),
-        _ => fs::write(temporary("step"), (step as i32).to_string()),
-    };
-}
-
 impl Source {
+    fn temporary(&self, name: &str) -> PathBuf {
+        self.run_dir.join(name)
+    }
+
+    /// Leaves a sign that this version does its job.
+    pub fn works(&self) {
+        let _ = fs::create_dir_all(&self.run_dir).and_then(|()| fs::write(self.sign(), VERSION));
+    }
+
+    /// The version before this one looks for it, so it cannot get another name.
+    fn sign(&self) -> PathBuf {
+        self.temporary("connected")
+    }
+
+    /// How far the other process is.
+    pub fn step(&self) -> UpgradeStep {
+        let step = fs::read_to_string(self.temporary("step")).unwrap_or_default();
+        let step = step.parse().ok().and_then(|n: i32| n.try_into().ok());
+        step.unwrap_or_default()
+    }
+
+    /// Only for show, so it does not matter if this fails.
+    fn set_step(&self, step: UpgradeStep) {
+        let _ = match step {
+            UpgradeStep::Unspecified => fs::remove_file(self.temporary("step")),
+            _ => fs::write(self.temporary("step"), (step as i32).to_string()),
+        };
+    }
+
     fn failure_file(&self) -> PathBuf {
         self.state.join("upgrade-failed")
     }
@@ -141,18 +147,22 @@ impl Source {
             return Err(format!("{version} is not newer than {VERSION}").into());
         }
         let state = self.state.to_str().ok_or("bad state directory")?;
-        if [&self.url, state].iter().any(|v| v.contains(['"', '\\'])) {
-            return Err("quotes in the release URL or state directory".into());
+        let run_dir = self.run_dir.to_str().ok_or("bad directory")?;
+        if [&self.url, state, run_dir]
+            .iter()
+            .any(|v| v.contains(['"', '\\']))
+        {
+            return Err("quotes in the release URL or a directory".into());
         }
-        fs::create_dir_all(DIR)?;
-        let program = temporary("upgrade");
+        fs::create_dir_all(&self.run_dir)?;
+        let program = self.temporary("upgrade");
         // Not in place: it is busy if an upgrade is running already.
-        let tmp = temporary("upgrade.tmp");
+        let tmp = self.temporary("upgrade.tmp");
         fs::copy("/proc/self/exe", &tmp)?;
         fs::set_permissions(&tmp, fs::Permissions::from_mode(0o700))?;
         fs::rename(&tmp, &program)?;
         let service = format!(
-            r#"{{"name":"openwrt-mgmt-upgrade","instances":{{"upgrade":{{"stderr":true,"command":["{}","upgrade","--version","{version}","--releases","{}","--state-dir","{state}"]}}}}}}"#,
+            r#"{{"name":"openwrt-mgmt-upgrade","instances":{{"upgrade":{{"stderr":true,"command":["{}","upgrade","--version","{version}","--releases","{}","--state-dir","{state}","--run-dir","{run_dir}"]}}}}}}"#,
             program.display(),
             self.url,
         );
@@ -167,9 +177,9 @@ impl Source {
             return Err(format!("{version} is not newer than {VERSION}").into());
         }
         let result = self.replace(version);
-        set_step(UpgradeStep::Unspecified);
+        self.set_step(UpgradeStep::Unspecified);
         // The copy that `start` made of this program takes memory.
-        let _ = fs::remove_file(temporary("upgrade"));
+        let _ = fs::remove_file(self.temporary("upgrade"));
         result
     }
 
@@ -178,7 +188,7 @@ impl Source {
         let (new, old) = match self.prepare(version) {
             Ok(packages) => packages,
             Err(e) => {
-                let _ = fs::remove_file(temporary("new.apk"));
+                let _ = fs::remove_file(self.temporary("new.apk"));
                 eprintln!("cannot upgrade to {version}: {e}");
                 return self.write_failure(version, false, &e.to_string());
             }
@@ -187,7 +197,7 @@ impl Source {
         self.write_failure(version, false, "it was interrupted")?;
         fsops::rename(&old, &self.fallback())?;
 
-        set_step(UpgradeStep::Installing);
+        self.set_step(UpgradeStep::Installing);
         let result = self.install(&new, version);
         let _ = fs::remove_file(&new);
         if let Err(e) = result {
@@ -209,14 +219,14 @@ impl Source {
         if self.state.join("txn").exists() {
             return Err("a config is being applied".into());
         }
-        fs::create_dir_all(DIR)?;
+        fs::create_dir_all(&self.run_dir)?;
         let arch = fs::read_to_string("/etc/apk/arch")?;
         let arch = arch.lines().next().unwrap_or_default().trim();
         let package = |version: &str| format!("openwrt-mgmt-agent-{version}-r1-{arch}.apk");
-        let (old, new) = (temporary("old.apk"), temporary("new.apk"));
-        set_step(UpgradeStep::SavingCurrent);
+        let (old, new) = (self.temporary("old.apk"), self.temporary("new.apk"));
+        self.set_step(UpgradeStep::SavingCurrent);
         self.find_own(package)?.download(&old)?;
-        set_step(UpgradeStep::Downloading);
+        self.set_step(UpgradeStep::Downloading);
         self.find(version, &package(version))?.download(&new)?;
         let kept = self.state.join("fallback.tmp");
         let content = fs::read(&old)?;
@@ -245,7 +255,7 @@ impl Source {
     fn find(&self, version: &str, name: &str) -> Result<Published> {
         let (dir, sums) = location(version);
         // More than one process may look for something.
-        let list = temporary(&format!("{sums}-{}", std::process::id()));
+        let list = self.temporary(&format!("{sums}-{}", std::process::id()));
         fetch(&format!("{}/{dir}/{sums}", self.url), &list)?;
         let text = fs::read_to_string(&list)?;
         let _ = fs::remove_file(&list);
@@ -261,12 +271,12 @@ impl Source {
 
     /// Installs the new agent and waits until it does its job.
     fn install(&self, package: &Path, version: &str) -> Result<()> {
-        let _ = fs::remove_file(sign());
+        let _ = fs::remove_file(self.sign());
         install(package)?;
         let deadline = Instant::now() + CONNECT_TIMEOUT;
         while Instant::now() < deadline {
             // The old agent may leave one more sign while it is replaced.
-            if fs::read_to_string(sign()).is_ok_and(|v| v == version) {
+            if fs::read_to_string(self.sign()).is_ok_and(|v| v == version) {
                 return Ok(());
             }
             sleep(Duration::from_secs(1));
@@ -323,7 +333,7 @@ fn install(package: &Path) -> Result<()> {
     run(&mut apk, INSTALL_TIMEOUT).map_err(|e| format!("cannot install the package: {e}").into())
 }
 
-fn run(command: &mut Command, timeout: Duration) -> Result<()> {
+pub fn run(command: &mut Command, timeout: Duration) -> Result<()> {
     let mut child = command.stdin(Stdio::null()).stdout(Stdio::null()).spawn()?;
     let deadline = Instant::now() + timeout;
     loop {
@@ -332,6 +342,7 @@ fn run(command: &mut Command, timeout: Duration) -> Result<()> {
             Some(status) => return Err(status.to_string().into()),
             None if Instant::now() > deadline => {
                 child.kill()?;
+                child.wait()?;
                 return Err("timed out".into());
             }
             None => sleep(Duration::from_millis(100)),
@@ -349,6 +360,7 @@ mod tests {
         let source = Source {
             url: String::new(),
             state: dir.path().into(),
+            run_dir: dir.path().into(),
         };
         assert_eq!(source.failure(), None);
         source.write_failure("9.0.0", true, "no luck").unwrap();
@@ -367,6 +379,7 @@ mod tests {
         let source = Source {
             url: String::new(),
             state: "/nonexistent".into(),
+            run_dir: "/nonexistent".into(),
         };
         for version in [
             "0.0.1",

@@ -180,13 +180,28 @@ fn router_survives_bad_config_and_power_loss() {
             .contains("not confirmed yet")
     );
 
-    // The same, with the power cut while the bad config is live.
+    // Also if the reload hangs after it announced the bad config, but before it
+    // wrote the checksums.
+    vm.ok(
+        "sed -i 's|^md5sum /var/run|[ ! -f /tmp/hangs ] \\|\\| sleep 600\\n&|' /sbin/reload_config",
+    );
+    vm.ok("grep -A 1 /tmp/hangs /sbin/reload_config | grep ^md5sum && touch /tmp/hangs");
     server.desire(with_tailscale(apply(9, true)), true);
+    // It could not say so without WAN.
+    server.wait_for(APPLY, |s| {
+        s.last_failure.as_ref().is_some_and(|f| f.revision == 9)
+    });
+    vm.ok("ifstatus wan | grep '\"up\": true'");
+    vm.ok("logread -e openwrt-mgmt | grep 'reload: timed out'");
+    vm.ok("rm /tmp/hangs");
+
+    // The same, with the power cut while the bad config is live.
+    server.desire(with_tailscale(apply(10, true)), true);
     vm.wait_until_wan_is_cut();
     drop(vm);
     let mut vm = boot();
     let failure = server.wait_for(APPLY, |s| {
-        s.last_failure.as_ref().is_some_and(|f| f.revision == 9)
+        s.last_failure.as_ref().is_some_and(|f| f.revision == 10)
     });
     assert_eq!(
         failure.last_failure.unwrap().kind(),
@@ -209,22 +224,22 @@ fn router_survives_bad_config_and_power_loss() {
     // Tailscale is still the same one. It leaves nothing behind when it goes.
     vm.eventually(RUNS_SMALL);
     assert_eq!(vm.run(STORED), new);
-    server.desire(apply(10, false), true);
-    server.wait_for(APPLY, |s| s.applied_revision == 10);
+    server.desire(apply(11, false), true);
+    server.wait_for(APPLY, |s| s.applied_revision == 11);
     vm.eventually("grep -x off /etc/openwrt-mgmt/tailscale");
     vm.eventually(&format!("! {STORED} && ! ls /etc/openwrt-mgmt/tailscale-*"));
     vm.ok("! pidof tailscaled && ! mount | grep /tmp/openwrt-mgmt");
 
     // If the flash is too full for it, it stays in memory.
     fill_storage(&mut vm, 5);
-    server.desire(with_tailscale(apply(11, false)), true);
+    server.desire(with_tailscale(apply(12, false)), true);
     assert!(wait_for_login(&mut vm, &server).in_memory);
     vm.ok(&format!(
         "{RUNS_SMALL} && ls /tmp/openwrt-mgmt/*.img && ! {STORED}"
     ));
 
     // Removing the agent leaves neither that nor an unconfirmed config behind.
-    server.desire(with_tailscale(apply(12, true)), true);
+    server.desire(with_tailscale(apply(13, true)), true);
     vm.wait_until_wan_is_cut();
     vm.ok("apk del openwrt-mgmt-agent");
     assert!(vm.run("uci get network.wan.proto").contains("dhcp"));

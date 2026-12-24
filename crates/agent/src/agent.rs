@@ -3,6 +3,7 @@
 use crate::conn::{Connection, Endpoint};
 use crate::identity::Identity;
 use crate::metrics::Collector;
+use crate::reload::{self, Reload};
 use crate::scan::Scanner;
 use crate::store::Store;
 use crate::tailscale::{self, Change, Step};
@@ -11,8 +12,6 @@ use openwrt_mgmt_proto::v1::{
     Apply, Status, UpgradeProgress, UpgradeStep, agent_message, server_message::Body,
 };
 use openwrt_mgmt_proto::{Message, PROTOCOL_VERSION};
-use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread::sleep;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -21,6 +20,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 /// How long the server may take to answer after that.
 const WELCOME_TIMEOUT: Duration = Duration::from_secs(10);
+/// What the last attempt to confirm may take after its deadline.
+const CONFIRM_SLACK: Duration = Duration::from_secs(30);
 const MAX_BACKOFF: Duration = Duration::from_secs(60);
 /// Between releases, `mise run agent` gives it a version that Cargo has no room for.
 pub const VERSION: &str = match option_env!("AGENT_VERSION") {
@@ -31,7 +32,6 @@ pub const VERSION: &str = match option_env!("AGENT_VERSION") {
 const REPORT_INTERVAL: Duration = Duration::from_secs(60);
 /// While someone is waiting in the portal. The server takes ten a minute.
 const QUICK_REPORT_INTERVAL: Duration = Duration::from_secs(15);
-const RELOAD_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long to try with new settings of Tailscale, or without it.
 const TAILSCALE_TIMEOUT: Duration = Duration::from_secs(120);
 /// It sets its routes in the background.
@@ -43,7 +43,7 @@ pub struct Agent {
     pub store: Store,
     pub endpoint: Endpoint,
     pub identity: Identity,
-    pub reload: PathBuf,
+    pub reload: Reload,
     /// Services reload in the background. Connecting before they are done would
     /// test the old config, so wait this long first.
     pub settle: Duration,
@@ -60,6 +60,7 @@ impl Agent {
         let mut offline: Option<Instant> = None;
         let mut suspected = false;
         loop {
+            self.reload.retry();
             // Otherwise, a change that cuts the connection would never be reverted.
             if connection.is_none()
                 && let Some(Step::Verify(change)) = self.tailscale.finish()
@@ -112,7 +113,8 @@ impl Agent {
         let mut works = false;
         let mut shown = UpgradeStep::Unspecified;
         loop {
-            let step = upgrade::step();
+            self.reload.retry();
+            let step = self.upgrades.step();
             if connection.approved && step != shown {
                 shown = step;
                 if step == UpgradeStep::Unspecified {
@@ -153,7 +155,7 @@ impl Agent {
                 // An upgrade waits for this. Reports are where a new version may
                 // trip over what it finds on this router.
                 works = true;
-                upgrade::works();
+                self.upgrades.works();
             }
             let apply = match message {
                 Some(Body::Apply(apply)) => apply,
@@ -191,13 +193,15 @@ impl Agent {
                 _ => continue,
             };
             eprintln!("applying revision {}", apply.revision);
-            match settled(self.store.begin(&apply, |_| {})) {
+            let begun = self.store.begin(&apply, |files| self.reload.owe(files));
+            match settled(begun) {
                 Ok(()) => {
                     drop(connection);
                     return Ok(self.confirm(&apply));
                 }
                 Err(failure) => {
                     eprintln!("revision {} failed: {}", failure.revision, failure.reason);
+                    self.reload.finish();
                     let mut status = self.status(None);
                     status.last_failure = Some(failure);
                     connection.send(status)?;
@@ -216,15 +220,19 @@ impl Agent {
             secs => secs.clamp(10, 1800),
         };
         let timeout = Duration::from_secs(timeout.into());
-        let deadline = Instant::now() + timeout;
-        let _watchdog = watchdog(timeout + 2 * RELOAD_TIMEOUT);
+        let _watchdog = watchdog(timeout + 2 * reload::TIMEOUT + CONFIRM_SLACK);
 
-        reload(&self.reload);
-        sleep(self.settle.min(timeout / 2));
-        while let Some(left) = left(deadline) {
+        // Otherwise, the test would pass on the old config.
+        let reloaded = self.reload.run();
+        let deadline = Instant::now() + timeout;
+        if reloaded {
+            sleep(self.settle.min(timeout / 2));
+        }
+        while let Some(left) = left(deadline).filter(|_| reloaded) {
             match self.await_confirm(apply.revision, left.min(CONNECT_TIMEOUT), deadline) {
                 Ok(mut connection) => {
                     settled(self.store.commit());
+                    self.reload.finish();
                     eprintln!("revision {} confirmed", apply.revision);
                     // If this fails, the next connection reports it.
                     let _ = connection.send(self.status(None));
@@ -236,7 +244,9 @@ impl Agent {
         }
         eprintln!("revision {} was not confirmed, reverting", apply.revision);
         settled(self.store.recover());
-        reload(&self.reload);
+        if self.reload.run() {
+            self.reload.finish();
+        }
         None
     }
 
@@ -321,27 +331,6 @@ impl Agent {
             pending_revision,
             last_failure: self.store.last_failure().cloned(),
         }
-    }
-}
-
-/// Makes services pick up changed files.
-pub fn reload(command: &Path) {
-    let result = Command::new(command).spawn().and_then(|mut child| {
-        let deadline = Instant::now() + RELOAD_TIMEOUT;
-        while left(deadline).is_some() {
-            if let Some(status) = child.try_wait()? {
-                return Ok(status.to_string());
-            }
-            sleep(Duration::from_millis(100));
-        }
-        child.kill()?;
-        child.wait()?;
-        Ok("timed out".into())
-    });
-    match result {
-        Ok(status) if status == "exit status: 0" => {}
-        Ok(status) => eprintln!("reload: {status}"),
-        Err(e) => eprintln!("reload: {e}"),
     }
 }
 

@@ -11,11 +11,6 @@ the transaction, `agent.rs` or the init scripts need the e2e job.
 
 Found by reading and checked in the code, but not reproduced. Each starts with a test that fails.
 
-- [ ] **A revert can leave the bad config running** (M, agent). `reload()` in `agent.rs` kills `reload_config` after 30 s. If that happens
-      after it announced the change but before it wrote `/var/run/config.md5`, the reload after the revert sees no difference and
-      announces nothing: old files, new network, router gone until someone restarts it. Remember in `/tmp` which packages are owed a
-      reload, announce exactly those after a revert, and retry until it worked.
-      *Done when* a reload command that hangs halfway still ends with the old network running, also in the VM.
 - [ ] **A router that dies in an agent update does not stop the others** (S). `updates::next` only holds back if the first one *reported* a
       failure. If it stays silent, the next router gets the same version after 20 minutes, and so on. Hold back while a router that was
       told to update was not seen since. Show "Did not come back after the update", with an alert.

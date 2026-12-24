@@ -677,6 +677,7 @@ mod tests {
         Manager::new(Source {
             url: String::new(),
             state: dir.into(),
+            run_dir: dir.into(),
         })
     }
 

@@ -89,6 +89,10 @@ so a power cut before confirmation leaves the bad config in place. The agent run
 
 An edit made on the router during the test stays if the revision does. If it is reverted, `/etc/openwrt-mgmt/edited` keeps a copy of the edited file.
 
+OpenWrt's `reload_config` cannot be relied on after it was interrupted: it announces files that differ from its checksums, and writes those last.
+So the agent remembers in `/tmp` which files it changed until the revision is settled. If a reload did not finish, it announces them itself,
+the old files too, and retries until that worked, less and less often. The time to confirm starts after the reload.
+
 A failed revision is refused if sent again; retrying takes a new revision. If the agent hangs, a watchdog restarts it, and it reverts on start.
 
 The agent edits UCI files itself instead of calling `uci`. This keeps comments and foreign sections byte for byte, ignores uncommitted `uci` changes,

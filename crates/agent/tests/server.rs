@@ -3,12 +3,25 @@
 use openwrt_mgmt_e2e::{FakeServer, section};
 use openwrt_mgmt_proto::v1::{Apply, FailureKind, Package};
 use std::fs;
+use std::path::Path;
 use std::process::{Child, Command};
-use std::time::Duration;
+use std::thread::sleep;
+use std::time::{Duration, Instant};
 use tempfile::TempDir;
 
 const WAIT: Duration = Duration::from_secs(20);
 const DHCP: &str = "config dhcp 'lan'\n\toption interface 'lan'\n";
+/// Like OpenWrt's, with one file. Hangs once after it announced a change.
+const RELOAD: &str = r#"
+sum=$(md5sum config/dhcp)
+if [ "$sum" != "$(cat sum)" ]; then
+	ubus call service event '{"type":"config.change","data":{"package":"dhcp"}}'
+	[ ! -f hangs ] || { rm hangs; exec sleep 5 2>/dev/null; }
+fi
+echo "$sum" >sum"#;
+/// The service runs with what it finds when it is told.
+const UBUS: &str = r#"
+case "$4" in *config.change*dhcp*) cp config/dhcp running ;; esac"#;
 
 struct Agent {
     dir: TempDir,
@@ -20,9 +33,21 @@ impl Agent {
     fn new() -> Self {
         let server = FakeServer::start("localhost");
         let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join("bin")).unwrap();
+        for (name, script) in [("reload_config", RELOAD), ("ubus", UBUS)] {
+            let path = dir.path().join("bin").join(name);
+            let script = format!("#!/bin/sh\ncd {}{script}\n", dir.path().display());
+            write_program(&path, &script);
+        }
+        fs::write(dir.path().join("running"), DHCP).unwrap();
         fs::create_dir(dir.path().join("config")).unwrap();
         fs::write(dir.path().join("config/dhcp"), DHCP).unwrap();
         fs::write(dir.path().join("ca.pem"), &server.ca_pem).unwrap();
+        let sum = Command::new("md5sum")
+            .arg("config/dhcp")
+            .current_dir(dir.path())
+            .output();
+        fs::write(dir.path().join("sum"), sum.unwrap().stdout).unwrap();
         let mut agent = Self {
             dir,
             server,
@@ -34,11 +59,17 @@ impl Agent {
 
     fn start(&mut self) {
         let path = |p: &str| self.dir.path().join(p);
+        let system = std::env::var("PATH").unwrap();
         self.process = Some(
             Command::new(env!("CARGO_BIN_EXE_openwrt-mgmt-agent"))
+                .env("PATH", format!("{}:{system}", path("bin").display()))
                 .arg("run")
                 .args(["--url", &format!("wss://localhost:{}/", self.server.port)])
-                .args(["--reload-cmd", "/bin/true", "--settle-secs", "0"])
+                .args(["--settle-secs", "0"])
+                .arg("--reload-cmd")
+                .arg(path("bin/reload_config"))
+                .arg("--run-dir")
+                .arg(path("run"))
                 .arg("--ca")
                 .arg(path("ca.pem"))
                 .arg("--state-dir")
@@ -56,6 +87,19 @@ impl Agent {
         process.wait().unwrap();
     }
 
+    /// Waits until the service runs with this config.
+    fn runs(&self, what: impl Fn(&str) -> bool) {
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let running = fs::read_to_string(self.dir.path().join("running")).unwrap();
+            if what(&running) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "{running}");
+            sleep(Duration::from_millis(50));
+        }
+    }
+
     fn dhcp(&self) -> String {
         fs::read_to_string(self.dir.path().join("config/dhcp")).unwrap()
     }
@@ -67,6 +111,16 @@ impl Drop for Agent {
             self.kill();
         }
     }
+}
+
+/// Through another program: what this one writes itself cannot run while a
+/// program that another test starts has a copy of the open file.
+fn write_program(path: &Path, script: &str) {
+    let source = path.with_extension("sh");
+    fs::write(&source, script).unwrap();
+    let mut install = Command::new("install");
+    install.args(["-m", "700"]).arg(&source).arg(path);
+    assert!(install.status().unwrap().success());
 }
 
 fn host(revision: u64, ip: &str) -> Apply {
@@ -107,6 +161,22 @@ fn unconfirmed_config_is_reverted() {
         .wait_for(WAIT * 2, |s| s.last_failure.is_some());
     assert_eq!(status.last_failure.unwrap().kind(), FailureKind::RolledBack);
     assert_eq!(agent.dhcp(), DHCP);
+    agent.runs(|config| config == DHCP);
+}
+
+#[test]
+fn interrupted_reload_is_made_up_for() {
+    let mut agent = Agent::new();
+    agent.server.wait_for(WAIT, |_| true);
+    fs::write(agent.dir.path().join("hangs"), "").unwrap();
+    agent.server.desire(host(1, "10.0.0.1"), true);
+    agent.runs(|config| config.contains("10.0.0.1"));
+    agent.kill();
+    agent.start();
+    agent.server.wait_for(WAIT, |s| s.last_failure.is_some());
+    assert_eq!(agent.dhcp(), DHCP);
+    agent.runs(|config| config == DHCP);
+    assert!(!agent.dir.path().join("run/reload").exists());
 }
 
 #[test]

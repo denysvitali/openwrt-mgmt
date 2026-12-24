@@ -5,6 +5,7 @@ mod identity;
 mod metrics;
 mod ping;
 mod radio;
+mod reload;
 mod report;
 mod scan;
 mod store;
@@ -17,6 +18,7 @@ mod upgrade;
 use agent::Agent;
 use conn::Endpoint;
 use identity::Identity;
+use reload::Reload;
 use std::error::Error;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -38,6 +40,7 @@ options:
   --state-dir DIR    [/etc/openwrt-mgmt]
   --config-dir DIR   must be on the same filesystem as the state [/etc/config]
   --reload-cmd FILE  [/sbin/reload_config]
+  --run-dir DIR      in memory, for what must not survive a reboot [/tmp/openwrt-mgmt]
   --settle-secs N    wait after a reload before testing the connection [15]
   --releases URL     where to get upgrades: releases are at URL/vVERSION/, what comes
                      between them at URL/rolling/
@@ -65,6 +68,7 @@ fn start() -> Result<(), Box<dyn Error>> {
     let mut state = PathBuf::from("/etc/openwrt-mgmt");
     let mut config = PathBuf::from("/etc/config");
     let mut reload = PathBuf::from("/sbin/reload_config");
+    let mut run_dir = PathBuf::from(upgrade::DIR);
     let mut releases = upgrade::RELEASES.to_string();
     let mut version = String::new();
     let mut settle = Duration::from_secs(15);
@@ -76,6 +80,7 @@ fn start() -> Result<(), Box<dyn Error>> {
             "--state-dir" => state = value.into(),
             "--config-dir" => config = value.into(),
             "--reload-cmd" => reload = value.into(),
+            "--run-dir" => run_dir = value.into(),
             "--releases" => releases = value,
             "--version" => version = value,
             "--settle-secs" => settle = Duration::from_secs(value.parse()?),
@@ -86,6 +91,7 @@ fn start() -> Result<(), Box<dyn Error>> {
     let upgrades = upgrade::Source {
         url: releases,
         state: state.clone(),
+        run_dir: run_dir.clone(),
     };
     match command.as_str() {
         "recover" => {
@@ -97,9 +103,12 @@ fn start() -> Result<(), Box<dyn Error>> {
         "run" => {
             // Before anything that can fail, such as a missing CA file.
             let (store, recovered) = Store::open(&state, &config)?;
+            let mut reload = Reload::open(&reload, &run_dir);
             if recovered == Recovered::RolledBack {
                 eprintln!("reverted an unconfirmed revision left by an earlier run");
-                agent::reload(&reload);
+                if reload.run() {
+                    reload.finish();
+                }
             }
             let endpoint = Endpoint::new(&url, &ca)?;
             let token = std::env::var("ENROLLMENT_TOKEN").unwrap_or_default();
