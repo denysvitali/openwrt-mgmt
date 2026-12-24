@@ -11,10 +11,6 @@ the transaction, `agent.rs` or the init scripts need the e2e job.
 
 Found by reading and checked in the code, but not reproduced. Each starts with a test that fails.
 
-- [ ] **Radios with an option we do not know cannot be managed** (M). `render.rs` adopts a radio with all its options, and the agent refuses
-      any that is not in `policy.rs`, such as `noscan` or `distance`. So every revision with Wi-Fi fails on that router. Send radios as
-      a `patch` with only what we set. Routers that are managed already must not show a change because of it.
-      *Done when* a radio with an unknown option can be changed and reverted, and keeps the option.
 - [ ] **The others follow an agent that has not reported yet** (S). `updates::next` looks at `agent_version`, which is stored when a router
       connects. A version that connects and then dies while it collects its first report reaches the whole org before the first router goes
       back, and one that falls silent then does not count as lost. Store which version has sent a report, and use that for both.

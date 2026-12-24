@@ -19,9 +19,10 @@ type Error = Box<dyn std::error::Error + Send + Sync>;
 
 /// Agents before this version do not report what the renderer needs.
 const MIN_PROTOCOL: i64 = 2;
-/// Agents before this version cannot change the router's own config, set up
-/// Tailscale or hand over Wi-Fi.
+/// Agents before this version cannot change the router's own config, such as its
+/// radios, set up Tailscale or hand over Wi-Fi.
 pub const FULL_CONTROL: i64 = 3;
+const TOO_OLD: &str = "Update the agent on this router to configure it";
 const KEEP_REVISIONS: i64 = 50;
 
 pub const NO_KEY: &str = "The server needs ENCRYPTION_KEY to store settings, see the README";
@@ -227,16 +228,19 @@ fn plan(
             return Ok(Apply::default());
         }
         if device.protocol_version < MIN_PROTOCOL {
-            return Err("Update the agent on this router to configure it".into());
+            return Err(TOO_OLD.into());
         }
         let inventory = (inventory.as_ref())
             .ok_or("This router has not reported its radios and networks yet")?;
         if !new_agent && !(settings.edits.is_empty() && settings.tailscale.is_none()) {
             return Err("Update the agent on this router to change its own config".into());
         }
-        let owned = &current.packages;
+        let packages = render::render(site, &settings, inventory, &current.packages, gateways)?;
+        if !new_agent && edits::needs_new_agent(&packages, None) {
+            return Err(TOO_OLD.into());
+        }
         Ok(Apply {
-            packages: render::render(site, &settings, inventory, owned, gateways)?,
+            packages,
             tailscale: settings.tailscale,
             ..Default::default()
         })

@@ -13,7 +13,7 @@ use openwrt_mgmt_proto::portal::{
     RevisionDetail, RevisionState, SaveSiteRequest, Series, SiteDetail,
 };
 use openwrt_mgmt_proto::settings::{
-    Action, Band, DeviceSettings, Edit, OwnNetwork, Security, SiteSettings, Wifi,
+    Action, Band, DeviceSettings, Edit, OwnNetwork, Radio, Security, SiteSettings, Wifi,
 };
 use openwrt_mgmt_proto::v1::{
     AgentMessage, Hello, Option as UciOption, Report, ServerMessage, Status, UpgradeFailure,
@@ -518,6 +518,13 @@ async fn portal_is_closed_to_strangers(db: PgPool) {
 const NETWORK: &str = "config device\n\toption name 'br-lan'\n\toption type 'bridge'\n\nconfig interface 'lan'\n\toption device 'br-lan'\n\toption ipaddr '192.168.1.1'\n\toption netmask '255.255.255.0'\n";
 const WIRELESS: &str = "config wifi-device 'radio0'\n\toption type 'mac80211'\n\toption band '5g'\n\toption channel '36'\n\toption htmode 'HE80'\n\toption disabled '1'\n\nconfig wifi-iface 'default_radio0'\n\toption device 'radio0'\n\toption ssid 'OpenWrt'\n\toption encryption 'none'\n";
 
+/// The lines of a config, for when their order does not matter.
+fn sorted(text: &str) -> Vec<&str> {
+    let mut lines: Vec<_> = text.lines().filter(|l| !l.is_empty()).collect();
+    lines.sort();
+    lines
+}
+
 /// A directory of its own for one more router that trusts the same server.
 fn router_dir(ca: &TempDir, wireless: &str) -> TempDir {
     let dir = tempfile::tempdir().unwrap();
@@ -739,6 +746,51 @@ async fn settings_reach_the_router(db: PgPool) {
     agent.stop();
 }
 
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn a_radio_keeps_options_we_do_not_know(db: PgPool) {
+    let (server, ca) = setup(db.clone()).await;
+    let wireless = WIRELESS.replace("\toption band", "\toption noscan '1'\n\toption band");
+    let (agent, id) = server.enroll(router_dir(&ca, &wireless)).await;
+    server.save_wifi("Home", "first password").await;
+    server.wait_for_config(id, ConfigState::Changed).await;
+    server.apply(false).await;
+    server.wait_for_config(id, ConfigState::Unspecified).await;
+
+    let settings = DeviceSettings {
+        radios: vec![Radio {
+            name: "radio0".into(),
+            channel: "100".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let path = format!("/api/devices/{id}/settings");
+    server.change(Method::PUT, &path, settings).await;
+    assert_eq!(
+        server.preview().await.changes[0].summary,
+        ["Sets the 5 GHz radio to channel 100"]
+    );
+    server.apply(false).await;
+    server.wait_for_config(id, ConfigState::Unspecified).await;
+    let changed = agent.config("wireless");
+    assert!(changed.contains("channel '100'") && changed.contains("noscan '1'"));
+    assert!(changed.contains("ssid 'Home'"));
+
+    server.go_back(id, 0, false).await;
+    server.wait_for_config(id, ConfigState::Changed).await;
+    assert_eq!(sorted(&agent.config("wireless")), sorted(&wireless));
+    let _dir = agent.stop();
+    server.wait_for_device("offline", false, true).await;
+
+    // Older agents would replace the whole radio.
+    sqlx::query("UPDATE device SET protocol_version = 2")
+        .execute(&db)
+        .await
+        .unwrap();
+    let blocked = server.wait_for_config(id, ConfigState::Blocked).await;
+    assert!(blocked.config_message.contains("Update the agent"));
+}
+
 const FIREWALL: &str = "config defaults\n\toption input 'REJECT'\n\nconfig rule\n\toption name 'Allow-Ping'\n\toption src 'wan'\n\toption target 'ACCEPT'\n\toption extra 'x'\n";
 
 fn option(name: &str, value: &str) -> UciOption {
@@ -914,12 +966,6 @@ async fn a_router_brings_its_config_to_the_site(db: PgPool) {
             "Replaces the site's fixed address of tv with that of the router",
         ]
     );
-    let sorted = |text: &str| {
-        let mut lines: Vec<String> = text.lines().map(String::from).collect();
-        lines.retain(|l| !l.is_empty());
-        lines.sort();
-        lines
-    };
     for _ in 0..2 {
         server.go_back(id, 0, false).await;
         server.wait_for_config(id, ConfigState::Changed).await;
@@ -937,8 +983,8 @@ async fn a_router_brings_its_config_to_the_site(db: PgPool) {
 #[sqlx::test(migrator = "MIGRATOR")]
 async fn a_failure_stops_the_rollout(db: PgPool) {
     let (server, ca) = setup(db).await;
-    // The agent refuses to take over an option it does not know.
-    let bad = WIRELESS.replace("\toption band", "\toption mystery '1'\n\toption band");
+    // The agent does not touch what somebody else called like a section of the site.
+    let bad = format!("{WIRELESS}\nconfig wifi-iface 'mgw1_radio0'\n\toption ssid 'Other'\n");
     let (bad, bad_id) = server.enroll(router_dir(&ca, &bad)).await;
     let (good, good_id) = server.enroll(router_dir(&ca, WIRELESS)).await;
     for id in [bad_id, good_id] {

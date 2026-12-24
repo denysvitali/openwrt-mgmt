@@ -82,7 +82,7 @@ message Status {
 // What the router looks like right now. Sent by approved routers after
 // connecting and every minute. Since protocol version 2.
 message Report {
-  // The complete wifi-device sections, because taking one over replaces it.
+  // The complete wifi-device sections, also with options the server may not set.
   repeated Section radios = 1;
   // Wi-Fi networks the server did not create, without their passwords. The name
   // is empty for sections without one, which cannot be adopted.

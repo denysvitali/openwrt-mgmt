@@ -104,7 +104,9 @@ The agent touches only sections it created or that an admin explicitly adopted. 
 Drift is computed on owned sections only. Local edits are shown in the portal, never silently overwritten.
 Dropping a created section deletes it; dropping an adopted one leaves it in place.
 
-For a site, the server creates only sections named `mg...`, and adopts only radios. The router's own networks stay out of its hands: an extra network is a
+For a site, the server creates only sections named `mg...`, and sets only the options of radios that it needs. Radios often have others, which
+the agent would refuse. Servers up to 0.5 adopted radios as a whole. Such a radio shows no change, and becomes a patch with the next revision.
+The router's own networks stay out of its hands: an extra network is a
 bridge of its own on a VLAN of the LAN device. A radio that gets turned on would also bring up dormant networks such as the default
 open "OpenWrt" one, so those are adopted too, and turned off.
 

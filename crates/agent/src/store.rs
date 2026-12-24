@@ -784,6 +784,48 @@ mod tests {
         assert_eq!(router.files()["firewall"], now);
     }
 
+    /// As radios were once.
+    #[test]
+    fn a_section_can_be_given_back_except_for_some_options() {
+        let router = Router::new();
+        let (mut store, _) = router.open();
+        let apply = |revision, section| Apply {
+            revision,
+            packages: vec![Package {
+                name: "network".into(),
+                sections: vec![section],
+            }],
+            ..Default::default()
+        };
+        let whole = PbSection {
+            adopt: true,
+            ..section("interface", "wan", ("proto", "none"))
+        };
+        store.begin(&apply(1, whole.clone())).unwrap().unwrap();
+        store.commit().unwrap();
+        let path = router.0.path().join("config/network");
+        let applied = fs::read_to_string(&path).unwrap();
+        let patch = PbSection {
+            patch: true,
+            ..section("interface", "wan", ("proto", "none"))
+        };
+        store.begin(&apply(2, patch.clone())).unwrap().unwrap();
+        store.commit().unwrap();
+        assert_eq!(router.files()["network"], applied);
+
+        // Now an admin may add to it, also what the server could not set.
+        let edited = format!("{applied}\toption unknown '1'\n");
+        fs::write(&path, &edited).unwrap();
+        assert!(store.local_changes().is_empty());
+        store.begin(&apply(3, patch)).unwrap().unwrap();
+        assert_eq!(router.files()["network"], edited);
+        store.recover().unwrap();
+        assert_eq!(router.files()["network"], edited);
+        store.begin(&apply(4, whole)).unwrap().unwrap();
+        store.commit().unwrap();
+        assert_eq!(router.files()["network"], applied);
+    }
+
     #[test]
     fn local_changes_are_not_overwritten_silently() {
         let router = Router::new();

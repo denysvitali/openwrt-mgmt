@@ -82,8 +82,8 @@ To start over without it: `UPDATE site SET settings = NULL; UPDATE device SET se
 3. If a router has no network called `lan`, choose which one is the LAN of the site, on its Network tab. Nothing can be applied before that.
 4. Choose "Review changes" and apply them. Saving alone changes no router.
 
-The settings of a site never touch the networks a router has, or anything set up in LuCI, with two exceptions: the radios that
-carry a site's Wi-Fi, and open Wi-Fi networks that would come on air when such a radio is turned on. Those are turned off.
+The settings of a site never touch the networks a router has, or anything set up in LuCI, with two exceptions: some options of the
+radios that carry a site's Wi-Fi, such as the country, and open Wi-Fi networks that would come on air when such a radio is turned on. Those are turned off.
 Extra networks travel between routers as tagged VLANs on the LAN.
 
 A router that was set up before can bring its Wi-Fi, networks and fixed addresses to the site: choose "Import to the site" on its page.

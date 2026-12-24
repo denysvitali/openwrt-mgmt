@@ -14,6 +14,7 @@ use crate::{App, render};
 use axum::Extension;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
+use openwrt_mgmt_proto::policy;
 use openwrt_mgmt_proto::portal::{RestoreRequest, RevisionDetail};
 use openwrt_mgmt_proto::v1::{Apply, Option as UciOption, Package, Report, Section};
 use std::collections::BTreeMap;
@@ -165,6 +166,9 @@ pub fn with_own(mut config: Apply, replaced: Vec<Apply>, router: &Report) -> (Ap
             };
             let what = describe(&section.r#type, label);
             section.fingerprint = now.map(|s| s.fingerprint.clone()).unwrap_or_default();
+            if let Some(now) = now.filter(|_| section.adopt && section.r#type == "wifi-device") {
+                keep_unknown(section, now);
+            }
             if section.patch && now.is_none() {
                 warnings.push(format!(
                     "Leaves out {what}, because it is not on the router anymore."
@@ -188,6 +192,26 @@ pub fn with_own(mut config: Apply, replaced: Vec<Apply>, router: &Report) -> (Ap
     }
     config.packages.retain(|p| !p.sections.is_empty());
     (config, warnings)
+}
+
+/// Radios used to be taken over as a whole, but agents refuse options they do
+/// not know. If there are any, this only changes the others.
+fn keep_unknown(radio: &mut Section, now: &Section) {
+    let allowed = policy::allowed("wireless", &radio.r#type).unwrap_or_default();
+    let known = |o: &UciOption| allowed.contains(&o.name.as_str());
+    if radio.options.iter().chain(&now.options).all(known) {
+        return;
+    }
+    radio.options.retain(known);
+    for option in now.options.iter().filter(|o| known(o)) {
+        if !radio.options.iter().any(|o| o.name == option.name) {
+            radio.options.push(UciOption {
+                name: option.name.clone(),
+                ..Default::default()
+            });
+        }
+    }
+    (radio.adopt, radio.patch) = (false, true);
 }
 
 /// Gives options of a section the value they have in `options`, or none.
@@ -349,6 +373,18 @@ mod tests {
                     ],
                 ),
             ]),
+            // Radios are not taken over anymore, only what the site needs of them.
+            apply(vec![package(
+                "wireless",
+                vec![
+                    patch(
+                        "wifi-device",
+                        "radio0",
+                        &[("channel", "11"), ("disabled", "")],
+                    ),
+                    section("wifi-iface", "mgw1_radio0", &[("ssid", "Home")]),
+                ],
+            )]),
             // The server has nothing to do with this router for a while.
             apply(vec![]),
             apply(vec![
@@ -362,7 +398,14 @@ mod tests {
                 ),
                 package(
                     "wireless",
-                    vec![patch("wifi-iface", "own", &[("disabled", "0")])],
+                    vec![
+                        patch("wifi-iface", "own", &[("disabled", "0")]),
+                        patch(
+                            "wifi-device",
+                            "radio0",
+                            &[("country", "DE"), ("txpower", "10")],
+                        ),
+                    ],
                 ),
             ]),
         ];
@@ -399,6 +442,24 @@ mod tests {
         let back = run(now, &current, &first);
         let released = run(back.clone(), &first, &Apply::default());
         assert_eq!(show(&released), show(&back));
+    }
+
+    #[test]
+    fn a_radio_keeps_what_agents_refuse() {
+        let mut now = router();
+        let options = &mut now.config[2].sections[0].options;
+        options.extend(section("", "", &[("noscan", "1"), ("txpower", "10")]).options);
+        // From when radios were taken over as a whole.
+        let old = [("type", "mac80211"), ("channel", "6"), ("country", "CH")];
+        let radio = adopt("wifi-device", "radio0", &old);
+        let old = apply(vec![package("wireless", vec![radio])]);
+        let (config, warnings) = with_own(old, Vec::new(), &now);
+        assert_eq!((policy::check(&config), warnings.len()), (Ok(()), 0));
+        let after = run(now, &Apply::default(), &config);
+        let radio = &after.config[2].sections[0];
+        let values = ["noscan", "channel", "country", "txpower", "disabled"];
+        let values = values.map(|name| scalar(radio, name));
+        assert_eq!(values, ["1", "6", "CH", "", ""]);
     }
 
     #[test]

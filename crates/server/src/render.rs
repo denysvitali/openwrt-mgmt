@@ -322,6 +322,25 @@ impl Output {
             added.fingerprint = section.fingerprint.clone();
         }
     }
+
+    /// Changes some options of a section the router already has. Those without a
+    /// value are removed.
+    fn patch(&mut self, package: &str, section: &Section, options: Vec<(&str, Option<Value>)>) {
+        let options = options.into_iter().map(|(name, value)| UciOption {
+            name: name.into(),
+            value,
+            ..Default::default()
+        });
+        let section = Section {
+            r#type: section.r#type.clone(),
+            name: section.name.clone(),
+            fingerprint: section.fingerprint.clone(),
+            options: options.collect(),
+            patch: true,
+            ..Default::default()
+        };
+        self.push(package, section);
+    }
 }
 
 fn one(value: impl ToString) -> Value {
@@ -562,22 +581,22 @@ fn add_radio(
         return Ok(());
     }
 
-    let mut options = current_options(radio);
+    let mut options = Vec::new();
     if !site.country.is_empty() {
-        options.insert("country", one(&site.country));
+        options.push(("country", Some(one(&site.country))));
     }
     if !wanted.channel.is_empty() {
-        options.insert("channel", one(&wanted.channel));
+        options.push(("channel", Some(one(&wanted.channel))));
     }
     if wanted.width != 0 {
-        options.insert("htmode", one(mode(radio, band, wanted.width)?));
+        options.push(("htmode", Some(one(mode(radio, band, wanted.width)?))));
     }
     if wanted.disabled {
-        options.insert("disabled", one(1));
+        options.push(("disabled", Some(one(1))));
     } else if !wifi.is_empty() {
-        options.remove("disabled");
+        options.push(("disabled", None));
     }
-    out.adopt("wireless", radio, options);
+    out.patch("wireless", radio, options);
     if wanted.disabled || wifi.is_empty() {
         return Ok(());
     }
@@ -663,7 +682,7 @@ fn current_options(section: &Section) -> BTreeMap<&str, Value> {
 /// What changes, as lines of `package.section.option='value'`. Removed lines
 /// come first in each section.
 pub fn diff(old: &Apply, new: &Apply) -> Vec<(bool, String)> {
-    let (old, new) = (lines(old), lines(new));
+    let (old, new) = (lines(&narrowed(old, new)), lines(new));
     let keys: BTreeSet<_> = old.keys().chain(new.keys()).collect();
     let mut out = Vec::new();
     for key in keys {
@@ -750,6 +769,37 @@ pub fn original<'a>(router: &'a Report, package: &str, section: &Section) -> Opt
     })
 }
 
+/// The options that a patch changes, with the value they have in `section`.
+fn before_patch(section: &Section, patch: &Section) -> Vec<UciOption> {
+    let options = patch.options.iter().map(|changed| {
+        let found = section.options.iter().find(|o| o.name == changed.name);
+        found.cloned().unwrap_or(UciOption {
+            name: changed.name.clone(),
+            ..Default::default()
+        })
+    });
+    options.collect()
+}
+
+/// `old` as seen by `new`. Radios used to be taken over as a whole. Where `new`
+/// only patches such a section, the rest of it stays, so that is no change.
+fn narrowed(old: &Apply, new: &Apply) -> Apply {
+    let mut old = old.clone();
+    for package in &mut old.packages {
+        let same = new.packages.iter().filter(|p| p.name == package.name);
+        let patches: Vec<_> = (same.flat_map(|p| &p.sections))
+            .filter(|s| s.patch)
+            .collect();
+        for section in package.sections.iter_mut().filter(|s| s.adopt) {
+            if let Some(patch) = patches.iter().find(|p| p.name == section.name) {
+                section.options = before_patch(section, patch);
+                (section.adopt, section.patch) = (false, true);
+            }
+        }
+    }
+    old
+}
+
 /// What the router has itself of what `wanted` changes for the first time:
 /// whole sections if they are replaced or removed, or the options of a patch.
 pub fn replaced(current: &Apply, wanted: &Apply, router: &Report) -> Apply {
@@ -768,17 +818,10 @@ pub fn replaced(current: &Apply, wanted: &Apply, router: &Report) -> Apply {
                 ..original(router, &package.name, section)?.clone()
             };
             if section.patch {
-                let options = section.options.iter().map(|wanted| {
-                    let found = own.options.iter().find(|o| o.name == wanted.name);
-                    found.cloned().unwrap_or(UciOption {
-                        name: wanted.name.clone(),
-                        ..Default::default()
-                    })
-                });
+                own.options = before_patch(&own, section);
                 // What the server set counts, not what became of it on the router.
                 let set = old.map(|s| s.options.as_slice()).unwrap_or_default();
-                let options = options.filter(|o| !set.iter().any(|s| s.name == o.name));
-                own.options = options.collect();
+                (own.options).retain(|o| !set.iter().any(|s| s.name == o.name));
             }
             Some(own)
         });
@@ -796,7 +839,7 @@ pub fn replaced(current: &Apply, wanted: &Apply, router: &Report) -> Apply {
 /// `current` with what the router has itself of what `wanted` changes, so that a
 /// diff shows what really happens on the router.
 pub fn before(current: &Apply, wanted: &Apply, router: &Report) -> Apply {
-    let mut before = current.clone();
+    let mut before = narrowed(current, wanted);
     for package in replaced(current, wanted, router).packages {
         let Some(known) = before.packages.iter_mut().find(|p| p.name == package.name) else {
             before.packages.push(package);
@@ -965,24 +1008,78 @@ mod tests {
         assert!(!config.contains("mgtw"), "{config}");
     }
 
+    /// Does to the radios what the agent does.
+    fn patch_radios(router: &mut Report, packages: &[Package]) {
+        let sections = packages.iter().flat_map(|p| &p.sections);
+        for patch in sections.filter(|s| s.r#type == "wifi-device") {
+            assert!(patch.patch && !patch.adopt);
+            let mut radios = router.radios.iter_mut();
+            let radio = radios.find(|r| r.name == patch.name).unwrap();
+            for option in &patch.options {
+                radio.options.retain(|o| o.name != option.name);
+                radio
+                    .options
+                    .extend(option.value.is_some().then(|| option.clone()));
+            }
+        }
+    }
+
     /// Otherwise every router would show changes to apply forever.
     #[test]
     fn stays_the_same_once_applied() {
         let first = render(&site(), &Default::default(), &router(), &[], 1).unwrap();
         let wireless = first.iter().find(|p| p.name == "wireless").unwrap();
         let mut now = router();
-        for radio in &mut now.radios {
-            if let Some(ours) = wireless.sections.iter().find(|s| s.name == radio.name) {
-                *radio = Section {
-                    adopt: false,
-                    ..ours.clone()
-                };
-            }
-        }
+        patch_radios(&mut now, &first);
         (now.other_wifi).retain(|o| !wireless.sections.iter().any(|s| s.name == o.name));
         assert_eq!(now.other_wifi.len(), 1);
         let second = render(&site(), &Default::default(), &now, &first, 1).unwrap();
         assert_eq!(diff(&config(&first), &config(&second)), []);
+    }
+
+    /// Servers up to 0.5 took over radios with all their options.
+    #[test]
+    fn a_radio_taken_over_as_a_whole_shows_no_change() {
+        let mut device = DeviceSettings {
+            radios: vec![Radio {
+                name: "radio1".into(),
+                channel: "100".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut now = router();
+        let wanted = render(&site(), &device, &now, &[], 1).unwrap();
+        patch_radios(&mut now, &wanted);
+        let mut old = config(&wanted);
+        let packages = old.packages.iter_mut();
+        for section in packages.flat_map(|p| &mut p.sections) {
+            if let Some(radio) = now.radios.iter().find(|r| r.name == section.name) {
+                *section = Section {
+                    adopt: true,
+                    ..radio.clone()
+                };
+            }
+        }
+        let render = |device: &DeviceSettings| {
+            config(&render(&site(), device, &now, &old.packages, 1).unwrap())
+        };
+        let wanted = render(&device);
+        assert_eq!(diff(&old, &wanted), []);
+        assert_eq!(diff(&before(&old, &wanted, &now), &wanted), []);
+        // What it had before the server came is stored with an older revision.
+        let taken = replaced(&old, &wanted, &now);
+        assert!(taken.packages.iter().all(|p| p.sections.is_empty()));
+
+        // Leaving the channel to the router again is none either.
+        device.radios[0].channel.clear();
+        assert_eq!(diff(&old, &render(&device)), []);
+        device.radios[0].channel = "36".into();
+        let line = |added, channel| (added, format!("wireless.radio1.channel='{channel}'"));
+        assert_eq!(
+            diff(&old, &render(&device)),
+            [line(false, 100), line(true, 36)]
+        );
     }
 
     #[test]
@@ -1129,7 +1226,7 @@ mod tests {
             ..Default::default()
         };
         let render = |width| render(&site(), &device(width), &router(), &[], 1);
-        assert!(text(&render(160).unwrap()).contains("wireless.radio1.disabled='1'"));
+        assert!(!text(&render(160).unwrap()).contains("wireless.radio1.disabled"));
         assert!(render(320).unwrap_err().contains("160 MHz"));
     }
 

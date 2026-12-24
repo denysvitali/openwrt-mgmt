@@ -450,14 +450,16 @@ impl<'a> Reviewer<'a> {
                 ));
                 continue;
             };
-            if is_off(old) != is_off(new) {
+            // What a patch does not mention stays as it is on the router.
+            let sets = |option: &str| !new.patch || new.options.iter().any(|o| o.name == option);
+            if sets("disabled") && is_off(old) != is_off(new) {
                 let verb = if is_off(new) { "off" } else { "on" };
                 self.say(format!("Turns {verb} the {radio}"));
             }
             let mut parts = Vec::new();
             let differs = |option| {
                 (
-                    scalar(old, option) != scalar(new, option),
+                    sets(option) && scalar(old, option) != scalar(new, option),
                     scalar(new, option),
                 )
             };
@@ -478,6 +480,14 @@ impl<'a> Reviewer<'a> {
             }
             if !parts.is_empty() {
                 self.say(format!("Sets the {radio} to {}", parts.join(" and ")));
+            }
+            let left = (old.options.iter()).filter(|o| !sets(&o.name) && o.value.is_some());
+            let left: Vec<_> = left.map(|o| radio_option(&o.name)).collect();
+            if !left.is_empty() {
+                let left = and(&left);
+                self.say(format!(
+                    "No longer sets the {left} of the {radio}, which stays as it is"
+                ));
             }
             if let (true, code) = differs("country") {
                 country = Some(match (scalar(old, "country"), code) {
@@ -634,6 +644,14 @@ fn wifi_option(name: &str) -> &str {
         "encryption" => "security",
         "hidden" => "visibility",
         "isolate" => "isolation",
+        name => name,
+    }
+}
+
+fn radio_option(name: &str) -> &str {
+    match name {
+        "htmode" => "width",
+        "disabled" => "state",
         name => name,
     }
 }
@@ -860,6 +878,12 @@ mod tests {
             ]
         );
         assert_eq!(third.warnings.len(), 2, "{:?}", third.warnings);
+        let now_third = wanted(&later, &device, &router, &now);
+        device.radios.clear();
+        assert_eq!(
+            of(&later, &device, &router, &now_third).summary,
+            ["No longer sets the channel and width of the 2.4 GHz radio, which stays as it is"]
+        );
 
         // Nothing for it anymore. That is not the same as going back.
         let fourth = of(&Default::default(), &Default::default(), &router, &now);
