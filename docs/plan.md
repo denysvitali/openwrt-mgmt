@@ -265,6 +265,19 @@ The images are published with each version of the agent, and checked like the ag
 compares it at each start, as flash wears out. The same sources give the same image, so Tailscale only restarts after an agent update that brings
 another one.
 
+### Software that config needs
+
+Some config needs packages that OpenWrt does not bring along. The agent has a fixed list of them (`policy::Feature`), and installs one from OpenWrt's own
+repositories once a config needs it. The server cannot ask for it in any other way, and never names a package.
+
+- **Before the trial:** the agent holds the config back while it installs, and then the server sends it again. So the trial has a short deadline as
+  always, and shows whether the router still reaches the server with everything in use. If it cannot be installed, the revision fails and nothing has changed.
+- **Space:** what it takes has to be free, and on top of that what an agent update needs. The agent installs nothing while Tailscale, the agent or
+  OpenWrt is changed, and the other way around.
+- **It stays** when no config needs it anymore. It does nothing then, `apk` could take along what someone else uses, and going back needs it again.
+- **Upgrades of OpenWrt:** an image from the portal has it, as it has all packages. After any other upgrade, the agent installs it again once the server
+  can be reached, and tries every ten minutes.
+
 ### Rolling out
 
 Saving settings changes no router. An admin reviews what would change on each one, in plain words and with a warning if devices may not be able to
@@ -479,7 +492,7 @@ server, an open page says that it is old, by the `portal-build` header.
 
 A compromised server can reconfigure every router, so limit what it can ask for:
 
-- No remote shell and no arbitrary exec in the protocol. It can only have Tailscale installed, from OpenWrt's own repositories or this one's releases, and a newer OpenWrt of the same release line, from its build service.
+- No remote shell and no arbitrary exec in the protocol. It can only have Tailscale installed, from OpenWrt's own repositories or this one's releases, what is on the agent's list for config that needs it, and a newer OpenWrt of the same release line, from its build service.
 - It could still open the firewall, ask for Wi-Fi passwords, or bring routers into a tailnet of its own. That is the price of managing these.
 - Someone on the router can forbid all changes, Tailscale, or handing out Wi-Fi passwords, in its `/etc/config/openwrt-mgmt` (`limits.rs`). The agent
   enforces that and the server only knows it, to say so earlier. If the file cannot be read, everything is forbidden, but Tailscale stays as it is. A test that is running still ends as usual.

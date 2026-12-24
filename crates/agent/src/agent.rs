@@ -3,6 +3,7 @@
 use crate::conn::{Connection, Endpoint};
 use crate::identity::Identity;
 use crate::metrics::Collector;
+use crate::packages;
 use crate::reload::{self, Reload};
 use crate::scan::Scanner;
 use crate::store::Store;
@@ -32,6 +33,7 @@ pub const VERSION: &str = match option_env!("AGENT_VERSION") {
     None => env!("CARGO_PKG_VERSION"),
 };
 
+const INSTALLING: &str = "It is installing what its config needs";
 const REPORT_INTERVAL: Duration = Duration::from_secs(60);
 /// While someone is waiting in the portal. The server takes ten a minute.
 const QUICK_REPORT_INTERVAL: Duration = Duration::from_secs(15);
@@ -59,6 +61,7 @@ pub struct Agent {
     pub metrics: Collector,
     pub scanner: Scanner,
     pub tailscale: tailscale::Manager,
+    pub packages: packages::Manager,
     pub firmware: firmware::Manager,
     /// Since when this agent is about to be replaced.
     pub installing: Option<Instant>,
@@ -125,7 +128,20 @@ impl Agent {
         let mut shown = UpgradeStep::Unspecified;
         let mut held_back = false;
         loop {
-            if !self.is_installing() && std::mem::take(&mut held_back) {
+            if connection.approved
+                && let Some(done) = self.packages.finish()
+            {
+                if let Some((revision, reason)) = done {
+                    self.store.reject(revision, reason);
+                }
+                held_back = true;
+                reported = None;
+            }
+            if !self.is_installing()
+                && !self.packages.is_busy()
+                && !self.tailscale.is_busy()
+                && std::mem::take(&mut held_back)
+            {
                 // The server answers with what the router should have.
                 connection.send(self.status(None))?;
             }
@@ -142,12 +158,13 @@ impl Agent {
             }
             if connection.approved {
                 let step = match limits::known(&self.store) {
-                    Some(limits) => {
+                    // One after the other, as they share the package manager.
+                    Some(limits) if !self.packages.is_busy() => {
                         let wanted = self.store.tailscale().filter(|_| !limits.no_tailscale);
                         self.tailscale.tick(wanted)
                     }
                     // A typo must not turn it off: whoever made it may need it to get in.
-                    None => self.tailscale.finish().unwrap_or(Step::Nothing),
+                    _ => self.tailscale.finish().unwrap_or(Step::Nothing),
                 };
                 match step {
                     Step::Nothing => {}
@@ -161,7 +178,14 @@ impl Agent {
             if connection.approved {
                 let is_free =
                     !self.tailscale.is_busy() && self.upgrades.step() == UpgradeStep::Unspecified;
-                if self.firmware.tick(is_free) {
+                if self.firmware.tick(is_free && !self.packages.is_busy()) {
+                    reported = None;
+                }
+                if is_free
+                    && !self.firmware.is_busy()
+                    && !limits::read(&self.store).only_monitor
+                    && self.packages.keep(self.store.applied())
+                {
                     reported = None;
                 }
             }
@@ -174,6 +198,7 @@ impl Agent {
                 let mut report = report::collect(&self.store);
                 report.upgrade_failure = self.upgrades.failure();
                 report.tailscale = Some(self.tailscale.status());
+                report.software = Some(self.packages.status());
                 report.firmware = Some(self.firmware.status());
                 let metrics = self.metrics.collect(&report).encode_to_vec();
                 connection.send_body(agent_message::Body::Report(Box::new(report)))?;
@@ -263,6 +288,8 @@ impl Agent {
                     eprintln!("upgrading to {}", upgrade.version);
                     let started = if self.tailscale.is_busy() {
                         Err("Tailscale is being set up".into())
+                    } else if self.packages.is_busy() {
+                        Err(INSTALLING.into())
                     } else if self.firmware.is_busy() {
                         Err("OpenWrt is being upgraded".into())
                     } else {
@@ -284,6 +311,18 @@ impl Agent {
                 eprintln!("revision {} waits for the upgrade", apply.revision);
                 settled(self.store.recover());
                 held_back = true;
+                continue;
+            }
+            // What it needs comes first, as that may take minutes. Then the server
+            // sends it again, unless an admin has something else in mind by then.
+            let is_free = !self.tailscale.is_busy();
+            if self.packages.is_busy()
+                || self.store.accepts(&apply) && !self.packages.prepare(&apply, is_free)
+            {
+                eprintln!("revision {} waits for software", apply.revision);
+                settled(self.store.recover());
+                held_back = true;
+                reported = None;
                 continue;
             }
             eprintln!("applying revision {}", apply.revision);
@@ -321,6 +360,9 @@ impl Agent {
         // The change would count as failed.
         if self.tailscale.is_busy() {
             return Err("Tailscale is being set up".into());
+        }
+        if self.packages.is_busy() {
+            return Err(INSTALLING.into());
         }
         if ubus("system", "info")["uptime"].as_u64() < Some(MIN_UPTIME) {
             return Err("It has only just started, try again in a few minutes".into());

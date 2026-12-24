@@ -2,7 +2,7 @@
 //! options run scripts or load files, so it refuses anything not listed here.
 //! The server uses the same list to refuse things early.
 
-use crate::v1::{Apply, Section, Tailscale, option::Value};
+use crate::v1::{Apply, Package, Section, Tailscale, option::Value};
 use std::collections::BTreeSet;
 use std::net::IpAddr;
 
@@ -225,6 +225,21 @@ const ALLOWED: &[(&str, &str, &[&str])] = &[
         "timeserver",
         &["enabled", "enable_server", "use_dhcp", "server"],
     ),
+    // Its scripts put these on command lines, so `is_valid_queue` checks each value.
+    (
+        "sqm",
+        "queue",
+        &[
+            "enabled",
+            "interface",
+            "download",
+            "upload",
+            "qdisc",
+            "script",
+            "linklayer",
+            "overhead",
+        ],
+    ),
     // The rest runs scripts, gives out files, or decides who gets to see them.
     ("uhttpd", "uhttpd", &["redirect_https"]),
     (
@@ -280,6 +295,79 @@ pub fn allowed(package: &str, kind: &str) -> Option<&'static [&'static str]> {
     let found = ALLOWED.iter().find(|(p, k, _)| *p == package && *k == kind);
     found.map(|(_, _, options)| *options)
 }
+
+/// What some config needs and OpenWrt does not bring along. The agent installs it from
+/// OpenWrt's own repositories before it tries the config. The server never names a
+/// package: all it can do is send config, so this list is all it can get installed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Feature {
+    Shaping,
+}
+
+impl Feature {
+    pub fn package(self) -> &'static str {
+        match self {
+            Self::Shaping => "sqm-scripts",
+        }
+    }
+
+    /// What it takes on flash, with everything it needs itself, and some to spare.
+    pub fn storage(self) -> u64 {
+        match self {
+            Self::Shaping => 2 * 1024 * 1024,
+        }
+    }
+}
+
+/// Agents since this version of the protocol install features.
+pub const FEATURES: u32 = 9;
+
+pub fn features(packages: &[Package]) -> Vec<Feature> {
+    let has = |name: &str, needs: fn(&Section) -> bool| {
+        let sections = packages.iter().filter(|p| p.name == name);
+        (sections.flat_map(|p| &p.sections)).any(|s| !s.remove && needs(s))
+    };
+    let shapes = has("sqm", |s| scalar(s, "enabled") != Some("0"));
+    shapes.then_some(Feature::Shaping).into_iter().collect()
+}
+
+fn scalar<'a>(section: &'a Section, option: &str) -> Option<&'a str> {
+    let mut options = section.options.iter();
+    match &options.find(|o| o.name == option)?.value {
+        Some(Value::Scalar(value)) => Some(value),
+        _ => None,
+    }
+}
+
+/// In kbit/s. With less, hardly anything gets through anymore, and the router could
+/// still reach the server, so it would not go back.
+pub const MIN_SPEED: u32 = 500;
+pub const MAX_SPEED: u32 = 10_000_000;
+
+/// Whether an option of traffic shaping may have this value.
+pub fn is_valid_queue(option: &str, value: &str) -> bool {
+    match option {
+        "enabled" => ["0", "1"].contains(&value),
+        "interface" => {
+            (1..=15).contains(&value.len())
+                && value.starts_with(|c: char| c.is_ascii_alphanumeric())
+                && (value.bytes()).all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+        }
+        "download" | "upload" => {
+            let speed = value.parse().ok();
+            value.bytes().all(|b| b.is_ascii_digit())
+                && speed.is_some_and(|s: u32| (MIN_SPEED..=MAX_SPEED).contains(&s))
+        }
+        "qdisc" => value == "cake",
+        "script" => value == "piece_of_cake.qos",
+        "linklayer" => value == "ethernet",
+        "overhead" => value == "44",
+        _ => false,
+    }
+}
+
+/// Without them, its scripts would take numbers of their own.
+pub const QUEUE_NEEDS: [&str; 4] = ["interface", "download", "upload", "script"];
 
 pub fn is_secret(option: &str) -> bool {
     SECRETS.contains(&option)
@@ -363,6 +451,12 @@ pub fn check(apply: &Apply) -> Result<(), String> {
             if !sections.insert(name) {
                 return Err(format!("section '{p}.{name}' listed twice"));
             }
+            if kind == "queue" && !section.patch && !section.remove {
+                let missing = QUEUE_NEEDS.iter().find(|n| scalar(section, n).is_none());
+                if let Some(option) = missing {
+                    return Err(format!("option '{p}.{name}.{option}' is missing"));
+                }
+            }
             let mut options = BTreeSet::new();
             for option in &section.options {
                 let path = format!("{p}.{name}.{}", option.name.escape_debug());
@@ -381,6 +475,9 @@ pub fn check(apply: &Apply) -> Result<(), String> {
                 // Values end up in line-based files such as hostapd.conf.
                 if values.iter().any(|v| v.chars().any(char::is_control)) {
                     return Err(format!("option '{path}' contains control characters"));
+                }
+                if kind == "queue" && !values.iter().all(|v| is_valid_queue(&option.name, v)) {
+                    return Err(format!("option '{path}' has a value that is not allowed"));
                 }
             }
         }
@@ -429,6 +526,50 @@ mod tests {
         ] {
             assert!(check(&bad).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn shaping_runs_no_other_script_and_leaves_enough() {
+        let with = |option: &str, value: &str| {
+            let mut apply = apply("sqm", "queue", "mgx1", "enabled", "1");
+            let section = &mut apply.packages[0].sections[0];
+            for (name, value) in [
+                ("interface", "pppoe-wan"),
+                ("download", "50000"),
+                ("upload", "500"),
+                ("script", "piece_of_cake.qos"),
+                (option, value),
+            ] {
+                section.options.retain(|o| o.name != name);
+                section.options.push(Option {
+                    name: name.into(),
+                    value: Some(Value::Scalar(value.into())),
+                    ..Default::default()
+                });
+            }
+            apply
+        };
+        let good = with("overhead", "44");
+        assert_eq!(check(&good), Ok(()));
+        assert_eq!(features(&good.packages), [Feature::Shaping]);
+        assert!(features(&with("enabled", "0").packages).is_empty());
+        for (option, value) in [
+            ("script", "../../../tmp/x"),
+            ("interface", "eth0 root"),
+            ("interface", "../x"),
+            ("interface", "$(reboot)"),
+            ("download", "499"),
+            ("upload", "0"),
+            ("upload", "+900"),
+            ("overhead", "44 x"),
+            ("eqdisc_opts", "x"),
+        ] {
+            assert!(check(&with(option, value)).is_err(), "{option} {value}");
+        }
+        let mut short = good;
+        short.packages[0].sections[0].options.pop();
+        short.packages[0].sections[0].options.pop();
+        assert!(check(&short).is_err());
     }
 
     #[test]

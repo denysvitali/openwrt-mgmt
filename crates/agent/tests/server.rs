@@ -2,7 +2,7 @@
 
 use openwrt_mgmt_e2e::{FakeServer, section};
 use openwrt_mgmt_proto::Message;
-use openwrt_mgmt_proto::v1::{Apply, FailureKind, Package, SystemLog, UpgradeStep};
+use openwrt_mgmt_proto::v1::{Apply, Failure, FailureKind, Package, SystemLog, UpgradeStep};
 use std::fs;
 use std::path::Path;
 use std::process::{Child, Command};
@@ -28,7 +28,20 @@ echo "openwrt-mgmt: revision 1 was not confirmed, reverting"
 echo "netifd: an address""#;
 /// The service runs with what it finds when it is told.
 const UBUS: &str = r#"
-case "$4" in *config.change*dhcp*) cp config/dhcp running ;; esac"#;
+case "$4" in *config.change*dhcp*) cp config/dhcp running ;; esac
+[ "$2 $3" != "system info" ] || cat storage"#;
+/// Knows one package, which takes until there is a file called `go`.
+const APK: &str = r#"
+echo "$*" >>asked
+case "$*" in
+"info -e sqm-scripts") [ -f installed ] ;;
+*update) ;;
+*"add sqm-scripts")
+	while [ ! -f go ]; do sleep 0.1; done
+	[ ! -f broken ] || { echo "ERROR: no such package"; exit 1; }
+	touch installed ;;
+*) exit 1 ;;
+esac"#;
 
 struct Agent {
     dir: TempDir,
@@ -45,12 +58,14 @@ impl Agent {
             ("reload_config", RELOAD),
             ("ubus", UBUS),
             ("logread", LOGREAD),
+            ("apk", APK),
         ] {
             let path = dir.path().join("bin").join(name);
             let script = format!("#!/bin/sh\ncd {}{script}\n", dir.path().display());
             write_program(&path, &script);
         }
         fs::write(dir.path().join("running"), DHCP).unwrap();
+        fs::write(dir.path().join("storage"), storage(5000)).unwrap();
         fs::create_dir(dir.path().join("config")).unwrap();
         fs::write(dir.path().join("config/dhcp"), DHCP).unwrap();
         fs::write(dir.path().join("ca.pem"), &server.ca_pem).unwrap();
@@ -111,6 +126,22 @@ impl Agent {
         }
     }
 
+    fn touch(&self, name: &str) {
+        fs::write(self.dir.path().join(name), "").unwrap();
+    }
+
+    fn has(&self, name: &str) -> bool {
+        self.dir.path().join(name).exists()
+    }
+
+    fn wait_until(&self, what: impl Fn(&Self) -> bool) {
+        let deadline = Instant::now() + WAIT;
+        while !what(self) {
+            assert!(Instant::now() < deadline);
+            sleep(Duration::from_millis(50));
+        }
+    }
+
     fn dhcp(&self) -> String {
         fs::read_to_string(self.dir.path().join("config/dhcp")).unwrap()
     }
@@ -132,6 +163,27 @@ fn write_program(path: &Path, script: &str) {
     let mut install = Command::new("install");
     install.args(["-m", "700"]).arg(&source).arg(path);
     assert!(install.status().unwrap().success());
+}
+
+/// With this much left, in KiB.
+fn storage(free: u32) -> String {
+    format!(r#"{{"root":{{"total":9000,"avail":{free}}}}}"#)
+}
+
+/// Needs a package that OpenWrt does not have by default.
+fn shaping(revision: u64) -> Apply {
+    let mut apply = host(revision, "10.0.0.1");
+    let options = [
+        ("interface", "wan"),
+        ("download", "50000"),
+        ("upload", "10000"),
+        ("script", "piece_of_cake.qos"),
+    ];
+    apply.packages.push(Package {
+        name: "sqm".into(),
+        sections: vec![section("queue", "mgx1", &options)],
+    });
+    apply
 }
 
 fn host(revision: u64, ip: &str) -> Apply {
@@ -232,4 +284,59 @@ fn forbidden_config_is_rejected() {
     let status = agent.server.wait_for(WAIT, |s| s.last_failure.is_some());
     assert_eq!(status.last_failure.unwrap().kind(), FailureKind::Rejected);
     assert_eq!(agent.dhcp(), DHCP);
+}
+
+#[test]
+fn what_a_config_needs_is_installed_before_the_trial() {
+    let mut agent = Agent::new();
+    agent.server.desire(shaping(1), true);
+    let asked = |agent: &Agent, what: &str| {
+        let asked = fs::read_to_string(agent.dir.path().join("asked")).unwrap_or_default();
+        asked.contains(what)
+    };
+    agent.wait_until(|a| asked(a, "add sqm-scripts"));
+    // Nothing is on trial, however long it takes.
+    sleep(Duration::from_secs(2));
+    assert_eq!(agent.dhcp(), DHCP);
+    assert!(!agent.has("config/sqm") && !agent.has("state/txn.new") && !agent.has("state/txn"));
+    // If the agent stops, it starts over.
+    agent.kill();
+    fs::remove_file(agent.dir.path().join("asked")).unwrap();
+    agent.start();
+    agent.wait_until(|a| asked(a, "add sqm-scripts"));
+    agent.touch("go");
+    agent.server.wait_for(WAIT, |s| s.applied_revision == 1);
+    assert!(agent.has("config/sqm"));
+
+    // An upgrade of OpenWrt leaves the config and removes the package.
+    agent.kill();
+    fs::remove_file(agent.dir.path().join("installed")).unwrap();
+    agent.start();
+    agent.wait_until(|a| a.has("installed"));
+}
+
+#[test]
+fn a_config_fails_without_a_trial_if_something_cannot_be_installed() {
+    let agent = Agent::new();
+    agent.touch("go");
+    agent.touch("broken");
+    let failure = |revision| {
+        agent.server.desire(shaping(revision), true);
+        let is_it = |f: &Failure| f.revision == revision;
+        let status = agent
+            .server
+            .wait_for(WAIT, |s| s.last_failure.as_ref().is_some_and(is_it));
+        assert_eq!(agent.dhcp(), DHCP);
+        let failure = status.last_failure.unwrap();
+        assert_eq!(failure.kind(), FailureKind::Rejected);
+        failure.reason
+    };
+    let reason = failure(1);
+    assert!(reason.contains("no such package"), "{reason}");
+    fs::remove_file(agent.dir.path().join("broken")).unwrap();
+    // The agent could not be updated anymore.
+    fs::write(agent.dir.path().join("storage"), storage(4000)).unwrap();
+    let reason = failure(2);
+    assert!(reason.contains("not enough storage"), "{reason}");
+    assert!(!agent.has("installed"));
 }

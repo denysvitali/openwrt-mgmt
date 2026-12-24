@@ -14,7 +14,7 @@ use std::io::Read;
 use std::path::Path;
 
 /// Wi-Fi is reported on its own.
-const CONFIG: [&str; 5] = ["network", "firewall", "dhcp", "system", "uhttpd"];
+const CONFIG: [&str; 6] = ["network", "firewall", "dhcp", "system", "uhttpd", "sqm"];
 
 pub fn collect(store: &Store, report: &mut Report) {
     for name in CONFIG {

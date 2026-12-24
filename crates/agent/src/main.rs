@@ -8,6 +8,7 @@ mod limits;
 mod log;
 mod luci;
 mod metrics;
+mod packages;
 mod ping;
 mod radio;
 mod reload;
@@ -138,6 +139,7 @@ fn start() -> Result<(), Box<dyn Error>> {
                 metrics,
                 scanner: Default::default(),
                 tailscale,
+                packages: Default::default(),
                 firmware,
                 installing: None,
             }

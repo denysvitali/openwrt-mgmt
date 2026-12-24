@@ -95,6 +95,11 @@ impl Store {
         sections.any(|s| s.name == section && !s.patch && !s.remove)
     }
 
+    /// The config in use.
+    pub fn applied(&self) -> &Apply {
+        &self.applied
+    }
+
     pub fn tailscale(&self) -> Option<&Tailscale> {
         self.applied.tailscale.as_ref()
     }
@@ -171,6 +176,18 @@ impl Store {
             }
         }
         Ok(Err(self.failed.clone().unwrap_or_default()))
+    }
+
+    /// Whether `begin` would take this now.
+    pub fn accepts(&self, apply: &Apply) -> bool {
+        self.plan(apply).is_ok()
+    }
+
+    /// Records that a revision never got as far as `begin`.
+    pub fn reject(&mut self, revision: u64, reason: String) {
+        if revision > self.highest_revision() {
+            self.set_failure(&failure(revision, FailureKind::Rejected, reason));
+        }
     }
 
     /// Keeps the live revision.

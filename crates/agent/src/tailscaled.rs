@@ -58,7 +58,7 @@ const STORAGE_FOR_MODULES: u64 = MB;
 const IMAGE_SIZE: u64 = 3_900_000;
 /// An update of the agent needs 2.1 MB for a while: for the old package, and for the
 /// new program next to the old one.
-const STORAGE_FOR_UPDATES: u64 = 9 * MB / 4;
+pub const STORAGE_FOR_UPDATES: u64 = 9 * MB / 4;
 const STOP_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long memory and flash may stay in use after what they were in use for.
 const SETTLE_TIME: Duration = Duration::from_secs(10);
@@ -240,7 +240,7 @@ fn wait_for(condition: impl Fn() -> bool) {
     }
 }
 
-fn enough(what: &str, needed: u64, free: u64) -> Result {
+pub fn enough(what: &str, needed: u64, free: u64) -> Result {
     if free >= needed {
         return Ok(());
     }

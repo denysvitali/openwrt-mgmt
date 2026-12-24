@@ -138,6 +138,19 @@ message Report {
   repeated RadioChannels radio_channels = 20;
   // Since protocol version 8.
   Limits limits = 21;
+  // Since protocol version 9.
+  Software software = 22;
+}
+
+// What the router installs because its config needs it, such as for traffic shaping.
+// It has a fixed list of that, and takes it from OpenWrt's own repositories. A new
+// config is only tried once everything is there.
+message Software {
+  // What it is doing right now. Empty if nothing.
+  string progress = 1;
+  // Why something is missing that the config in use needs, for example after an
+  // upgrade of OpenWrt. The router tries again.
+  string problem = 2;
 }
 
 // What the router refuses, whoever asks. Only someone on the router itself can

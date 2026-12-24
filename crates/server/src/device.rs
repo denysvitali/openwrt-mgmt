@@ -562,6 +562,10 @@ fn sanitize_state(report: &mut Report) {
         all(&mut firmware.missing, 500);
         all(&mut firmware.without, 500);
     }
+    if let Some(software) = &mut report.software {
+        fix(&mut software.progress);
+        fix(&mut software.problem);
+    }
     if let Some(tailscale) = &mut report.tailscale {
         fix(&mut tailscale.version);
         fix(&mut tailscale.state);
