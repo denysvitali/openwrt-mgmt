@@ -9,17 +9,17 @@ use openwrt_mgmt_e2e::{section, tls_config};
 use openwrt_mgmt_proto::portal::apply_request::Item;
 use openwrt_mgmt_proto::portal::{
     AddSiteRequest, AgentUpdate, ApplyRequest, ConfigState, Device, DeviceDetail, EnrollmentToken,
-    EventKind, Events, Import, ImportRequest, LoginRequest, Metrics, Neighborhood, OutageCause,
-    Outages, Overview, Preview, RestoreRequest, RevisionDetail, RevisionState, RolloutState,
-    SaveSiteRequest, Series, SiteDetail,
+    EventKind, Events, Import, ImportRequest, InstallOpenwrtRequest, LoginRequest, Metrics,
+    Neighborhood, OutageCause, Outages, Overview, Preview, RestoreRequest, RevisionDetail,
+    RevisionState, RolloutState, SaveSiteRequest, Series, SiteDetail,
 };
 use openwrt_mgmt_proto::settings::{
     Action, Band, DeviceSettings, Edit, OwnNetwork, Radio, Security, SiteSettings, Wifi,
 };
 use openwrt_mgmt_proto::v1::{
-    AccessPoint, AgentMessage, DeviceInfo, Hello, Interface, Option as UciOption, Report,
-    ServerMessage, Station, Status, System, SystemLog, UpgradeFailure, UpgradeProgress,
-    UpgradeStep, agent_message, option::Value, server_message,
+    AccessPoint, AgentMessage, DeviceInfo, FirmwareStatus, FirmwareStep, Hello, Interface,
+    Option as UciOption, Report, ServerMessage, Station, Status, System, SystemLog, UpgradeFailure,
+    UpgradeProgress, UpgradeStep, agent_message, option::Value, server_message,
 };
 use openwrt_mgmt_proto::{Message, signed_content};
 use openwrt_mgmt_server::{App, Config, MIGRATOR, metrics, router, watch_rollouts};
@@ -340,6 +340,7 @@ impl Scripted {
                         status: Some(status.clone()),
                         device: Some(DeviceInfo {
                             hostname: "scripted".into(),
+                            openwrt_release: "25.12.7".into(),
                             ..Default::default()
                         }),
                     };
@@ -526,6 +527,8 @@ async fn portal_is_closed_to_strangers(db: PgPool) {
             (Method::POST, "/api/devices/1/scan"),
             (Method::POST, "/api/devices/1/restart"),
             (Method::POST, "/api/devices/1/log"),
+            (Method::POST, "/api/devices/1/openwrt"),
+            (Method::POST, "/api/devices/1/openwrt/install"),
             (Method::GET, "/api/devices/1/metrics/1"),
             (Method::GET, "/api/sites/1/clients/x/metrics/1"),
             (Method::PUT, "/api/sites/1/auto-update"),
@@ -2405,4 +2408,162 @@ async fn a_router_tells_why_it_was_away(db: PgPool) {
     assert_eq!(seen, expected);
     assert!(events.events.iter().all(|e| e.name == "scripted"));
     drop(router);
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn openwrt_is_upgraded_one_router_at_a_time(db: PgPool) {
+    use server_message::Body::{FindFirmware, InstallFirmware, Welcome};
+    let (server, ca) = setup(db.clone()).await;
+    let set = async |change: &str| {
+        let query = sqlx::AssertSqlSafe(format!("UPDATE device SET {change}"));
+        sqlx::query(query).execute(&db).await.unwrap();
+    };
+    let status = |protocol_version| Status {
+        protocol_version,
+        agent_version: env!("CARGO_PKG_VERSION").into(),
+        ..Default::default()
+    };
+    let join = async |key, count| {
+        let token = server.add_site_and_token().await;
+        let router = Scripted::connect_as(key, &server, &ca, &token, status(7));
+        let devices = server.wait(|all| all.len() == count).await;
+        let id = devices.iter().map(|d| d.id).max().unwrap();
+        let approve = format!("/api/devices/{id}/approve");
+        server.change(Method::POST, &approve, ()).await;
+        router.wait(|b| matches!(b, Welcome(w) if w.approved)).await;
+        (router, id)
+    };
+    let (router, id) = join(7, 1).await;
+    let (other, other_id) = join(8, 2).await;
+    let say = |router: &Scripted, step: FirmwareStep, failure: &str| {
+        let firmware = FirmwareStatus {
+            step: step.into(),
+            version: "25.12.7".into(),
+            image: "ab".into(),
+            failure: failure.into(),
+            ..Default::default()
+        };
+        let options = [("type", "mac80211"), ("band", "5g"), ("channel", "36")];
+        let report = Report {
+            radios: vec![section("wifi-device", "radio0", &options)],
+            lan_device: "br-lan".into(),
+            firmware: Some(firmware),
+            ..Default::default()
+        };
+        router.say(agent_message::Body::Report(Box::new(report)));
+    };
+    let has_step = async |id, step| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let report = server.detail(id).await.report.unwrap_or_default();
+            if report.firmware.unwrap_or_default().step() == step {
+                return;
+            }
+            assert!(Instant::now() < deadline);
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    let install = async |id, image: &str| {
+        let request = InstallOpenwrtRequest {
+            version: "25.12.7".into(),
+            image: image.into(),
+        };
+        let path = format!("/api/devices/{id}/openwrt/install");
+        let response = server.send(Method::POST, &path, request).await;
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        String::from_utf8_lossy(&body).into_owned()
+    };
+    let has_event = async |kind: EventKind, detail: &str| {
+        let query = "SELECT EXISTS (SELECT FROM event WHERE kind = $1 AND detail = $2)";
+        let query = sqlx::query_scalar(query).bind(kind.as_str_name());
+        let found: bool = query.bind(detail).fetch_one(&db).await.unwrap();
+        assert!(found, "{kind:?} {detail}");
+    };
+    let open = async || {
+        let devices = server.overview().await.devices;
+        let device = devices.iter().find(|d| d.id == id).unwrap();
+        (device.openwrt_upgrade.clone(), device.openwrt_silent)
+    };
+
+    let path = format!("/api/devices/{id}/openwrt");
+    server.change(Method::POST, &path, ()).await;
+    router.wait(|b| matches!(b, FindFirmware(_))).await;
+    has_event(EventKind::OpenwrtChecked, "").await;
+    assert!(install(id, "ab").await.contains("look again"));
+    for (router, id) in [(&router, id), (&other, other_id)] {
+        say(router, FirmwareStep::Ready, "");
+        has_step(id, FirmwareStep::Ready).await;
+    }
+    assert!(install(id, "cd").await.contains("look again"));
+    set("protocol_version = 6").await;
+    assert!(install(id, "ab").await.contains("Update the agent"));
+    set("protocol_version = 7").await;
+
+    // Once it is told, nothing else happens to it, or to others.
+    assert_eq!(install(id, "ab").await, "");
+    let told = |b: &server_message::Body| matches!(b, InstallFirmware(i) if i.version == "25.12.7" && i.image == "ab");
+    router.wait(told).await;
+    has_event(EventKind::OpenwrtRequested, "25.12.7").await;
+    assert_eq!(open().await, ("25.12.7".into(), false));
+    assert!(
+        install(other_id, "ab")
+            .await
+            .contains("One router at a time")
+    );
+    let restart = format!("/api/devices/{id}/restart");
+    let response = server.send(Method::POST, &restart, ()).await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    server.save_wifi("Home", "secret-password").await;
+    server.apply(false).await;
+    // Said before it has heard of it.
+    say(&router, FirmwareStep::Ready, "");
+    say(&router, FirmwareStep::Downloading, "");
+    has_step(id, FirmwareStep::Downloading).await;
+    assert_eq!(open().await, ("25.12.7".into(), false));
+    assert!(router.configs().is_empty());
+
+    // It could not, and gets its config.
+    say(&router, FirmwareStep::Unspecified, "Too little memory");
+    router.wait_for_config(1).await;
+    assert_eq!(open().await, (String::new(), false));
+    has_event(EventKind::OpenwrtFailed, "Too little memory").await;
+    assert!(!other.heard.lock().unwrap().iter().any(told));
+
+    // The next time, it goes away for good.
+    say(&router, FirmwareStep::Ready, "");
+    has_step(id, FirmwareStep::Ready).await;
+    assert!(install(id, "ab").await.contains("testing a config"));
+    sqlx::query("DELETE FROM rollout")
+        .execute(&db)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM revision")
+        .execute(&db)
+        .await
+        .unwrap();
+    assert_eq!(install(id, "ab").await, "");
+    say(&router, FirmwareStep::Installing, "");
+    has_step(id, FirmwareStep::Installing).await;
+    drop(router);
+    let gone = |d: &Device| d.id == id && !d.online;
+    server.wait(|all| all.iter().any(gone)).await;
+    let gauge = "openwrt_mgmt_router_openwrt_upgrade_silent";
+    assert_eq!(server.gauge(gauge, id).await, 0.0);
+    set(&format!(
+        "openwrt_sent_at = now() - interval '20 minutes', openwrt_release = '25.12.5',
+         last_seen = now() - interval '16 minutes' WHERE id = {id}"
+    ))
+    .await;
+    assert_eq!(open().await, ("25.12.7".into(), true));
+    assert_eq!(server.gauge(gauge, id).await, 1.0);
+    assert_eq!(server.gauge(gauge, other_id).await, 0.0);
+
+    // Or not.
+    let router = Scripted::connect(&server, &ca, "", status(7));
+    router.wait(|b| matches!(b, Welcome(_))).await;
+    assert_eq!(open().await, (String::new(), false));
+    has_event(EventKind::OpenwrtUpgraded, "25.12.5 → 25.12.7").await;
+    let failures = "SELECT count(*) FROM event WHERE kind = 'EVENT_KIND_OPENWRT_FAILED'";
+    let failures: i64 = sqlx::query_scalar(failures).fetch_one(&db).await.unwrap();
+    assert_eq!(failures, 1);
 }

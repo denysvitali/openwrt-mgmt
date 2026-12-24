@@ -38,6 +38,10 @@ message ServerMessage {
     Restart restart = 8;
     // Since protocol version 6.
     ReadLog read_log = 9;
+    // Since protocol version 7.
+    FindFirmware find_firmware = 10;
+    // Since protocol version 7.
+    InstallFirmware install_firmware = 11;
   }
 }
 
@@ -124,6 +128,8 @@ message Report {
   TailscaleStatus tailscale = 17;
   // Of LuCI, its own web interface.
   Https https = 18;
+  // Since protocol version 7.
+  FirmwareStatus firmware = 19;
 }
 
 enum Https {
@@ -335,6 +341,51 @@ message UpgradeFailure {
   // The new agent was installed but did not work. Otherwise trying again later
   // may help.
   bool rolled_back = 3;
+}
+
+// Asks for the newest version of OpenWrt in the release line of the router, and for
+// an image of it with the same packages. Nothing changes on the router, but
+// OpenWrt's build service learns its model and packages. The router reports how it goes.
+message FindFirmware {}
+
+// Asks the router to install the image it has reported, which ends in a restart.
+// It gets it from OpenWrt's build service, never from the server. There is no
+// way back.
+message InstallFirmware {
+  string version = 1;
+  // As in FirmwareStatus. Refused if the router has found another one since.
+  string image = 2;
+}
+
+message FirmwareStatus {
+  FirmwareStep step = 1;
+  // What can be installed, for example 25.12.7.
+  string version = 2;
+  // The SHA-256 of the image, in hex.
+  string image = 3;
+  // Installed packages that the image does not have, as OpenWrt does not know them.
+  repeated string missing = 4;
+  // Packages that OpenWrt has in every image for this model, but not in this one, as the
+  // router does not have them either.
+  repeated string without = 5;
+  // Why the last step did not work. The router still runs what it had.
+  string failure = 6;
+}
+
+enum FirmwareStep {
+  // Nobody has asked, or it failed.
+  FIRMWARE_STEP_UNSPECIFIED = 0;
+  FIRMWARE_STEP_ASKING = 1;
+  // The build service makes the image, or others are first.
+  FIRMWARE_STEP_BUILDING = 2;
+  // There is no newer one.
+  FIRMWARE_STEP_NEWEST = 3;
+  // An admin can have it installed.
+  FIRMWARE_STEP_READY = 4;
+  FIRMWARE_STEP_DOWNLOADING = 5;
+  FIRMWARE_STEP_CHECKING = 6;
+  // The router writes it to its flash. Its next connection comes from the new system.
+  FIRMWARE_STEP_INSTALLING = 7;
 }
 
 // A Wi-Fi network that is on the air.

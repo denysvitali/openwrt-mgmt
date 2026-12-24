@@ -47,6 +47,7 @@ import {
   RouterIcon,
   Vulnerable,
 } from "../Devices";
+import { OpenwrtNotice } from "../Openwrt";
 import { configText } from "../Review";
 import { Undecided, waitsForClients } from "../Rollout";
 import { ErrorNotice, FormDialog, nameOf, useAction, useLoad } from "../ui";
@@ -235,6 +236,7 @@ export function Router({
             )}
             {!waitsForClients(device) && <Returned device={device} />}
             <AgentNotice device={device} act={act} />
+            <OpenwrtNotice device={device} />
             {active.id === "overview" &&
               data?.fullControl &&
               data.revisions.length === 0 && (
@@ -259,6 +261,7 @@ export function Router({
             ) : data ? (
               <active.Tab
                 device={device}
+                devices={devices}
                 detail={data}
                 act={act}
                 loadedAt={loadedAt}

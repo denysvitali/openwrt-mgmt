@@ -10,6 +10,7 @@ mod device;
 mod edits;
 mod events;
 mod exposure;
+mod firmware;
 mod fleet;
 mod google;
 mod history;

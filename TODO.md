@@ -11,11 +11,7 @@ the transaction, `agent.rs` or the init scripts need the e2e job.
 
 What would make people choose this, in the order to build it.
 
-- [ ] **OpenWrt upgrades from the portal** (L, agent). The largest gap: all others have it, and we only show that a router has a root hole.
-  - The agent survives them, on the VM. Try it by hand first, on a real router with little flash.
-  - [ ] Show which upgrades there are, and whether an image can be built. Read only.
-  - [ ] Upgrade by version number, never by URL. Started by hand, one router at a time, within a release line.
-  - Most routers have one firmware slot, so there is **no way back**. The portal has to say so. Start with models that have two.
+- [ ] **Try OpenWrt upgrades on real routers** (S). The VM only has a fake build service. First by hand, on one with little flash, then from the portal.
 - [ ] **Notifications without Prometheus** (M). Orgs on a shared server cannot get any alert today. One webhook per org, with formats for ntfy, Slack
       and Discord, for what the Helm chart alerts about. One message when it starts and one when it ends, one per site if the power fails, also
       across a restart of the server. *Decision A below.*

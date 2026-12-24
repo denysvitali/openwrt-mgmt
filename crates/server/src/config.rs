@@ -10,7 +10,7 @@ use crate::own::Own;
 use crate::review::{review, room_for_tailscale};
 use crate::telemetry::Subject;
 use crate::vault::Vault;
-use crate::{App, edits, history, import, render, rollout, telemetry, updates};
+use crate::{App, edits, firmware, history, import, render, rollout, telemetry, updates};
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post, put};
@@ -604,6 +604,9 @@ async fn restart(
         return Err(refuse(
             "The router is updating its agent, wait until it is done",
         ));
+    }
+    if firmware::is_running(&app, id).await? {
+        return Err(refuse("OpenWrt is being upgraded on the router"));
     }
     let remember = Some((EventKind::RestartRequested, access.actor.name.as_str()));
     let problem = ask(

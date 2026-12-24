@@ -23,6 +23,7 @@ struct State {
     statuses: Vec<Status>,
     report: Option<Report>,
     upgrade: Option<String>,
+    said: Option<Body>,
     steps: Vec<UpgradeStep>,
     scan: bool,
     scanned: Option<WifiScan>,
@@ -68,6 +69,11 @@ impl FakeServer {
     /// Tells the agent once to upgrade.
     pub fn upgrade(&self, version: &str) {
         self.state.lock().unwrap().upgrade = Some(version.into());
+    }
+
+    /// Sends the agent something once.
+    pub fn say(&self, body: Body) {
+        self.state.lock().unwrap().said = Some(body);
     }
 
     /// Has the agent look for other Wi-Fi networks.
@@ -197,6 +203,10 @@ fn serve(
         let upgrade = state.lock().unwrap().upgrade.take();
         if let Some(version) = upgrade {
             send(&mut ws, Body::Upgrade(Upgrade { version }))?;
+        }
+        let said = state.lock().unwrap().said.take();
+        if let Some(body) = said {
+            send(&mut ws, body)?;
         }
         if std::mem::take(&mut state.lock().unwrap().scan) {
             send(&mut ws, Body::ScanWifi(ScanWifi {}))?;

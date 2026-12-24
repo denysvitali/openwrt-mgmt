@@ -1,5 +1,6 @@
 mod agent;
 mod conn;
+mod firmware;
 mod fsops;
 mod identity;
 mod log;
@@ -47,6 +48,7 @@ options:
   --releases URL     where to get upgrades: releases are at URL/vVERSION/, what comes
                      between them at URL/rolling/
                      [https://github.com/denysvitali/openwrt-mgmt/releases/download]
+  --builds URL       where to get upgrades of OpenWrt [https://sysupgrade.openwrt.org]
   --version VERSION  what to upgrade to
 
 environment:
@@ -72,6 +74,7 @@ fn start() -> Result<(), Box<dyn Error>> {
     let mut reload = PathBuf::from("/sbin/reload_config");
     let mut run_dir = PathBuf::from(upgrade::DIR);
     let mut releases = upgrade::RELEASES.to_string();
+    let mut builds = firmware::BUILDS.to_string();
     let mut version = String::new();
     let mut settle = Duration::from_secs(15);
     while let Some(flag) = args.next() {
@@ -84,6 +87,7 @@ fn start() -> Result<(), Box<dyn Error>> {
             "--reload-cmd" => reload = value.into(),
             "--run-dir" => run_dir = value.into(),
             "--releases" => releases = value,
+            "--builds" => builds = value,
             "--version" => version = value,
             "--settle-secs" => settle = Duration::from_secs(value.parse()?),
             _ => return Err(USAGE.into()),
@@ -120,6 +124,7 @@ fn start() -> Result<(), Box<dyn Error>> {
             let identity = Identity::open(&state, token)?;
             let tailscale = tailscale::Manager::new(upgrades.clone());
             tailscale.resume();
+            let firmware = firmware::Manager::new(builds, state, run_dir);
             let metrics = metrics::Collector::new(endpoint.host());
             Agent {
                 store,
@@ -131,6 +136,7 @@ fn start() -> Result<(), Box<dyn Error>> {
                 metrics,
                 scanner: Default::default(),
                 tailscale,
+                firmware,
                 installing: None,
             }
             .run()

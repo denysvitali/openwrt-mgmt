@@ -1,7 +1,7 @@
 //! Connections from routers.
 
 use crate::events::{self, About};
-use crate::{App, awaited, fleet, outages, random, telemetry, updates};
+use crate::{App, awaited, firmware, fleet, outages, random, telemetry, updates};
 use axum::extract::State;
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade, close_code};
 use axum::response::Response;
@@ -65,6 +65,8 @@ pub enum Event {
     ReadLog(oneshot::Sender<SystemLog>),
     /// An admin wants the router to restart. The answer is why it does not, if so.
     Restart(oneshot::Sender<String>),
+    /// An admin asks for an upgrade of OpenWrt. The answer is in the reports.
+    Firmware(server_message::Body),
 }
 
 impl Online {
@@ -244,20 +246,27 @@ async fn greet(app: &App, socket: &mut WebSocket) -> Result<Option<(Known, Statu
 /// Stores what a known router says about itself.
 async fn update(app: &App, hello: &Hello) -> Result<Option<Known>, Error> {
     let info = hello.device.clone().unwrap_or_default();
-    let id: Option<i64> = sqlx::query_scalar(
+    let release = clean(&info.openwrt_release);
+    let mut tx = app.0.db.begin().await?;
+    let found: Option<(i64, String)> = sqlx::query_as(
         "UPDATE device SET hostname = $2, model = $3, openwrt_release = $4, openwrt_target = $5
-         WHERE public_key = $1 RETURNING id",
+         FROM (SELECT id, openwrt_release FROM device WHERE public_key = $1 FOR UPDATE) before
+         WHERE device.id = before.id RETURNING before.id, before.openwrt_release",
     )
     .bind(&hello.public_key)
     .bind(clean(&info.hostname))
     .bind(clean(&info.model))
-    .bind(clean(&info.openwrt_release))
+    .bind(&release)
     .bind(clean(&info.openwrt_target))
-    .fetch_optional(&app.0.db)
+    .fetch_optional(&mut *tx)
     .await?;
-    let Some(device) = id else {
+    let Some((device, old)) = found else {
         return Ok(None);
     };
+    if !old.is_empty() && !release.is_empty() && old != release {
+        firmware::changed(&mut tx, device, &old, &release).await?;
+    }
+    tx.commit().await?;
     let away = match &hello.status {
         Some(status) => store_status(app, device, status).await?,
         None => 0.0,
@@ -498,6 +507,13 @@ fn sanitize_state(report: &mut Report) {
         fix(&mut package.name);
         fix(&mut package.version);
     }
+    if let Some(firmware) = &mut report.firmware {
+        fix(&mut firmware.version);
+        fix(&mut firmware.image);
+        fix(&mut firmware.failure);
+        all(&mut firmware.missing, 500);
+        all(&mut firmware.without, 500);
+    }
     if let Some(tailscale) = &mut report.tailscale {
         fix(&mut tailscale.version);
         fix(&mut tailscale.state);
@@ -601,6 +617,7 @@ async fn serve(
         if std::mem::take(&mut update)
             && approved
             && !busy
+            && !firmware::is_running(app, device).await?
             && let Some(body) = updates::next(app, device).await?
         {
             send(socket, body).await?;
@@ -635,6 +652,9 @@ async fn serve(
                         }
                         updates::store_failure(app, device, report.upgrade_failure.as_ref())
                             .await?;
+                        if let Some(status) = &report.firmware {
+                            firmware::store(app, device, status).await?;
+                        }
                         store_report(app, device, &status.agent_version, report).await?;
                         update = true;
                         check = !busy && app.0.online.config_waits(device);
@@ -706,10 +726,16 @@ async fn serve(
                     restarting = Some(answer);
                     send(socket, server_message::Body::Restart(Restart {})).await?;
                 }
+                Some(Event::Firmware(body)) if approved => send(socket, body).await?,
                 Some(Event::Restart(answer)) => {
                     let _ = answer.send("It is testing a config".into());
                 }
-                Some(Event::ReadWifi(_) | Event::ScanWifi(_) | Event::ReadLog(_)) => {}
+                Some(
+                    Event::ReadWifi(_)
+                    | Event::ScanWifi(_)
+                    | Event::ReadLog(_)
+                    | Event::Firmware(_),
+                ) => {}
                 Some(Event::Config) => check = approved && !busy,
                 None => return Ok("removed or connected again"),
             },

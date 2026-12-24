@@ -345,6 +345,8 @@ fn things(site: &str, device: &str) -> Vec<(Method, String)> {
         (Method::POST, format!("{device}/revisions/1/restore")),
         (Method::POST, format!("{device}/restart")),
         (Method::POST, format!("{device}/log")),
+        (Method::POST, format!("{device}/openwrt")),
+        (Method::POST, format!("{device}/openwrt/install")),
         (Method::POST, format!("{device}/revisions/1/continue")),
         (Method::POST, format!("{device}/revisions/1/keep")),
         (Method::POST, format!("{device}/revisions/1/undo")),
@@ -795,7 +797,7 @@ async fn every_change_leaves_an_event_in_its_org(db: PgPool) {
     // Nothing is missing above. The others need the router, and reading its log changes nothing.
     for (method, path) in things(&site, &device) {
         let tried = method == Method::GET
-            || ["scan", "restart", "log"]
+            || ["scan", "restart", "log", "openwrt", "install"]
                 .iter()
                 .any(|a| path.ends_with(&format!("/{a}")));
         assert!(

@@ -34,6 +34,8 @@ openwrt_mgmt_keep() {
 	else
 		echo "openwrt-mgmt: the agent will be gone after this upgrade" >&2
 		rm -f $kept
+		# Ends sysupgrade before it has changed anything, if the agent itself wants to upgrade.
+		[ -z "$OPENWRT_MGMT_REQUIRED" ] || exit 1
 	fi
 	return 0
 }

@@ -312,12 +312,21 @@ impl Source {
 }
 
 impl Published {
+    pub fn new(url: String, hash: String) -> Self {
+        Self { url, hash }
+    }
+
     pub fn hash(&self) -> &str {
         &self.hash
     }
 
     pub fn download(&self, to: &Path) -> Result<()> {
         fetch(&self.url, to)?;
+        self.check(to)
+    }
+
+    /// Whether this is what was published. It is gone if not.
+    pub fn check(&self, to: &Path) -> Result<()> {
         if hash_of(to)? != self.hash {
             let _ = fs::remove_file(to);
             return Err(format!("{} arrived damaged", self.url).into());
@@ -360,18 +369,33 @@ fn install(package: &Path) -> Result<()> {
 }
 
 pub fn run(command: &mut Command, timeout: Duration) -> Result<()> {
+    run_while(command, timeout, &|| Ok(()))
+}
+
+/// Ends the command once `go_on` says why.
+pub fn run_while(
+    command: &mut Command,
+    timeout: Duration,
+    go_on: &dyn Fn() -> std::result::Result<(), String>,
+) -> Result<()> {
     let mut child = command.stdin(Stdio::null()).stdout(Stdio::null()).spawn()?;
     let deadline = Instant::now() + timeout;
     loop {
         match child.try_wait()? {
             Some(status) if status.success() => return Ok(()),
             Some(status) => return Err(status.to_string().into()),
-            None if Instant::now() > deadline => {
-                child.kill()?;
-                child.wait()?;
-                return Err("timed out".into());
+            None => {
+                let problem = match Instant::now() > deadline {
+                    true => Err("timed out".into()),
+                    false => go_on(),
+                };
+                if let Err(e) = problem {
+                    child.kill()?;
+                    child.wait()?;
+                    return Err(e.into());
+                }
+                sleep(Duration::from_millis(100));
             }
-            None => sleep(Duration::from_millis(100)),
         }
     }
 }

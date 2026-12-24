@@ -4,7 +4,7 @@ START=99
 USE_PROCD=1
 
 start_service() {
-	local enabled url ca token releases
+	local enabled url ca token releases builds
 	config_load openwrt-mgmt
 	config_get_bool enabled agent enabled 0
 	config_get url agent url
@@ -12,11 +12,13 @@ start_service() {
 	config_get token agent token
 	# Only set here, the server cannot change it.
 	config_get releases agent releases
+	config_get builds agent builds
 	[ "$enabled" = 1 ] || return 0
 
 	procd_open_instance
 	procd_set_param command /usr/sbin/openwrt-mgmt-agent run --url "$url" --ca "$ca"
 	[ -z "$releases" ] || procd_append_param command --releases "$releases"
+	[ -z "$builds" ] || procd_append_param command --builds "$builds"
 	procd_set_param env ENROLLMENT_TOKEN="$token"
 	# Never give up: a restart is also how a stuck apply gets reverted.
 	procd_set_param respawn 3600 5 0

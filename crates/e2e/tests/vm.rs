@@ -4,7 +4,8 @@
 use openwrt_mgmt_e2e::{FakeServer, section};
 use openwrt_mgmt_proto::settings::{Network, Reservation, SiteSettings};
 use openwrt_mgmt_proto::v1::{
-    Apply, FailureKind, Https, Package, Report, Section, Tailscale, TailscaleStatus, UpgradeStep,
+    Apply, FailureKind, FindFirmware, FirmwareStep, Https, InstallFirmware, Package, Report,
+    Section, Tailscale, TailscaleStatus, UpgradeStep, server_message::Body,
 };
 use openwrt_mgmt_server::render;
 use std::collections::HashMap;
@@ -547,6 +548,112 @@ fn survives_an_upgrade_of_openwrt() {
     ));
     vm.ok("[ ! -f /etc/openwrt-mgmt/upgrade-failed ]");
     vm.ok("! grep '# old' /etc/init.d/openwrt-mgmt && ! find /etc | grep apk-new");
+    assert_eq!(vm.run(remember), before);
+}
+
+/// As an admin starts it. The build service is a fake, and has the same image once
+/// more as if it was a newer version.
+#[test]
+#[ignore = "needs QEMU and an image, use `mise run e2e`"]
+fn upgrades_openwrt_when_told() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let images = root.join(".cache/openwrt");
+    let dir = tempfile::tempdir().unwrap();
+    let disk = dir.path().join("disk.img");
+    fs::copy(images.join("combined.img"), &disk).unwrap();
+    let server = FakeServer::start(HOST);
+    let mut vm = Vm::boot(None, &disk);
+    install(&mut vm, &root, &server, RELEASE);
+    vm.eventually("[ \"$(readlink /overlay/.fs_state)\" = 2 ]");
+    vm.ok("/etc/init.d/openwrt-mgmt restart");
+    server.desire(apply(1, false), true);
+    server.wait_for(APPLY, |s| s.applied_revision == 1);
+    let report = server.wait_for_report(APPLY, |r| !r.packages.is_empty());
+
+    let release = vm.run(". /etc/openwrt_release; echo $DISTRIB_RELEASE");
+    let (line, _) = release.lines().next().unwrap().rsplit_once('.').unwrap();
+    let version = format!("{line}.99");
+    let image = fs::read(images.join("combined.img.gz")).unwrap();
+    let hash = ring::digest::digest(&ring::digest::SHA256, &image);
+    let hash: String = hash.as_ref().iter().map(|b| format!("{b:02x}")).collect();
+    let build = "0f".repeat(32);
+    // Libraries have the version of their interface at the end, but not there.
+    let names = report.packages.iter().flat_map(|p| {
+        let digits = |c: char| c.is_ascii_digit();
+        [p.name.as_str(), p.name.trim_end_matches(digits)]
+    });
+    let index: Vec<String> = names.map(|n| format!("\"{n}\":\"1\"")).collect();
+    let index = format!("{{{}}}", index.join(","));
+    let answer = format!(
+        r#"{{"status":200,"version_number":"{version}","target":"x86/64","bin_dir":"{build}",
+        "default_packages":["busybox","another-tool"],"manifest":{index},"images":[
+        {{"type":"combined-efi","filesystem":"squashfs","name":"efi.img.gz","sha256":"{build}"}},
+        {{"type":"combined","filesystem":"squashfs","name":"bios.img.gz","sha256":"{hash}"}}]}}"#
+    );
+    let place = format!("/json/v1/releases/{version}");
+    let builds = serve(HashMap::from([
+        (
+            "/json/v1/latest.json".into(),
+            format!(r#"{{"latest":["99.1.0","{version}"]}}"#).into(),
+        ),
+        (format!("{place}/targets/x86/64/index.json"), "{}".into()),
+        (format!("{place}/packages/x86_64-index.json"), index.into()),
+        ("/api/v1/build".into(), answer.into()),
+        (format!("/store/{build}/bios.img.gz"), image),
+    ]));
+    vm.ok(&format!(
+        "uci set openwrt-mgmt.agent.builds=http://{HOST}:{builds} && uci commit openwrt-mgmt"
+    ));
+    server.desire(apply(1, false), true);
+    vm.ok("/etc/init.d/openwrt-mgmt restart");
+    server.wait_for(APPLY, |_| true);
+    let remember = "cat /etc/config/openwrt-mgmt; sha256sum /etc/openwrt-mgmt/device.key";
+    let before = vm.run(remember);
+    let step = |step| {
+        let report = server.wait_for_report(APPLY, |r| {
+            let firmware = r.firmware.clone().unwrap_or_default();
+            firmware.step() == step || !firmware.failure.is_empty()
+        });
+        report.firmware.unwrap()
+    };
+    server.say(Body::FindFirmware(FindFirmware {}));
+    let found = step(FirmwareStep::Ready);
+    assert_eq!(
+        (&found.version, &found.image),
+        (&version, &hash),
+        "{found:?}"
+    );
+    assert!(found.missing.is_empty(), "{:?}", found.missing);
+    assert_eq!(found.without, ["another-tool"]);
+
+    // Nothing happens if the agent would not survive it.
+    let install = InstallFirmware {
+        version,
+        image: hash,
+    };
+    vm.ok("touch /etc/of-the-old-system");
+    fill_storage(&mut vm, 1);
+    server.say(Body::InstallFirmware(install.clone()));
+    let refused = step(FirmwareStep::Unspecified);
+    assert!(!refused.failure.is_empty());
+    vm.ok("rm /filler-1 && [ ! -e /tmp/openwrt-mgmt/openwrt.bin ]");
+    server.say(Body::FindFirmware(FindFirmware {}));
+    server.wait_for_report(APPLY, |r| {
+        r.firmware
+            .as_ref()
+            .is_some_and(|f| f.step() == FirmwareStep::Ready)
+    });
+
+    server.say(Body::InstallFirmware(install));
+    vm.wait_for_exit();
+    step(FirmwareStep::Installing);
+    // Forgets what it said before.
+    server.desire(apply(1, false), true);
+    let mut vm = Vm::boot(None, &disk);
+    let status = server.wait_for(APPLY, |_| true);
+    assert_eq!((status.applied_revision, status.last_failure), (1, None));
+    assert_eq!(status.agent_version, RELEASE);
+    vm.ok("[ ! -e /etc/of-the-old-system ] && ! apk info -e openwrt-mgmt-agent");
     assert_eq!(vm.run(remember), before);
 }
 

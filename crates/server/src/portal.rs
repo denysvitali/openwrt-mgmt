@@ -6,7 +6,9 @@ use crate::events::{self, About};
 use crate::exposure::Firewall;
 use crate::fleet::{self, Plan};
 use crate::http::{self, Body, Proto, Result, refuse};
-use crate::{App, awaited, clients, config, hex, metrics, orgs, outages, random, rollout, updates};
+use crate::{
+    App, awaited, clients, config, firmware, hex, metrics, orgs, outages, random, rollout, updates,
+};
 use axum::Extension;
 use axum::Router;
 use axum::extract::{DefaultBodyLimit, Request, State};
@@ -57,6 +59,7 @@ pub fn routes(app: App) -> Router<App> {
         .merge(clients::routes())
         .merge(config::routes())
         .merge(events::routes())
+        .merge(firmware::routes())
         .merge(orgs::org_routes())
         .merge(outages::routes())
         .layer(middleware::from_fn_with_state(
@@ -172,6 +175,7 @@ async fn overview(
     let plans: HashMap<i64, Plan> = plans.into_iter().map(|p| (p.device.id, p)).collect();
     let mut updates = updates::states(&app, Some(access.org)).await?;
     let mut returned = awaited::returned(&app.0.db, Some(access.org)).await?;
+    let mut upgrades = firmware::open(&app, Some(access.org)).await?;
     let mut rollouts = rollout::open(&app, Some(access.org)).await?;
     let mut device = |row: DeviceRow| {
         let plan = plans.get(&row.id);
@@ -180,6 +184,7 @@ async fn overview(
         let openings =
             plan.map(|p| Firewall::reported(&p.settings, &p.report).openings(report.as_ref()));
         let update = updates.remove(&row.id).unwrap_or_default();
+        let upgrade = upgrades.remove(&row.id).unwrap_or_default();
         Device {
             id: row.id,
             site_id: row.site_id,
@@ -196,6 +201,8 @@ async fn overview(
                 _ => 0,
             },
             new_agent: update.version,
+            openwrt_upgrade: upgrade.version,
+            openwrt_silent: upgrade.silent,
             local_changes: report.map_or(0, |r| r.local_changes.len() as u32),
             openings: openings.unwrap_or_default(),
             site: row.site,

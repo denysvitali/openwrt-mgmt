@@ -182,6 +182,10 @@ message Device {
   repeated Opening openings = 30;
   // Unset if nothing is open about its last change.
   Rollout rollout = 35;
+  // The version of OpenWrt it is told to install, until it is back with it.
+  string openwrt_upgrade = 40;
+  // It should be back by now, so someone may have to go there.
+  bool openwrt_silent = 41;
 }
 
 // What is still open about the change a router got last, or waits for. It is
@@ -427,6 +431,15 @@ message ApplyRequest {
   }
 }
 
+// POST /api/devices/{id}/openwrt has the router look for a newer version of OpenWrt,
+// and Report.firmware says how it goes. This one installs what it has found:
+// POST /api/devices/{id}/openwrt/install
+message InstallOpenwrtRequest {
+  // Both from FirmwareStatus.
+  string version = 1;
+  string image = 2;
+}
+
 // GET /api/devices/{id}
 message DeviceDetail {
   // Without passwords and keys.
@@ -658,6 +671,13 @@ enum EventKind {
   // All routers with the change go back. By itself if nobody did it.
   EVENT_KIND_CONFIG_UNDONE = 18;
   EVENT_KIND_RESTART_REQUESTED = 19;
+  // Someone had it look for a newer version of OpenWrt.
+  EVENT_KIND_OPENWRT_CHECKED = 24;
+  // With the version.
+  EVENT_KIND_OPENWRT_REQUESTED = 25;
+  // The router runs another version, with the old and the new one.
+  EVENT_KIND_OPENWRT_UPGRADED = 26;
+  EVENT_KIND_OPENWRT_FAILED = 27;
 
   // About a site.
   EVENT_KIND_SITE_ADDED = 30;

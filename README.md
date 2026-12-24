@@ -168,3 +168,6 @@ small Tailscale comes from there as well.
 The agent survives an upgrade of OpenWrt that keeps the settings, also from LuCI, if it is newer than 0.5.0 and about 2 MB of flash
 are free. Otherwise, only the settings and the router's identity stay, so install it again. `apk` does not know the agent
 afterwards, until its next update. To remove it before that, install it again first.
+
+Within a release line, a router can also be upgraded from the portal, on its page under "System". It then asks OpenWrt's build
+service for an image with its packages. To use another one, set `openwrt-mgmt.agent.builds` on the router to its address.

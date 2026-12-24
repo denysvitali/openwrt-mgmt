@@ -254,6 +254,20 @@ only has to hold what is kept twice for a moment. If that could be too much, the
 
 This does not make a bad image harmless: most routers have one firmware slot, so there is no way back.
 
+**From the portal**, an admin starts each upgrade by hand, within a release line, and for one router of an org at a time. OpenWrt's build service
+(`sysupgrade.openwrt.org`) makes an image with the packages the router has, as a standard one lacks what someone added, such as the modem
+driver it is online with. `owut` does the same, but not every router has it, and it neither knows about the agent nor what we would have to show.
+So the agent asks the service itself (`firmware.rs`), and the server never sees an image: it only passes on the version and checksum that the
+router has reported and an admin has seen.
+
+- Looking for a version changes nothing on the router. The build service learns its address, model, version and packages, which the portal says.
+- Packages that OpenWrt does not know are named, and so are those that images for the model usually have but this router does not.
+- The router refuses while a config is tested, or Tailscale or the agent is changed, and if its packages changed since. The image has to fit into the
+  memory with room to spare, have its checksum, and pass `sysupgrade -T`, which knows whether it is for this board.
+- Then `sysupgrade` starts, and ends before it has written anything if the agent would have to stay behind (`OPENWRT_MGMT_REQUIRED`).
+- Until the router is back, for half an hour at most, it gets no config, no other agent and no restart. If it is not seen for 15 minutes, the portal
+  says so and there is an alert.
+
 ### Data model
 
 `org -> site -> device`. Networks, SSIDs and DHCP reservations belong to a site, with per-device overrides, such as Wi-Fi
@@ -340,7 +354,7 @@ server, an open page says that it is old, by the `portal-build` header.
 
 A compromised server can reconfigure every router, so limit what it can ask for:
 
-- No remote shell and no arbitrary exec in the protocol. Tailscale is the one thing it can have installed, from OpenWrt's own repositories or this one's releases.
+- No remote shell and no arbitrary exec in the protocol. It can only have Tailscale installed, from OpenWrt's own repositories or this one's releases, and a newer OpenWrt of the same release line, from its build service.
 - It could still open the firewall, ask for Wi-Fi passwords, or bring routers into a tailnet of its own. That is the price of managing these.
 - The agent has its own allowlist of UCI packages **and options**. Some UCI options run scripts (firewall includes, for example), so a package allowlist alone is not enough.
 - Settings and revisions contain passwords and keys. They are encrypted, with `ENCRYPTION_KEY` held outside the database, and the portal never gets the keys back, not even in diffs.
@@ -377,7 +391,7 @@ Status: Google login, orgs, roles and API keys work. Left: roles per site, the r
 Status: works on the VM, including the installation of Tailscale, and in tests with routers set up like a real pair without a `lan`. The small Tailscale
 also works on an emulated big-endian MIPS with 128 MB of RAM and 8 MB of JFFS2, as an exit node in a tailnet of Headscale. Left: a change on a real router, and a login to a real tailnet.
 
-**Not now:** 802.11v (the default `wpad` cannot do it), firmware upgrades (later through `owut`), WireGuard mesh, RADIUS, captive portal, topology map, OpenWISP import.
+**Not now:** 802.11v (the default `wpad` cannot do it), WireGuard mesh, RADIUS, captive portal, topology map, OpenWISP import.
 
 ## Testing
 

@@ -8,7 +8,7 @@ use crate::scan::Scanner;
 use crate::store::Store;
 use crate::system::ubus;
 use crate::tailscale::{self, Change, Step};
-use crate::{log, luci, report, upgrade};
+use crate::{firmware, log, luci, report, upgrade};
 use openwrt_mgmt_proto::v1::{
     Apply, RestartAnswer, Status, UpgradeProgress, UpgradeStep, agent_message, server_message::Body,
 };
@@ -58,6 +58,7 @@ pub struct Agent {
     pub metrics: Collector,
     pub scanner: Scanner,
     pub tailscale: tailscale::Manager,
+    pub firmware: firmware::Manager,
     /// Since when this agent is about to be replaced.
     pub installing: Option<Instant>,
 }
@@ -148,6 +149,13 @@ impl Agent {
                     }
                 }
             }
+            if connection.approved {
+                let is_free =
+                    !self.tailscale.is_busy() && self.upgrades.step() == UpgradeStep::Unspecified;
+                if self.firmware.tick(is_free) {
+                    reported = None;
+                }
+            }
             let interval = match self.tailscale.is_impatient() {
                 true => QUICK_REPORT_INTERVAL,
                 false => REPORT_INTERVAL,
@@ -157,9 +165,15 @@ impl Agent {
                 let mut report = report::collect(&self.store);
                 report.upgrade_failure = self.upgrades.failure();
                 report.tailscale = Some(self.tailscale.status());
+                report.firmware = Some(self.firmware.status());
                 let metrics = self.metrics.collect(&report).encode_to_vec();
                 connection.send_body(agent_message::Body::Report(Box::new(report)))?;
                 connection.send_body(agent_message::Body::Metrics(metrics))?;
+            }
+            if connection.approved && self.firmware.is_installing() {
+                self.firmware.install();
+                reported = None;
+                continue;
             }
             if let Some(found) = self.scanner.finish() {
                 connection.send_body(agent_message::Body::WifiScan(found))?;
@@ -191,6 +205,16 @@ impl Agent {
                     self.scanner.start();
                     continue;
                 }
+                Some(Body::FindFirmware(_)) => {
+                    self.firmware.find();
+                    reported = None;
+                    continue;
+                }
+                Some(Body::InstallFirmware(wanted)) => {
+                    self.firmware.begin(&wanted.version, &wanted.image);
+                    reported = None;
+                    continue;
+                }
                 Some(Body::ReadLog(_)) => {
                     let log = log::collect(&self.upgrades.run_dir);
                     connection.send_body(agent_message::Body::SystemLog(log))?;
@@ -210,9 +234,12 @@ impl Agent {
                 }
                 Some(Body::Upgrade(upgrade)) => {
                     eprintln!("upgrading to {}", upgrade.version);
-                    let started = match self.tailscale.is_busy() {
-                        true => Err("Tailscale is being set up".into()),
-                        false => self.upgrades.start(&upgrade.version),
+                    let started = if self.tailscale.is_busy() {
+                        Err("Tailscale is being set up".into())
+                    } else if self.firmware.is_busy() {
+                        Err("OpenWrt is being upgraded".into())
+                    } else {
+                        self.upgrades.start(&upgrade.version)
                     };
                     if let Err(e) = started {
                         eprintln!("cannot upgrade: {e}");
@@ -257,6 +284,9 @@ impl Agent {
     fn restart(&self) -> Result<(), String> {
         if self.upgrades.step() != UpgradeStep::Unspecified {
             return Err("Its agent is being updated".into());
+        }
+        if self.firmware.is_busy() {
+            return Err("OpenWrt is being upgraded".into());
         }
         // The change would count as failed.
         if self.tailscale.is_busy() {

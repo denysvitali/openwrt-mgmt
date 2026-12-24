@@ -9,15 +9,23 @@ import {
 import { IconSearch } from "@tabler/icons-react";
 import { type ReactNode, useState } from "react";
 import { Https } from "../../gen/openwrt_mgmt/agent/v1/agent_pb";
+import type { Device } from "../../gen/openwrt_mgmt/portal/v1/portal_pb";
+import { Openwrt } from "../Openwrt";
 import { Facts, Section, Status } from "../ui";
 import { type Entry, isOn, one } from "./config";
 import { EntryCard, type TabProps } from "./Edit";
 import { posix, ZONES } from "./timezone";
 
-export function System(props: TabProps) {
+export function System(props: TabProps & { devices: Device[] }) {
   const { report } = props.detail;
   return (
     <>
+      <Openwrt
+        device={props.device}
+        status={report?.firmware}
+        others={props.devices.some((d) => d.openwrtSilent)}
+        act={props.act}
+      />
       <EntryCard
         {...props}
         title="Identity"

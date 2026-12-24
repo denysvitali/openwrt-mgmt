@@ -70,8 +70,8 @@ pub static DESCRIPTORS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/descri
 /// versions such as 1.2.3.4. Older agents would misunderstand these, so they
 /// must not get them. 4 added `ScanWifi`, which older ones do not answer. 5
 /// reports all options of the router's own Wi-Fi, and allows `bridge_isolate`. 6
-/// added `Restart` and `ReadLog`.
-pub const PROTOCOL_VERSION: u32 = 6;
+/// added `Restart` and `ReadLog`. 7 added upgrades of OpenWrt.
+pub const PROTOCOL_VERSION: u32 = 7;
 
 /// What OpenWrt's package of Tailscale needs on flash. It takes about half of
 /// this, but a full flash breaks more than Tailscale.

@@ -4,7 +4,7 @@
 use crate::auth::Access;
 use crate::awaited::{self, BACK_AFTER};
 use crate::exposure::Firewall;
-use crate::{App, fleet, rollout, updates};
+use crate::{App, firmware, fleet, rollout, updates};
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::get;
@@ -34,6 +34,7 @@ async fn metrics(app: &App, org: Option<i64>) -> Result<String, StatusCode> {
     };
     let plans = fleet::plans(app, org, None).await.map_err(failed)?;
     let updates = updates::states(app, org).await.map_err(failed)?;
+    let upgrades = firmware::open(app, org).await.map_err(failed)?;
     let returned = awaited::returned(&app.0.db, org).await.map_err(failed)?;
     let rollouts = rollout::open(app, org).await.map_err(failed)?;
     let mut out = String::new();
@@ -113,6 +114,11 @@ async fn metrics(app: &App, org: Option<i64>) -> Result<String, StatusCode> {
         "openwrt_mgmt_router_agent_update_silent",
         "The router was not seen since it was told to update its agent.",
         &|p| yes(updates.get(&p.device.id)?.state == AgentUpdate::Silent),
+    );
+    gauge(
+        "openwrt_mgmt_router_openwrt_upgrade_silent",
+        "The router did not come back from an upgrade of OpenWrt.",
+        &|p| yes(upgrades.get(&p.device.id).is_some_and(|u| u.silent)),
     );
     gauge(
         "openwrt_mgmt_router_uptime_seconds",

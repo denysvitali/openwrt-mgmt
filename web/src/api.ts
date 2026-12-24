@@ -18,6 +18,7 @@ import {
   EventsSchema,
   ImportRequestSchema,
   ImportSchema,
+  InstallOpenwrtRequestSchema,
   LoginRequestSchema,
   MembersSchema,
   MetricsSchema,
@@ -196,6 +197,23 @@ export const updateAgent = (device: bigint) =>
 
 export const restart = (device: bigint) =>
   send("POST", `devices/${device}/restart`);
+
+export const findOpenwrt = (device: bigint) =>
+  send("POST", `devices/${device}/openwrt`);
+
+export const installOpenwrt = (
+  device: bigint,
+  version: string,
+  image: string,
+) =>
+  send(
+    "POST",
+    `devices/${device}/openwrt/install`,
+    toBinary(
+      InstallOpenwrtRequestSchema,
+      create(InstallOpenwrtRequestSchema, { version, image }),
+    ),
+  );
 
 export const systemLog = async (device: bigint) =>
   read(SystemLogSchema, await send("POST", `devices/${device}/log`));

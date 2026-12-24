@@ -33,6 +33,7 @@ import { AgentBadge } from "./Agent";
 import type { Act } from "./App";
 import * as api from "./api";
 import { ago, bitRate, downUp, percent } from "./format";
+import { OpenwrtBadge } from "./Openwrt";
 import { ConfigBadge, needsReview } from "./Review";
 import {
   ErrorNotice,
@@ -393,6 +394,7 @@ export const RouterList = ({
       <>
         {d.agentUpdate !== AgentUpdate.MANUAL && <ConfigBadge device={d} />}
         <AgentBadge device={d} />
+        <OpenwrtBadge device={d} />
       </>
     )}
     columns={[

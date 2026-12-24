@@ -10,7 +10,7 @@ use crate::device::Event;
 use crate::events::{self, About};
 use crate::own::Own;
 use crate::vault::Vault;
-use crate::{awaited, edits, render, rollout, updates};
+use crate::{awaited, edits, firmware, render, rollout, updates};
 use openwrt_mgmt_proto::Message;
 use openwrt_mgmt_proto::portal::EventKind;
 use openwrt_mgmt_proto::settings::{DeviceSettings, SiteSettings};
@@ -528,7 +528,7 @@ async fn lock(db: &mut sqlx::PgConnection, device: i64) -> Result<(), sqlx::Erro
     Ok(())
 }
 
-/// The revision to send now, if any. None while the agent is being updated, or
+/// The revision to send now, if any. None while the agent or OpenWrt is being updated, or
 /// before the router said whose return the others will wait for. Sent ones are sent
 /// again: if the router had received it, it would be applied, failed or pending.
 async fn next(
@@ -554,7 +554,10 @@ async fn next(
     let report = app.0.online.report(device);
     // The others wait for the clients of this one, so it first has to say who is there.
     let unheard = matches!(found, Some((.., false, true))) && report.is_none();
-    let waits = unheard || found.is_some() && updates::is_running(app, device).await?;
+    let waits = unheard
+        || found.is_some()
+            && (updates::is_running(app, device).await?
+                || firmware::is_running(app, device).await?);
     // If so, this is called again with the next news from the router.
     app.0.online.set_config_waits(device, waits);
     let Some((number, overwrite, config, again, _)) = found.filter(|_| !waits) else {

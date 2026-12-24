@@ -85,6 +85,14 @@ spec:
           annotations:
             summary: {{ `{{ $labels.router }} in {{ $labels.site }} did not come back after an agent update` | quote }}
             description: {{ printf "It was not seen since it was told to update, so the other routers keep their agents until it is back. %s%s" $page $org | quote }}
+        - alert: OpenWrtUpgradeSilent
+          expr: max by (id, org, site, router) (openwrt_mgmt_router_openwrt_upgrade_silent{job="{{ $job }}"}) == 1
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: {{ `{{ $labels.router }} in {{ $labels.site }} did not come back from an upgrade of OpenWrt` | quote }}
+            description: {{ printf "Someone may have to go there and restart or recover it. Do not upgrade others like it until this is clear. %s%s" $page $org | quote }}
         - alert: OpenWrtRouterHot
           expr: max by (id, org, site, router) (openwrt_mgmt_router_temperature_celsius{job="{{ $job }}"}) > 100
           for: 15m

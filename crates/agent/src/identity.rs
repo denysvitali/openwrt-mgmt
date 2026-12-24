@@ -63,16 +63,18 @@ impl Identity {
     }
 }
 
+/// A line of /etc/openwrt_release.
+pub fn release_field(release: &str, name: &str) -> String {
+    let mut lines = release.lines();
+    let value = lines.find_map(|l| l.strip_prefix(name)?.strip_prefix('='));
+    let value = value.map(|v| v.trim_matches(['\'', '"']));
+    value.unwrap_or_default().into()
+}
+
 fn device_info() -> DeviceInfo {
     let read = |path| fs::read_to_string(path).unwrap_or_default();
     let release = read("/etc/openwrt_release");
-    let field = |name: &str| {
-        release
-            .lines()
-            .find_map(|l| l.strip_prefix(name)?.strip_prefix('='))
-            .map(|v| v.trim_matches(['\'', '"']).to_string())
-            .unwrap_or_default()
-    };
+    let field = |name: &str| release_field(&release, name);
     DeviceInfo {
         hostname: read("/proc/sys/kernel/hostname").trim().into(),
         model: read("/tmp/sysinfo/model").trim().into(),
