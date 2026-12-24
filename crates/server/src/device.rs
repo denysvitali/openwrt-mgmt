@@ -357,7 +357,7 @@ async fn store_status(app: &App, device: i64, status: &Status) -> Result<(), Err
     Ok(())
 }
 
-async fn store_report(app: &App, device: i64, report: Report) -> Result<(), Error> {
+async fn store_report(app: &App, device: i64, agent: &str, report: Report) -> Result<(), Error> {
     // Kept for when the router is offline.
     let inventory = Report {
         radios: report.radios.clone(),
@@ -370,11 +370,15 @@ async fn store_report(app: &App, device: i64, report: Report) -> Result<(), Erro
         https: report.https,
         ..Default::default()
     };
-    sqlx::query("UPDATE device SET inventory = $2 WHERE id = $1 AND inventory IS DISTINCT FROM $2")
-        .bind(device)
-        .bind(inventory.encode_to_vec())
-        .execute(&app.0.db)
-        .await?;
+    sqlx::query(
+        "UPDATE device SET inventory = $2, reported_version = $3
+         WHERE id = $1 AND (inventory, reported_version) IS DISTINCT FROM ($2, $3)",
+    )
+    .bind(device)
+    .bind(inventory.encode_to_vec())
+    .bind(clean(agent))
+    .execute(&app.0.db)
+    .await?;
     app.0.online.set_report(device, report);
     Ok(())
 }
@@ -629,7 +633,7 @@ async fn serve(
                         uplink.clone_from(&report.uplink_device);
                         updates::store_failure(app, device, report.upgrade_failure.as_ref())
                             .await?;
-                        store_report(app, device, report).await?;
+                        store_report(app, device, &status.agent_version, report).await?;
                         update = true;
                         check = !busy && app.0.online.config_waits(device);
                     }

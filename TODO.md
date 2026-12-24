@@ -7,14 +7,6 @@ Collected on 2026-12-23 by reading the code and comparing with UniFi, Omada, Mer
 **Size:** S is hours, M is days, L is more. **Agent** means that routers need a new agent, so it helps them later. Changes to
 the transaction, `agent.rs` or the init scripts need the e2e job.
 
-## 1. Fix first
-
-Found by reading and checked in the code, but not reproduced. Each starts with a test that fails.
-
-- [ ] **The others follow an agent that has not reported yet** (S). `updates::next` looks at `agent_version`, which is stored when a router
-      connects. A version that connects and then dies while it collects its first report reaches the whole org before the first router goes
-      back, and one that falls silent then does not count as lost. Store which version has sent a report, and use that for both.
-
 ## 2. Killer features
 
 What would make people choose this, in the order to build it. The first one makes all others safer.

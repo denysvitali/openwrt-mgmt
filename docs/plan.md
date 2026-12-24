@@ -214,7 +214,7 @@ whoever can publish releases of this repository can. The work is done by a copy 
 The restart would undo a config that is being tested. So the server keeps a new one until the update is done or has failed, but for half an hour at
 most.
 
-Unless an admin asks for it, one router goes first. The others follow once any router works with the new version, and stay if one had to go back.
+Unless an admin asks for it, one router goes first. The others follow once any router has sent a report with the new version, and stay if one had to go back.
 They also stay while a router that was told to update has not been seen since, no matter which version is next, as an outage and a dead router look
 the same. An admin can still update them one by one, or remove the router that is gone.
 

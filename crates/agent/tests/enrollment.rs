@@ -1740,6 +1740,75 @@ async fn a_router_lost_in_an_update_holds_back_the_others(db: PgPool) {
     other.stop();
 }
 
+/// It may still trip over its first report, and then goes back a few minutes later.
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn a_new_agent_works_once_it_has_reported(db: PgPool) {
+    use server_message::Body::{Upgrade, Welcome};
+    let (server, ca) = setup(db.clone()).await;
+    let (other, other_id) = server.enroll(router_dir(&ca, WIRELESS)).await;
+    server
+        .wait_for_config(other_id, ConfigState::Unspecified)
+        .await;
+    // It would fail at once, as there is no package manager here.
+    other.signal("-STOP");
+    let set = async |change: &str| {
+        let query = sqlx::AssertSqlSafe(format!("UPDATE device SET {change}"));
+        sqlx::query(query).execute(&db).await.unwrap();
+    };
+    let site = server.overview().await.sites[0].id;
+    let auto = format!("/api/sites/{site}/auto-update");
+    let is_told = async || -> bool {
+        server.change(Method::PUT, &auto, ()).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let query = "SELECT update_sent <> '' FROM device WHERE id = $1";
+        let query = sqlx::query_scalar(query).bind(other_id);
+        query.fetch_one(&db).await.unwrap()
+    };
+    let mut status = Status {
+        protocol_version: 4,
+        agent_version: "0.0.1".into(),
+        ..Default::default()
+    };
+    let token = server.add_site_and_token().await;
+    let first = Scripted::connect(&server, &ca, &token, status.clone());
+    let devices = server.wait(|all| all.len() == 2).await;
+    let first_id = devices.iter().find(|d| d.id != other_id).unwrap().id;
+    let approve = format!("/api/devices/{first_id}/approve");
+    server.change(Method::POST, &approve, ()).await;
+    first.wait(|b| matches!(b, Welcome(w) if w.approved)).await;
+    first.report(None);
+    first.wait(|b| matches!(b, Upgrade(_))).await;
+    set(&format!(
+        "agent_version = '0.0.1', reported_version = '0.0.1' WHERE id = {other_id}"
+    ))
+    .await;
+
+    drop(first);
+    status.agent_version = env!("CARGO_PKG_VERSION").into();
+    let first = Scripted::connect(&server, &ca, "", status.clone());
+    first.wait(|b| matches!(b, Welcome(_))).await;
+    assert!(!is_told().await, "it has only connected");
+
+    // Then it dies, and is not seen again.
+    drop(first);
+    let gone = |d: &Device| d.id == first_id && !d.online;
+    server.wait(|all| all.iter().any(gone)).await;
+    set(&format!(
+        "update_sent_at = now() - interval '2 hours', last_seen = now() - interval '115 minutes'
+         WHERE id = {first_id}"
+    ))
+    .await;
+    assert!(!is_told().await);
+    let gauge = "openwrt_mgmt_router_agent_update_silent";
+    assert_eq!(server.gauge(gauge, first_id).await, 1.0);
+
+    let first = Scripted::connect(&server, &ca, "", status);
+    first.wait(|b| matches!(b, Welcome(_))).await;
+    first.report(None);
+    assert!(is_told().await);
+    other.stop();
+}
+
 /// Who is told to update, and when. The installation is tested in the VM.
 #[sqlx::test(migrator = "MIGRATOR")]
 async fn agents_update_one_after_the_other(db: PgPool) {

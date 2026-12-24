@@ -5,9 +5,9 @@
 //! for sites that do not wait for releases.
 //!
 //! Without an admin asking for it, one router goes first. The others of the org
-//! follow once any of its routers works with that version, and none does after
-//! the update had to be undone on one of them, or while one that was told to
-//! update has not been seen since. Orgs do not affect each other, or a hostile
+//! follow once any of its routers has sent a report with that version, and none
+//! does after the update had to be undone on one of them, or while one that was
+//! told to update has not been seen since. Orgs do not affect each other, or a hostile
 //! router could hold up all of them.
 
 use crate::App;
@@ -26,11 +26,13 @@ const MIN_PROTOCOL: i64 = 2;
 const ROLLING_PROTOCOL: i64 = 3;
 /// Agents give up sooner, even if each download takes as long as it may.
 const RECENT: &str = "coalesce(o.update_sent_at > now() - interval '30 minutes', false)";
+/// Has the version it was told to install, and that one gets as far as a report.
+const DONE: &str = "(o.agent_version = o.update_sent AND o.reported_version = o.update_sent)";
 /// Should be done, but has not been there since. It is still seen for a while
 /// after it was told, as it stays connected until the new version is installed.
 /// This counts for all versions, as the next one may have the same problem.
-const SILENT: &str =
-    "(o.update_sent <> '' AND o.update_error = '' AND o.agent_version <> o.update_sent
+const SILENT: &str = "(o.update_sent <> '' AND o.update_error = ''
+    AND (o.agent_version <> o.update_sent OR o.reported_version <> o.update_sent)
     AND coalesce(o.update_sent_at <= now() - interval '30 minutes'
         AND o.last_seen < o.update_sent_at + interval '30 minutes', false))";
 
@@ -138,9 +140,10 @@ pub async fn next(app: &App, device: i64) -> Result<Option<Body>, Error> {
                  OR (update_error <> '' AND update_sent_at < now() - interval '10 minutes'))
              AND NOT EXISTS (SELECT FROM device o WHERE o.org_id = device.org_id AND o.approved AND o.update_failed = $2)
              AND NOT EXISTS (SELECT FROM device o WHERE o.org_id = device.org_id AND o.approved AND {SILENT})
-             AND (EXISTS (SELECT FROM device o WHERE o.org_id = device.org_id AND o.approved AND o.agent_version = $2)
+             AND (EXISTS (SELECT FROM device o WHERE o.org_id = device.org_id AND o.approved
+                     AND o.agent_version = $2 AND o.reported_version = $2)
                  OR NOT EXISTS (SELECT FROM device o WHERE o.org_id = device.org_id AND o.approved AND o.update_error = '' AND {RECENT}
-                     AND o.update_sent <> '' AND (o.update_sent = $2 OR o.agent_version <> o.update_sent)))))"
+                     AND o.update_sent <> '' AND (o.update_sent = $2 OR NOT {DONE})))))"
     )))
     .bind(device)
     .bind(version)
