@@ -284,3 +284,25 @@ test("a device is paused at night", async ({ page, server }) => {
     await expect(times).toBeVisible({ timeout: 1000 });
   }).toPass();
 });
+
+test("a person gets a password of their own", async ({ page, server }) => {
+  await page.goto("/#sites/1/wifi");
+  await page.getByRole("button", { name: "Add Wi-Fi" }).first().click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel("Name (SSID)").fill("Home");
+  await dialog.getByRole("textbox", { name: "Password" }).fill("correct horse");
+  await dialog
+    .getByLabel("Security")
+    .selectOption("WPA2 only, for old devices or several passwords");
+  await dialog.getByRole("button", { name: "Add a password" }).click();
+  await dialog.getByRole("textbox", { name: "For", exact: true }).fill("Anna");
+  await dialog
+    .getByRole("textbox", { name: "Password of Anna" })
+    .fill("battery staple");
+  await dialog.getByRole("button", { name: "Save" }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(server.settings.wifi[0]?.passwords).toMatchObject([
+    { name: "Anna", password: "battery staple", mac: "" },
+  ]);
+  await expect(page.getByText("2 passwords").first()).toBeVisible();
+});

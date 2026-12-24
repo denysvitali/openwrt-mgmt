@@ -68,6 +68,19 @@ message Wifi {
   bool disabled = 9;
   // 802.11r and k. Not without a password.
   bool fast_roaming = 10;
+  // Next to the one above, for example one for each person. Only with WPA2.
+  repeated WifiPassword passwords = 40;
+}
+
+message WifiPassword {
+  // Of this Wi-Fi only.
+  uint32 id = 1;
+  // Only for people.
+  string name = 2;
+  // Never sent to the portal, as above.
+  string password = 3;
+  // The only device that can use it. Empty for any.
+  string mac = 4;
 }
 
 enum Security {

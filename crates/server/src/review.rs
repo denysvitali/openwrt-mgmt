@@ -91,6 +91,7 @@ pub fn review(
         out: Review::default(),
     };
     reviewer.wifi();
+    reviewer.passwords();
     reviewer.blocked();
     reviewer.paused();
     reviewer.networks();
@@ -247,6 +248,67 @@ impl<'a> Reviewer<'a> {
             }
         }
         self.duplicates();
+    }
+
+    /// The passwords of a Wi-Fi next to its own one.
+    fn passwords(&mut self) {
+        for wifi in &self.site.wifi {
+            let ours = |sections: &Sections<'a>, kind| {
+                let mut sections = sections.keys();
+                sections.any(|(_, name)| from_site(name) == Some((kind, wifi.id)))
+            };
+            // Otherwise, the rest says it all.
+            if !ours(&self.new, "w") || !ours(&self.old, "w") {
+                continue;
+            }
+            let ssid = &wifi.ssid;
+            let [mut added, mut changed] = [Vec::new(), Vec::new()];
+            let mut gone = 0;
+            let sections = self.changed.iter();
+            for key in sections.filter(|(_, name)| from_site(name) == Some(("k", wifi.id))) {
+                let id = key.1.rsplit('_').next().and_then(|id| id.parse().ok());
+                let known = wifi.passwords.iter().find(|p| Some(p.id) == id);
+                let name = known.map_or("someone", |p| p.name.as_str());
+                match (self.old.get(key), self.new.get(key)) {
+                    (None, _) => added.push(name),
+                    (_, None) => gone += 1,
+                    // Or it is only on another band.
+                    (Some(old), Some(new)) => {
+                        let same = |o| values(old, o) == values(new, o);
+                        if !(same("key") && same("mac")) {
+                            changed.push(name);
+                        }
+                    }
+                }
+            }
+            let of = |names: &[&str]| match names.len() {
+                ..=4 => and(names),
+                n => format!("{n} people or devices"),
+            };
+            if !added.is_empty() {
+                let line = format!("Adds a password for {} to the Wi-Fi {ssid}", of(&added));
+                self.out.summary.push(line);
+            }
+            if !changed.is_empty() {
+                let who = of(&changed);
+                let line = format!("Changes the password of {who} for the Wi-Fi {ssid}");
+                self.out.summary.push(line);
+                self.out.warnings.push(format!(
+                    "Devices that use the old password of {who} have to join {ssid} again."
+                ));
+            }
+            if gone > 0 {
+                let what = match gone {
+                    1 => "a password".into(),
+                    n => format!("{n} passwords"),
+                };
+                let line = format!("Takes {what} away from the Wi-Fi {ssid}");
+                self.out.summary.push(line);
+                self.out.warnings.push(format!(
+                    "Devices that joined {ssid} with a password that is taken away are disconnected."
+                ));
+            }
+        }
     }
 
     /// What people call these devices, if there are any.
@@ -1213,7 +1275,7 @@ mod tests {
     use crate::{history, render};
     use openwrt_mgmt_proto::settings::{
         Action, BlockedDevice, Edit, Hours, Network, OwnNetwork, Port, Radio, Reservation,
-        Security, Wifi, WireGuard, WireGuardPeer,
+        Security, Wifi, WifiPassword, WireGuard, WireGuardPeer,
     };
     use openwrt_mgmt_proto::v1::{
         InstalledPackage, Option as UciOption, Package, RadioChannels, System, TailscaleStatus,
@@ -1360,6 +1422,41 @@ mod tests {
         site.paused[0].hours[0].end = 7 * 60;
         let summary = of(&site, &device, &router, &now).summary;
         assert_eq!(summary, ["Changes when the internet is paused for console"]);
+    }
+
+    #[test]
+    fn says_whose_password_changes() {
+        let (mut site, router) = (site(), access_point());
+        let device = DeviceSettings {
+            access_point: true,
+            ..Default::default()
+        };
+        site.wifi[0].security = Security::Wpa2.into();
+        let password = |id, name: &str| WifiPassword {
+            id,
+            name: name.into(),
+            password: format!("the one of {name}"),
+            ..Default::default()
+        };
+        let old = wanted(&site, &device, &router, &NEW);
+        site.wifi[0].passwords = vec![password(1, "Anna"), password(2, "Ben")];
+        let review = of(&site, &device, &router, &old);
+        let line = "Adds a password for Anna and Ben to the Wi-Fi Home";
+        assert_eq!(review.summary, [line]);
+        // Its own Wi-Fi is still there.
+        let before = review.warnings.len();
+        let now = wanted(&site, &device, &router, &old);
+        site.wifi[0].passwords.remove(0);
+        site.wifi[0].passwords[0].password = "another one".into();
+        let review = of(&site, &device, &router, &now);
+        assert_eq!(
+            review.summary,
+            [
+                "Changes the password of Ben for the Wi-Fi Home",
+                "Takes a password away from the Wi-Fi Home",
+            ]
+        );
+        assert_eq!(review.warnings.len(), before + 2, "{:?}", review.warnings);
     }
 
     #[test]

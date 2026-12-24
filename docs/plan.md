@@ -167,6 +167,17 @@ takes two rules, as the firewall looks at the day it is. An agent that does not 
 - **The time zone** is that of the router, which is UTC until someone chooses another one. The review warns then, as the site does not touch it.
 - What is open already goes on, as with any pause: a video can last beyond bedtime.
 
+### Several passwords on one Wi-Fi
+
+A Wi-Fi can have more passwords next to its own one, each with a name and, if wanted, for a single MAC address. So access can be taken from one person
+without a new password for all. Each is a `wifi-station` section that lists the Wi-Fi it is for: without that, OpenWrt would accept it on all, also on the router's own.
+
+- **Only with WPA2.** With WPA3, the router has to know which password a device will use before the device has said anything. A password for one MAC address would
+  work, but OpenWrt 25.12 does not load a changed list of them until the Wi-Fi starts again.
+- hostapd loads the list while the Wi-Fi stays on, and disconnects whoever used a password that is gone. It computes a key from each, so there are at most 32.
+- An agent that does not know them gets no config with them, as leaving them out would lock people out.
+- Whoever loses their password counts as someone who did not return, if they were on the first router of a rollout.
+
 ### Changing a router's own config
 
 Everything else a router has is changed by an admin, one router at a time. `DeviceSettings.edits` names a section and only the options

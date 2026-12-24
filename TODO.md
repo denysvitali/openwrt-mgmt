@@ -17,7 +17,7 @@ What would make people choose this, in the order to build it.
 
 ## 3. Wi-Fi
 
-- [ ] **Several passwords on one Wi-Fi** (L, agent). Take access from one person without a new password for all. WPA2 only. Later, each with its own network. Try on real hardware first.
+- [ ] **A network for each password** (L, agent). Several passwords on one Wi-Fi are there, but all lead to the same network. Try them on real hardware first, so far only simulated radios have them.
 
 ## 4. Networks and security of the routers
 

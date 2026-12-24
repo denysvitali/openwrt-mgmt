@@ -124,9 +124,7 @@ async fn site(State(app): State<App>, SiteId(id): SiteId) -> Result<Proto<SiteDe
         false => String::new(),
     };
     let inherited = blueprint::inherited(&app, id, &settings).await?;
-    for wifi in &mut settings.wifi {
-        wifi.password.clear();
-    }
+    render::hide_passwords(&mut settings);
     Ok(Proto(SiteDetail {
         name,
         inherited,

@@ -74,7 +74,7 @@ pub static DESCRIPTORS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/descri
 /// and reports the channels of radios. 8 added `Limits` and
 /// `DisconnectClient`, and allows `macfilter`. 9 installs what some config needs, see
 /// `policy::Feature`, and allows traffic shaping with `sqm`, and WireGuard. 10
-/// allows times in rules of the firewall, see `policy::TIMES`.
+/// allows times in rules of the firewall, and several passwords on one Wi-Fi.
 pub const PROTOCOL_VERSION: u32 = 10;
 
 /// What OpenWrt's package of Tailscale needs on flash. It takes about half of

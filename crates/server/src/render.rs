@@ -24,6 +24,10 @@ type Result<T> = std::result::Result<T, String>;
 const MAX_ITEMS: usize = 256;
 /// See `share_out_ipv6`.
 pub const LOOPBACK: &str = "loopback";
+/// On one Wi-Fi. Routers compute a key from each, which takes the small ones a while.
+const MAX_PASSWORDS: usize = 32;
+/// In place of the address of a device: all of them.
+const ANYONE: &str = "00:00:00:00:00:00";
 /// Each can go over midnight, and takes two rules then.
 const MAX_HOURS: usize = PAUSES.len() / 2;
 /// In minutes.
@@ -143,11 +147,7 @@ pub fn check_site(mut new: SiteSettings, old: &SiteSettings) -> Result<SiteSetti
             let known = old.wifi.iter().find(|o| o.id == w.id);
             w.password = known.map(|o| o.password.clone()).unwrap_or_default();
         }
-        let password = w.password.as_bytes();
-        if w.security() != Security::Open
-            && !((8..=63).contains(&password.len())
-                && password.iter().all(|b| (b' '..=b'~').contains(b)))
-        {
+        if w.security() != Security::Open && !is_wifi_password(&w.password) {
             return Err(format!(
                 "{ssid}: the password needs 8 to 63 letters, digits or symbols, without accents"
             ));
@@ -165,6 +165,11 @@ pub fn check_site(mut new: SiteSettings, old: &SiteSettings) -> Result<SiteSetti
         if w.network != 0 && !new.networks.iter().any(|n| n.id == w.network) {
             return Err(format!("{ssid}: its network does not exist"));
         }
+    }
+
+    for w in &mut new.wifi {
+        check_passwords(w, old.wifi.iter().find(|o| o.id == w.id))
+            .map_err(|problem| format!("{}: {problem}", w.ssid))?;
     }
 
     let (mut macs, mut ips) = (BTreeSet::new(), BTreeSet::new());
@@ -204,6 +209,75 @@ pub fn check_site(mut new: SiteSettings, old: &SiteSettings) -> Result<SiteSetti
         check_hours(&mut device.hours)?;
     }
     Ok(new)
+}
+
+/// The portal never gets them.
+pub fn hide_passwords(settings: &mut SiteSettings) {
+    for wifi in &mut settings.wifi {
+        wifi.password.clear();
+        for other in &mut wifi.passwords {
+            other.password.clear();
+        }
+    }
+}
+
+fn is_wifi_password(text: &str) -> bool {
+    (8..=63).contains(&text.len()) && text.bytes().all(|b| (b' '..=b'~').contains(&b))
+}
+
+/// The passwords of a Wi-Fi next to its own one.
+fn check_passwords(wifi: &mut Wifi, old: Option<&Wifi>) -> Result<()> {
+    if wifi.passwords.is_empty() {
+        return Ok(());
+    }
+    // With WPA3, a router has to know which password a device will use before it says so.
+    if wifi.security() != Security::Wpa2 {
+        return Err("several passwords only work with WPA2".into());
+    }
+    if wifi.passwords.len() > MAX_PASSWORDS {
+        return Err(format!("at most {MAX_PASSWORDS} other passwords"));
+    }
+    let old = old.map_or(&[][..], |o| &o.passwords);
+    let mut last = old.iter().map(|p| p.id).max().unwrap_or_default();
+    let mut ids = BTreeSet::new();
+    let mut used = BTreeSet::from([wifi.password.clone()]);
+    for other in &mut wifi.passwords {
+        let known = old.iter().find(|o| o.id == other.id);
+        if other.id == 0 {
+            last += 1;
+            other.id = last;
+        } else if known.is_none() {
+            return Err("someone else changed its passwords, reload the page".into());
+        }
+        if !ids.insert(other.id) {
+            return Err("the same password was sent twice".into());
+        }
+        other.name = other.name.trim().into();
+        let name = &other.name;
+        if name.is_empty() || name.len() > 64 || name.chars().any(char::is_control) {
+            return Err("each other password needs a name, such as that of a person".into());
+        }
+        if other.password.is_empty() {
+            other.password = known.map(|o| o.password.clone()).unwrap_or_default();
+        }
+        // It ends up in a file with spaces between the columns.
+        if !is_wifi_password(&other.password) || other.password.trim() != other.password {
+            return Err(format!(
+                "the password of {name} needs 8 to 63 letters, digits or symbols, without accents, \
+                 and no space at its start or end"
+            ));
+        }
+        if !used.insert(other.password.clone()) {
+            return Err(format!("the password of {name} is used twice"));
+        }
+        if !other.mac.trim().is_empty() {
+            other.mac = (mac(&other.mac).filter(|mac| mac != ANYONE))
+                .ok_or("a MAC address looks like 02:00:00:aa:bb:cc")?;
+        } else {
+            other.mac.clear();
+        }
+    }
+    Ok(())
 }
 
 fn check_hours(hours: &mut [Hours]) -> Result<()> {
@@ -432,6 +506,7 @@ pub fn render(
     for radio in &router.radios {
         add_radio(&mut out, radio, site, owned, &own)?;
     }
+    add_passwords(&mut out, site);
     add_https(&mut out, site, owned, &own);
     let packages = out.0.into_iter();
     Ok(packages
@@ -1096,6 +1171,35 @@ fn add_radio(
     Ok(())
 }
 
+/// The other passwords of each Wi-Fi that this router has.
+fn add_passwords(out: &mut Output, site: &SiteSettings) {
+    for wifi in site.wifi.iter().filter(|w| !w.passwords.is_empty()) {
+        let wireless = out.0.get("wireless").into_iter().flatten();
+        let names = wireless.filter(|s| {
+            s.r#type == "wifi-iface"
+                && matches!(from_site(&s.name), Some(("w", id)) if id == wifi.id)
+        });
+        let names: Vec<String> = names.map(|s| s.name.clone()).collect();
+        // Without a name, they would be good for each Wi-Fi.
+        if names.is_empty() {
+            continue;
+        }
+        for other in &wifi.passwords {
+            let mac = match other.mac.as_str() {
+                "" => ANYONE,
+                mac => mac,
+            };
+            let options = [
+                ("iface", list(&names)),
+                ("mac", list([mac])),
+                ("key", one(&other.password)),
+            ];
+            let name = format!("mgk{}_{}", wifi.id, other.id);
+            out.add("wireless", policy::WIFI_PASSWORD, name, options);
+        }
+    }
+}
+
 fn current_options(section: &Section) -> BTreeMap<&str, Value> {
     let options = section.options.iter();
     options
@@ -1283,7 +1387,9 @@ pub fn before(current: &Apply, wanted: &Apply, router: &Report) -> Apply {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use openwrt_mgmt_proto::settings::{Action, BlockedDevice, Edit, OwnNetwork, Reservation};
+    use openwrt_mgmt_proto::settings::{
+        Action, BlockedDevice, Edit, OwnNetwork, Reservation, WifiPassword,
+    };
 
     fn section(kind: &str, name: &str, options: &[(&str, &str)]) -> Section {
         Section {
@@ -1442,6 +1548,74 @@ mod tests {
         );
         device.access_point = true;
         assert!(changes(&device, &router()).is_empty());
+    }
+
+    #[test]
+    fn a_wifi_has_other_passwords() {
+        let mut old = site();
+        old.wifi[0].security = Security::Wpa2.into();
+        old.wifi[0].bands = vec![Band::Band2g.into(), Band::Band5g.into()];
+        let old = check_site(old.clone(), &old).unwrap();
+        let mut new = old.clone();
+        let other = |name: &str, password: &str, mac: &str| WifiPassword {
+            name: name.into(),
+            password: password.into(),
+            mac: mac.into(),
+            ..Default::default()
+        };
+        new.wifi[0].passwords = vec![
+            other("Anna", "one of Anna", ""),
+            other("Printer", "one of a printer", "02-00-00-00-00-0A"),
+        ];
+        let bad: [fn(&mut Wifi); 9] = [
+            |w| w.security = Security::Wpa2Wpa3.into(),
+            |w| w.security = Security::Open.into(),
+            |w| w.passwords[0].password = "short".into(),
+            |w| w.passwords[0].password = " starts with a space".into(),
+            |w| w.passwords[0].password.clear(),
+            |w| w.passwords[0].password = w.passwords[1].password.clone(),
+            |w| w.passwords[0].password = w.password.clone(),
+            |w| w.passwords[0].mac = "nope".into(),
+            |w| w.passwords[0].id = 7,
+        ];
+        for (i, change) in bad.into_iter().enumerate() {
+            let mut bad = new.clone();
+            change(&mut bad.wifi[0]);
+            assert!(check_site(bad, &old).is_err(), "{i}");
+        }
+        let new = check_site(new, &old).unwrap();
+        let mut hidden = new.clone();
+        hide_passwords(&mut hidden);
+        assert!(!format!("{hidden:?}").contains("one of"));
+        assert_eq!(check_site(hidden, &new), Ok(new.clone()));
+
+        let device = DeviceSettings::default();
+        let render = |site, device| render(site, device, &router(), &[], 1).unwrap();
+        let id = new.wifi[0].id;
+        let packages = render(&new, &device);
+        policy::check(&config(&packages)).unwrap();
+        let changes = diff(&config(&render(&old, &device)), &config(&packages));
+        let changes: Vec<_> = changes.into_iter().map(|(_, line)| line).collect();
+        let on = format!("iface='mgw{id}_radio0' 'mgw{id}_radio1'");
+        assert_eq!(
+            changes,
+            [
+                format!("wireless.mgk{id}_1=wifi-station"),
+                format!("wireless.mgk{id}_1.{on}"),
+                format!("wireless.mgk{id}_1.key='(hidden)'"),
+                format!("wireless.mgk{id}_1.mac='00:00:00:00:00:00'"),
+                format!("wireless.mgk{id}_2=wifi-station"),
+                format!("wireless.mgk{id}_2.{on}"),
+                format!("wireless.mgk{id}_2.key='(hidden)'"),
+                format!("wireless.mgk{id}_2.mac='02:00:00:00:00:0a'"),
+            ]
+        );
+        // They would open the router's own Wi-Fi if theirs is not here.
+        let device = DeviceSettings {
+            left_out_wifi: vec![id],
+            ..Default::default()
+        };
+        assert!(!policy::has_passwords(&render(&new, &device)));
     }
 
     #[test]

@@ -3,8 +3,8 @@
 
 use openwrt_mgmt_e2e::{FakeServer, section};
 use openwrt_mgmt_proto::settings::{
-    BlockedDevice, DeviceSettings, Hours, Network, Port, Reservation, SiteSettings, WireGuard,
-    WireGuardPeer,
+    Band, BlockedDevice, DeviceSettings, Hours, Network, Port, Reservation, Security, SiteSettings,
+    Wifi, WifiPassword, WireGuard, WireGuardPeer,
 };
 use openwrt_mgmt_proto::v1::{
     Apply, DisconnectClient, FailureKind, FindFirmware, FirmwareStep, Https, InstallFirmware,
@@ -947,6 +947,71 @@ fn measures_wifi() {
     let report = server.wait_for_report(APPLY, |r| has_client(r) && is_measured(r));
     needs_little_memory(&mut vm);
     keeps_a_device_off_the_wifi(&mut vm, &server, &report);
+    takes_a_password_from_one_person(&mut vm, &server, &report);
+}
+
+/// What the real server makes of a Wi-Fi with several passwords, on the first radio. The
+/// third one is a client that tries them.
+fn takes_a_password_from_one_person(vm: &mut Vm, server: &FakeServer, report: &Report) {
+    let mut router = report.clone();
+    router.radios.retain(|r| r.name == "radio0");
+    let other = |name: &str, password: &str, mac: &str| WifiPassword {
+        name: name.into(),
+        password: password.into(),
+        mac: mac.into(),
+        ..Default::default()
+    };
+    let site = SiteSettings {
+        wifi: vec![Wifi {
+            ssid: "Shared".into(),
+            security: Security::Wpa2.into(),
+            password: "the one of all".into(),
+            bands: vec![Band::Band2g.into()],
+            passwords: vec![
+                other("Anna", "the one of Anna", ""),
+                other("Printer", "the one of a printer", "02:00:00:00:00:99"),
+            ],
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let mut site = render::check_site(site, &Default::default()).unwrap();
+    let apply = |revision, site: &SiteSettings| Apply {
+        revision,
+        packages: render::render(site, &Default::default(), &router, &[], 1).unwrap(),
+        ..Default::default()
+    };
+    server.desire(apply(3, &site), true);
+    server.wait_for(APPLY, |s| s.applied_revision == 3);
+    let find = |r: &Report| {
+        let mut all = r.access_points.iter();
+        all.find(|a| a.ssid == "Shared")
+            .map(|a| a.interface.clone())
+    };
+    let interface = find(&server.wait_for_report(APPLY, |r| find(r).is_some())).unwrap();
+    let joined = format!("iw dev {interface} station dump | grep 'authorized:.*yes'");
+    vm.ok("uci set wireless.default_radio2.ssid=Shared");
+    vm.ok("uci set wireless.default_radio2.encryption=psk2");
+    let join = |vm: &mut Vm, password: &str| {
+        vm.ok(&format!("uci set wireless.default_radio2.key='{password}'"));
+        vm.ok("uci commit wireless && wifi up radio2");
+    };
+    join(vm, "the one of Anna");
+    vm.eventually(&joined);
+
+    site.wifi[0].passwords.remove(0);
+    server.desire(apply(4, &site), true);
+    server.wait_for(APPLY, |s| s.applied_revision == 4);
+    vm.eventually(&format!("! {joined}"));
+    // It keeps trying.
+    sleep(Duration::from_secs(20));
+    vm.ok(&format!("! {joined}"));
+    // That is for another device.
+    join(vm, "the one of a printer");
+    sleep(Duration::from_secs(20));
+    vm.ok(&format!("! {joined}"));
+    join(vm, "the one of all");
+    vm.eventually(&joined);
 }
 
 fn keeps_a_device_off_the_wifi(vm: &mut Vm, server: &FakeServer, report: &Report) {

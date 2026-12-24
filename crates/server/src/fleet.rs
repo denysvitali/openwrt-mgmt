@@ -35,6 +35,8 @@ const NO_FEATURES: &str = "Update the agent on this router, it does not know tra
     WireGuard yet";
 const NO_TIMES: &str =
     "Update the agent on this router, it cannot pause devices at certain times yet";
+const NO_PASSWORDS: &str =
+    "Update the agent on this router, it does not know several passwords for one Wi-Fi yet";
 const TOO_OLD: &str = "Update the agent on this router to configure it";
 const ONLY_MONITOR: &str =
     "This router only allows monitoring. Only someone on the router itself can change that.";
@@ -333,6 +335,10 @@ fn plan(
         // Without the times, it would be a pause for good.
         if device.protocol_version < i64::from(policy::TIMES) && policy::has_times(&packages) {
             return Err(NO_TIMES.into());
+        }
+        let has_passwords = policy::has_passwords(&packages);
+        if device.protocol_version < i64::from(policy::PASSWORDS) && has_passwords {
+            return Err(NO_PASSWORDS.into());
         }
         for (since, options) in [
             (ALL_WIFI_OPTIONS, &["bridge_isolate"][..]),

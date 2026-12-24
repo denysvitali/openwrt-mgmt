@@ -307,7 +307,20 @@ const ALLOWED: &[(&str, &str, &[&str])] = &[
             "maclist",
         ],
     ),
+    // Another password for the Wi-Fi in `iface`.
+    ("wireless", WIFI_PASSWORD, &["iface", "mac", "key"]),
 ];
+
+pub const WIFI_PASSWORD: &str = "wifi-station";
+/// Without the first, it would be good for each Wi-Fi of the router, also its own.
+const PASSWORD_NEEDS: [&str; 3] = ["iface", "mac", "key"];
+/// Agents since this version of the protocol know such passwords.
+pub const PASSWORDS: u32 = 10;
+
+pub fn has_passwords(packages: &[Package]) -> bool {
+    let mut sections = packages.iter().flat_map(|p| &p.sections);
+    sections.any(|s| s.r#type == WIFI_PASSWORD && !s.remove)
+}
 
 /// Agents since this version of the protocol know when a rule of the firewall counts, and
 /// keep its times right when the clocks change.
@@ -551,11 +564,20 @@ pub fn check(apply: &Apply) -> Result<(), String> {
             if !sections.insert(name) {
                 return Err(format!("section '{p}.{name}' listed twice"));
             }
-            if kind == "queue" && !section.patch && !section.remove {
-                let missing = QUEUE_NEEDS.iter().find(|n| scalar(section, n).is_none());
-                if let Some(option) = missing {
-                    return Err(format!("option '{p}.{name}.{option}' is missing"));
-                }
+            let needs: &[&str] = match kind.as_str() {
+                "queue" => &QUEUE_NEEDS,
+                WIFI_PASSWORD => &PASSWORD_NEEDS,
+                _ => &[],
+            };
+            let has = |option: &str| match kind.as_str() {
+                "queue" => scalar(section, option).is_some(),
+                _ => section.options.iter().any(|o| o.name == option),
+            };
+            if !section.patch
+                && !section.remove
+                && let Some(option) = needs.iter().find(|n| !has(n))
+            {
+                return Err(format!("option '{p}.{name}.{option}' is missing"));
             }
             if is_wireguard(section) && name != WIREGUARD {
                 return Err(format!("section '{p}.{name}' cannot be a tunnel"));
@@ -678,6 +700,24 @@ mod tests {
         short.packages[0].sections[0].options.pop();
         short.packages[0].sections[0].options.pop();
         assert!(check(&short).is_err());
+    }
+
+    #[test]
+    fn another_password_is_for_one_wifi() {
+        let mut apply = apply("wireless", WIFI_PASSWORD, "mgk1_1", "key", "correct horse");
+        assert!(check(&apply).unwrap_err().contains("iface"));
+        let options = &mut apply.packages[0].sections[0].options;
+        for (name, value) in [("iface", "mgw1_radio0"), ("mac", "00:00:00:00:00:00")] {
+            options.push(Option {
+                name: name.into(),
+                value: Some(Value::List(crate::v1::StringList {
+                    values: vec![value.into()],
+                })),
+                ..Default::default()
+            });
+        }
+        assert_eq!(check(&apply), Ok(()));
+        assert!(has_passwords(&apply.packages));
     }
 
     #[test]

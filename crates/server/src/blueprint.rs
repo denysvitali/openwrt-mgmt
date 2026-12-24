@@ -15,7 +15,7 @@ use crate::events::{self, About};
 use crate::http::{Body, Proto, Result, missing, refuse};
 use crate::orgs::check_name;
 use crate::own::is_from_site;
-use crate::render::{Subnet, check_site};
+use crate::render::{Subnet, check_site, hide_passwords};
 use crate::{App, edits, fleet};
 use axum::extract::State;
 use axum::http::StatusCode;
@@ -102,7 +102,8 @@ shared!(
         hidden: "hidden",
         isolate: "separate devices",
         disabled: "turned on or off",
-        fast_roaming: "fast roaming"
+        fast_roaming: "fast roaming",
+        passwords: "other passwords"
     ],
     except [id]
 );
@@ -604,9 +605,7 @@ async fn show(
             differences,
         });
     }
-    for wifi in &mut shared.settings.wifi {
-        wifi.password.clear();
-    }
+    hide_passwords(&mut shared.settings);
     Ok(Proto(BlueprintDetail {
         detail: Some(SiteDetail {
             name: shared.name,

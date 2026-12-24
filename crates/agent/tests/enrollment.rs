@@ -15,7 +15,7 @@ use openwrt_mgmt_proto::portal::{
 };
 use openwrt_mgmt_proto::settings::{
     Action, Band, BlockedDevice, DeviceSettings, Edit, Hours, OwnNetwork, Radio, Security,
-    SiteSettings, Wifi,
+    SiteSettings, Wifi, WifiPassword,
 };
 use openwrt_mgmt_proto::v1::{
     AccessPoint, AgentMessage, DeviceInfo, FirmwareStatus, FirmwareStep, Hello, Interface,
@@ -969,6 +969,44 @@ async fn old_agents_do_not_pause_for_good(db: PgPool) {
         .unwrap();
     let blocked = server.wait_for_config(id, ConfigState::Blocked).await;
     assert!(blocked.config_message.contains("Update the agent"));
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn one_wifi_has_several_passwords(db: PgPool) {
+    let (server, ca) = setup(db).await;
+    let (agent, id) = server.enroll(router_dir(&ca, WIRELESS)).await;
+    server.save_wifi("Home", "first password").await;
+    server
+        .change_wifi(|w| {
+            w.security = Security::Wpa2.into();
+            w.passwords = vec![WifiPassword {
+                name: "Anna".into(),
+                password: "one of Anna".into(),
+                ..Default::default()
+            }];
+        })
+        .await;
+    server.wait_for_config(id, ConfigState::Changed).await;
+    server.apply(false).await;
+    server.wait_for_config(id, ConfigState::Unspecified).await;
+    let wireless = agent.config("wireless");
+    assert!(wireless.contains("config wifi-station 'mgk"), "{wireless}");
+    assert!(wireless.contains("option key 'one of Anna'"), "{wireless}");
+
+    // The portal does not know it, and changes something else.
+    server
+        .change_wifi(|w| {
+            assert_eq!(w.passwords[0].password, "");
+            w.passwords[0].name = "Anna's phone".into();
+        })
+        .await;
+    assert!(server.preview().await.changes.is_empty());
+
+    server.change_wifi(|w| w.passwords.clear()).await;
+    server.wait_for_config(id, ConfigState::Changed).await;
+    server.apply(false).await;
+    server.wait_for_config(id, ConfigState::Unspecified).await;
+    assert!(!agent.config("wireless").contains("wifi-station"));
 }
 
 const FIREWALL: &str = "config defaults\n\toption input 'REJECT'\n\nconfig rule\n\toption name 'Allow-Ping'\n\toption src 'wan'\n\toption target 'ACCEPT'\n\toption extra 'x'\n";

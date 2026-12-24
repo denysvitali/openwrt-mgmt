@@ -8,6 +8,7 @@ import {
   Checkbox,
   EmptyState,
   Group,
+  Input,
   NativeSelect,
   PasswordInput,
   Radio,
@@ -54,6 +55,8 @@ import {
   type SiteSettings,
   SiteSettingsSchema,
   type Wifi,
+  type WifiPassword,
+  WifiPasswordSchema,
   WifiSchema,
 } from "../gen/openwrt_mgmt/settings/v1/settings_pb";
 import { type Act, Loading } from "./App";
@@ -91,7 +94,7 @@ const BANDS = [
 const SECURITY = [
   [Security.WPA2_WPA3, "WPA2 and WPA3 (recommended)"],
   [Security.WPA3, "WPA3 only"],
-  [Security.WPA2, "WPA2 only, for old devices"],
+  [Security.WPA2, "WPA2 only, for old devices or several passwords"],
   [Security.OPEN, "Open, without a password"],
 ] as const;
 
@@ -506,6 +509,7 @@ export function WifiItems({ detail, ofBlueprint, edit }: ItemsProps) {
               w.hidden && "Hidden",
               w.fastRoaming && "Fast roaming",
               w.isolate && "Devices separated",
+              w.passwords.length > 0 && `${w.passwords.length + 1} passwords`,
             ]
               .filter(Boolean)
               .join(", "),
@@ -909,6 +913,76 @@ function SiteForm({ id, ...props }: FormProps & { id: bigint }) {
   );
 }
 
+/** As many as the server takes. */
+const MAX_PASSWORDS = 32;
+
+/** So that one can be taken away without a new one for everyone else. */
+function OtherPasswords({
+  passwords,
+  onChange,
+}: {
+  passwords: WifiPassword[];
+  onChange: (passwords: WifiPassword[]) => void;
+}) {
+  const set = (index: number, change: Partial<WifiPassword>) =>
+    onChange(passwords.map((p, i) => (i === index ? { ...p, ...change } : p)));
+  return (
+    <Input.Wrapper
+      labelElement="div"
+      label="Other passwords"
+      description="One for each person, for example. Taking it away only disconnects those who use it. They need WPA2."
+    >
+      <Stack gap="lg" mt="xs">
+        {passwords.map((p, i) => (
+          // biome-ignore lint/suspicious/noArrayIndexKey: new ones have nothing else
+          <Stack key={i} gap="xs">
+            <TextInput
+              label="For"
+              required
+              maxLength={64}
+              autoComplete="off"
+              placeholder="Anna"
+              value={p.name}
+              onChange={(e) => set(i, { name: e.target.value })}
+            />
+            <PasswordInput
+              label={`Password of ${p.name || "this person"}`}
+              autoComplete="new-password"
+              required={p.id === 0}
+              minLength={8}
+              maxLength={63}
+              placeholder={p.id === 0 ? "" : "Unchanged"}
+              value={p.password}
+              onChange={(e) => set(i, { password: e.target.value })}
+            />
+            <TextInput
+              label="Only for this MAC address"
+              autoComplete="off"
+              placeholder="Any device"
+              value={p.mac}
+              onChange={(e) => set(i, { mac: e.target.value })}
+            />
+            <Button
+              variant="default"
+              onClick={() => onChange(passwords.filter((o) => o !== p))}
+            >
+              Take it away
+            </Button>
+          </Stack>
+        ))}
+        {passwords.length < MAX_PASSWORDS && (
+          <Button
+            variant="default"
+            onClick={() => onChange([...passwords, create(WifiPasswordSchema)])}
+          >
+            Add a password
+          </Button>
+        )}
+      </Stack>
+    </Input.Wrapper>
+  );
+}
+
 function WifiForm({ item, ...props }: FormProps & { item: Wifi }) {
   const settings = settingsOf(props.detail);
   const [wifi, setWifi] = useState(item);
@@ -956,6 +1030,12 @@ function WifiForm({ item, ...props }: FormProps & { item: Wifi }) {
           placeholder={hadPassword ? "Unchanged" : ""}
           value={wifi.password}
           onChange={(e) => set({ password: e.target.value })}
+        />
+      )}
+      {(wifi.security === Security.WPA2 || wifi.passwords.length > 0) && (
+        <OtherPasswords
+          passwords={wifi.passwords}
+          onChange={(passwords) => set({ passwords })}
         />
       )}
       <Checkbox.Group
