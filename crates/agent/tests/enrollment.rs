@@ -1726,6 +1726,22 @@ async fn the_others_wait_for_the_clients_of_the_first(db: PgPool) {
     assert_eq!(pair.server.gauge(gauge, id).await, 0.0);
 }
 
+/// It was offline, or the server has just started.
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn the_first_says_who_is_there_before_it_changes(db: PgPool) {
+    use RolloutState::Waiting;
+    let pair = Pair::start(db).await;
+    let pair = pair.restart([Some(0), Some(0)]).await;
+    pair.server.apply(false).await;
+    moment().await;
+    assert!(pair.routers.iter().all(|(r, _)| r.configs().is_empty()));
+    pair.report(1, &[]);
+    pair.report(0, &["phone"]);
+    pair.takes(0, 1).await;
+    pair.wait_for([Waiting, Waiting]).await;
+    assert!(pair.routers[1].0.configs().is_empty());
+}
+
 #[sqlx::test(migrator = "MIGRATOR")]
 async fn an_admin_decides_about_a_paused_rollout(db: PgPool) {
     use RolloutState::{Undoing, Waiting};

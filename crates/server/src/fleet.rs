@@ -501,17 +501,18 @@ async fn lock(db: &mut sqlx::PgConnection, device: i64) -> Result<(), sqlx::Erro
     Ok(())
 }
 
-/// The revision to send now, if any. None while the agent is being updated. Sent
-/// ones are sent again: if the router had received it, it would be applied,
-/// failed or pending.
+/// The revision to send now, if any. None while the agent is being updated, or
+/// before the router said whose return the others will wait for. Sent ones are sent
+/// again: if the router had received it, it would be applied, failed or pending.
 async fn next(
     app: &App,
     device: i64,
     seen: i64,
     protocol_version: u32,
 ) -> Result<Option<Body>, Error> {
-    let found: Option<(i64, bool, Vec<u8>, bool)> = sqlx::query_as(
-        "SELECT number, overwrite, config, state = 'sent'
+    let found: Option<(i64, bool, Vec<u8>, bool, bool)> = sqlx::query_as(
+        "SELECT number, overwrite, config, state = 'sent',
+         EXISTS (SELECT FROM rollout WHERE id = r.rollout AND held)
          FROM revision r WHERE device_id = $1 AND number > $2
          AND state IN ('queued', 'sent')
          AND (first OR EXISTS (SELECT FROM revision f
@@ -523,10 +524,13 @@ async fn next(
     .bind(seen)
     .fetch_optional(&app.0.db)
     .await?;
-    let waits = found.is_some() && updates::is_running(app, device).await?;
+    let report = app.0.online.report(device);
+    // The others wait for the clients of this one, so it first has to say who is there.
+    let unheard = matches!(found, Some((.., false, true))) && report.is_none();
+    let waits = unheard || found.is_some() && updates::is_running(app, device).await?;
     // If so, this is called again with the next news from the router.
     app.0.online.set_config_waits(device, waits);
-    let Some((number, overwrite, config, again)) = found.filter(|_| !waits) else {
+    let Some((number, overwrite, config, again, _)) = found.filter(|_| !waits) else {
         return Ok(None);
     };
     let config = match open_revision(app, device, number, &config) {
@@ -580,8 +584,7 @@ async fn next(
     .execute(&mut *tx)
     .await?;
     drop_orphans(&mut *tx).await?;
-    let report = app.0.online.report(device).unwrap_or_default();
-    awaited::remember(&mut tx, device, &report, again).await?;
+    awaited::remember(&mut tx, device, &report.unwrap_or_default(), again).await?;
     tx.commit().await?;
     tracing::info!(device, revision = number, "sending config");
     Ok(Some(Body::Apply(Apply {

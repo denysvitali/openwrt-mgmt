@@ -200,7 +200,7 @@ cancelled if it fails. The server confirms a revision only if it has sent it and
 The others follow once the first router confirmed it **and its clients are back** (`rollout.rs`): at least one, and at least half of those that
 were on its Wi-Fi. Those that moved to another router do not count, because that one still has the old config. After 5 minutes, the rollout is
 shown as paused, with an alert. It still goes on by itself if they come back within a day, or if an admin presses "Continue" or "Go back". With
-no clients before the change, such as at night in an office, there is nothing to wait for. Being on the Wi-Fi does not prove that the network behind it works.
+no clients before the change, such as at night in an office, there is nothing to wait for. A first router that has just connected only gets the change after its first report, which says who is there. Being on the Wi-Fi does not prove that the network behind it works.
 If the first router gets another change meanwhile, the others are cancelled, as what they waited for is gone.
 
 **Going back by itself** is only for those who ask for it when applying, because phones leave at night and get new addresses. It does not look at
