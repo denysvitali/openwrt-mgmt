@@ -2,6 +2,7 @@ import { create } from "@bufbuild/protobuf";
 import {
   Alert,
   Anchor,
+  Badge,
   Button,
   Checkbox,
   Group,
@@ -23,6 +24,7 @@ import {
 import { type ReactNode, useContext, useState } from "react";
 import type {
   ArchivedDevice,
+  Blueprint,
   Device,
   SiteDetail,
   Site as SiteInfo,
@@ -77,11 +79,12 @@ const SECURITY_SHORT: Partial<Record<Security, string>> = {
   [Security.WPA2]: "WPA2",
 };
 
-const settingsOf = (detail: SiteDetail) =>
+export const settingsOf = (detail: SiteDetail) =>
   detail.settings ?? create(SiteSettingsSchema);
 
 type Item = { id: number };
-type Editing =
+/** One of the lists below, or the thing they belong to. */
+export type Editing =
   | { kind: "site" }
   | { kind: "wifi"; item: Wifi }
   | { kind: "network"; item: Network }
@@ -90,6 +93,7 @@ type Editing =
 export function Site({
   site,
   sites,
+  blueprints,
   devices,
   archived,
   rollingAgent,
@@ -100,6 +104,7 @@ export function Site({
   site: SiteInfo;
   /** All of the organization, and all routers. */
   sites: SiteInfo[];
+  blueprints: Blueprint[];
   devices: Device[];
   archived: ArchivedDevice[];
   /** Empty if the server only offers releases. */
@@ -118,14 +123,8 @@ export function Site({
 
   const settings = settingsOf(detail);
   const edit = (what: Editing) => setEditing({ ...what, detail });
-  const networkName = (network: number) =>
-    network === 0
-      ? "LAN"
-      : settings.networks.find((n) => n.id === network)?.name;
-  const nextVlan = Math.max(10, ...settings.networks.map((n) => n.vlan)) + 10;
-
   const dialog = editing && {
-    id,
+    save: (detail: SiteDetail) => api.saveSite(id, detail),
     act,
     detail: editing.detail,
     onClose: () => setEditing(undefined),
@@ -165,88 +164,7 @@ export function Site({
 
       {!detail.unavailable && (
         <>
-          <Items
-            title="Wi-Fi"
-            about="On every router of this site"
-            icon={(w) =>
-              w.disabled ? <IconWifiOff size={18} /> : <IconWifi size={18} />
-            }
-            empty="Wi-Fi networks you add here go to every router of this site."
-            add="Add Wi-Fi"
-            onAdd={() =>
-              edit({
-                kind: "wifi",
-                item: create(WifiSchema, {
-                  security: Security.WPA2_WPA3,
-                  bands: [Band.BAND_2G, Band.BAND_5G],
-                }),
-              })
-            }
-            items={settings.wifi}
-            onEdit={(item) => edit({ kind: "wifi", item })}
-            label={(w) => w.ssid}
-            columns={[
-              {
-                title: "Status",
-                cell: (w) => (
-                  <Status color={w.disabled ? "gray" : "green"}>
-                    {w.disabled ? "Off" : "On"}
-                  </Status>
-                ),
-              },
-              {
-                title: "Bands",
-                cell: (w) =>
-                  BANDS.filter(([b]) => w.bands.includes(b))
-                    .map(([, name]) => name)
-                    .join(", "),
-              },
-              { title: "Network", cell: (w) => networkName(w.network) },
-              {
-                title: "Security",
-                cell: (w) =>
-                  w.security === Security.OPEN ? (
-                    <Status color="orange">Open</Status>
-                  ) : (
-                    SECURITY_SHORT[w.security]
-                  ),
-              },
-            ]}
-          />
-          <Items
-            title="Networks"
-            about="Next to the LAN, each on its own VLAN"
-            icon={() => <IconSitemap size={18} />}
-            empty="Add a network to keep guests or smart devices away from your LAN. The LAN itself is set up on each router."
-            add="Add network"
-            onAdd={() =>
-              edit({
-                kind: "network",
-                item: create(NetworkSchema, {
-                  vlan: nextVlan,
-                  address: `10.0.${nextVlan % 256}.1/24`,
-                }),
-              })
-            }
-            items={settings.networks}
-            onEdit={(item) => edit({ kind: "network", item })}
-            label={(n) => n.name}
-            columns={[
-              { title: "VLAN", cell: (n) => n.vlan },
-              { title: "Gateway", cell: (n) => n.address },
-              {
-                title: "Reaches",
-                cell: (n) =>
-                  [!n.withoutInternet && "Internet", n.reachesLan && "LAN"]
-                    .filter(Boolean)
-                    .join(" and ") || "Nothing",
-              },
-              {
-                title: "Reached from",
-                cell: (n) => (n.reachedFromLan ? "LAN" : "Nowhere"),
-              },
-            ]}
-          />
+          <SharedItems detail={detail} edit={edit} />
           <Items
             title="Fixed addresses"
             icon={() => <IconMapPin2 size={18} />}
@@ -263,7 +181,14 @@ export function Site({
               { title: "MAC address", cell: (r) => r.mac },
             ]}
           />
-          <Shared site={site} sites={sites} act={act} onSaved={reload} />
+          <Shared
+            site={site}
+            sites={sites}
+            blueprints={blueprints}
+            detail={detail}
+            act={act}
+            onSaved={reload}
+          />
         </>
       )}
 
@@ -276,16 +201,128 @@ export function Site({
       />
       <Updates site={site} rollingAgent={rollingAgent} act={act} />
 
-      {dialog && editing.kind === "site" && <SiteForm {...dialog} />}
-      {dialog && editing.kind === "wifi" && (
-        <WifiForm {...dialog} item={editing.item} />
-      )}
-      {dialog && editing.kind === "network" && (
-        <NetworkForm {...dialog} item={editing.item} />
-      )}
+      {dialog && editing.kind === "site" && <SiteForm {...dialog} id={id} />}
+      {dialog && <SharedForm {...dialog} editing={editing} />}
       {dialog && editing.kind === "reservation" && (
         <ReservationForm {...dialog} item={editing.item} />
       )}
+    </>
+  );
+}
+
+/** What a site can have in common with others. */
+export function SharedItems({
+  detail,
+  ofBlueprint,
+  edit,
+}: {
+  detail: SiteDetail;
+  ofBlueprint?: boolean;
+  edit: (what: Editing) => void;
+}) {
+  const settings = settingsOf(detail);
+  const networkName = (network: number) =>
+    network === 0
+      ? "LAN"
+      : settings.networks.find((n) => n.id === network)?.name;
+  const nextVlan = Math.max(10, ...settings.networks.map((n) => n.vlan)) + 10;
+  const badge = ({ id }: Item) =>
+    detail.inherited.some((i) => i.id === id) && (
+      <Badge color="gray">Blueprint</Badge>
+    );
+  return (
+    <>
+      <Items
+        title="Wi-Fi"
+        about={
+          ofBlueprint
+            ? "On every router of its sites"
+            : "On every router of this site"
+        }
+        icon={(w) =>
+          w.disabled ? <IconWifiOff size={18} /> : <IconWifi size={18} />
+        }
+        empty={`Wi-Fi networks you add here go to every router of ${ofBlueprint ? "its sites" : "this site"}.`}
+        add="Add Wi-Fi"
+        onAdd={() =>
+          edit({
+            kind: "wifi",
+            item: create(WifiSchema, {
+              security: Security.WPA2_WPA3,
+              bands: [Band.BAND_2G, Band.BAND_5G],
+            }),
+          })
+        }
+        badge={badge}
+        items={settings.wifi}
+        onEdit={(item) => edit({ kind: "wifi", item })}
+        label={(w) => w.ssid}
+        columns={[
+          {
+            title: "Status",
+            cell: (w) => (
+              <Status color={w.disabled ? "gray" : "green"}>
+                {w.disabled ? "Off" : "On"}
+              </Status>
+            ),
+          },
+          {
+            title: "Bands",
+            cell: (w) =>
+              BANDS.filter(([b]) => w.bands.includes(b))
+                .map(([, name]) => name)
+                .join(", "),
+          },
+          { title: "Network", cell: (w) => networkName(w.network) },
+          {
+            title: "Security",
+            cell: (w) =>
+              w.security === Security.OPEN ? (
+                <Status color="orange">Open</Status>
+              ) : (
+                SECURITY_SHORT[w.security]
+              ),
+          },
+        ]}
+      />
+      <Items
+        title="Networks"
+        about="Next to the LAN, each on its own VLAN"
+        icon={() => <IconSitemap size={18} />}
+        empty="Add a network to keep guests or smart devices away from your LAN. The LAN itself is set up on each router."
+        add="Add network"
+        onAdd={() =>
+          edit({
+            kind: "network",
+            item: create(NetworkSchema, {
+              vlan: nextVlan,
+              address: `10.0.${nextVlan % 256}.1/24`,
+            }),
+          })
+        }
+        badge={badge}
+        items={settings.networks}
+        onEdit={(item) => edit({ kind: "network", item })}
+        label={(n) => n.name}
+        columns={[
+          { title: "VLAN", cell: (n) => n.vlan },
+          {
+            title: ofBlueprint ? "Gateway, or the next free" : "Gateway",
+            cell: (n) => n.address,
+          },
+          {
+            title: "Reaches",
+            cell: (n) =>
+              [!n.withoutInternet && "Internet", n.reachesLan && "LAN"]
+                .filter(Boolean)
+                .join(" and ") || "Nothing",
+          },
+          {
+            title: "Reached from",
+            cell: (n) => (n.reachedFromLan ? "LAN" : "Nowhere"),
+          },
+        ]}
+      />
     </>
   );
 }
@@ -418,6 +455,7 @@ function Items<T extends Item>({
   add,
   onAdd,
   items,
+  badge,
   onEdit,
   label,
   columns,
@@ -429,6 +467,7 @@ function Items<T extends Item>({
   add: string;
   onAdd: () => void;
   items: T[];
+  badge?: (item: T) => ReactNode;
   onEdit: (item: T) => void;
   label: (item: T) => string;
   columns: Column<T>[];
@@ -455,6 +494,7 @@ function Items<T extends Item>({
         title="Name"
         name={label}
         icon={icon}
+        badge={badge}
         columns={columns}
         onOpen={(item) => () => onEdit(item)}
       />
@@ -463,22 +503,33 @@ function Items<T extends Item>({
 }
 
 type FormProps = {
-  id: bigint;
+  save: (detail: SiteDetail) => Promise<unknown>;
   detail: SiteDetail;
   act: Act;
   onClose: () => void;
   onSaved: () => void;
 };
 
+/** The dialog for an item of `SharedItems`. */
+export function SharedForm({
+  editing,
+  ...props
+}: FormProps & { editing: Editing; ofBlueprint?: boolean }) {
+  if (editing.kind === "wifi")
+    return <WifiForm {...props} item={editing.item} />;
+  if (editing.kind === "network")
+    return <NetworkForm {...props} item={editing.item} />;
+}
+
 /** What a dialog needs to save the whole site with one thing changed. */
-const saving = (
-  { id, detail, act, onClose, onSaved }: FormProps,
+export const saving = (
+  { save, detail, act, onClose, onSaved }: FormProps,
   change: () => { name?: string; settings: SiteSettings },
 ) => ({
   act,
   onClose,
   onSaved,
-  action: () => api.saveSite(id, { ...detail, ...change() }),
+  action: () => save({ ...detail, ...change() }),
 });
 
 const put = <T extends Item>(items: T[], item: T) =>
@@ -488,7 +539,7 @@ const put = <T extends Item>(items: T[], item: T) =>
 
 /** Removing is saving without the item. It reaches the routers when applied. */
 function removal<T extends Item>(
-  { id, detail }: FormProps,
+  { save, detail }: FormProps,
   items: T[],
   item: T,
   settings: (items: T[]) => Partial<SiteSettings>,
@@ -497,7 +548,7 @@ function removal<T extends Item>(
   const rest = settings(items.filter((i) => i.id !== item.id));
   return {
     action: () =>
-      api.saveSite(id, {
+      save({
         ...detail,
         settings: { ...settingsOf(detail), ...rest },
       }),
@@ -521,7 +572,38 @@ function countryList() {
   return countries;
 }
 
-function SiteForm(props: FormProps) {
+/** `none` is what it means to choose nothing. */
+export const CountryField = ({
+  value,
+  none,
+  onChange,
+}: {
+  value: string;
+  none: string;
+  onChange: (country: string) => void;
+}) => (
+  <NativeSelect
+    label="Country"
+    description="Decides which Wi-Fi channels and power are allowed."
+    value={value}
+    onChange={(e) => onChange(e.target.value)}
+    data={[{ value: "", label: none }, ...countryList()]}
+  />
+);
+
+/** Says in a dialog that the item is not only from here. */
+function FromBlueprint({ detail, item }: { detail: SiteDetail; item: Item }) {
+  const inherited = detail.inherited.some((i) => i.id === item.id);
+  if (!item.id || !inherited) return null;
+  return (
+    <Text size="sm" c="dimmed">
+      This comes from the blueprint of the site. What you change here stays
+      different when the blueprint changes.
+    </Text>
+  );
+}
+
+function SiteForm({ id, ...props }: FormProps & { id: bigint }) {
   const settings = settingsOf(props.detail);
   const [name, setName] = useState(props.detail.name);
   const [country, setCountry] = useState(settings.country);
@@ -536,7 +618,7 @@ function SiteForm(props: FormProps) {
       remove={{
         label: "Remove site",
         action: async () => {
-          await api.removeSite(props.id);
+          await api.removeSite(id);
           location.hash = "#sites";
         },
       }}
@@ -548,15 +630,10 @@ function SiteForm(props: FormProps) {
         value={name}
         onChange={(e) => setName(e.target.value)}
       />
-      <NativeSelect
-        label="Country"
-        description="Decides which Wi-Fi channels and power are allowed."
+      <CountryField
         value={country}
-        onChange={(e) => setCountry(e.target.value)}
-        data={[
-          { value: "", label: "Leave what each router has" },
-          ...countryList(),
-        ]}
+        none="Leave what each router has"
+        onChange={setCountry}
       />
       <Switch
         labelPosition="left"
@@ -582,6 +659,7 @@ function WifiForm({ item, ...props }: FormProps & { item: Wifi }) {
       title={item.id ? `Wi-Fi ${item.ssid}` : "Add Wi-Fi"}
       remove={removal(props, settings.wifi, item, (wifi) => ({ wifi }))}
     >
+      <FromBlueprint detail={props.detail} item={item} />
       <Switch
         labelPosition="left"
         label="Turned on"
@@ -666,7 +744,11 @@ function WifiForm({ item, ...props }: FormProps & { item: Wifi }) {
   );
 }
 
-function NetworkForm({ item, ...props }: FormProps & { item: Network }) {
+function NetworkForm({
+  item,
+  ofBlueprint,
+  ...props
+}: FormProps & { item: Network; ofBlueprint?: boolean }) {
   const settings = settingsOf(props.detail);
   const [network, setNetwork] = useState(item);
   const set = (change: Partial<Network>) =>
@@ -681,6 +763,7 @@ function NetworkForm({ item, ...props }: FormProps & { item: Network }) {
         networks,
       }))}
     >
+      <FromBlueprint detail={props.detail} item={item} />
       <TextInput
         label="Name"
         required
@@ -691,7 +774,11 @@ function NetworkForm({ item, ...props }: FormProps & { item: Network }) {
       />
       <TextInput
         label="Address of the gateway"
-        description="With the size of the network, such as 10.0.20.1/24. Devices get addresses from it automatically."
+        description={
+          ofBlueprint
+            ? "With the size of the network, such as 10.0.20.1/24. Each site gets the first one from there that no other has, and keeps it."
+            : "With the size of the network, such as 10.0.20.1/24. Devices get addresses from it automatically."
+        }
         required
         value={network.address}
         onChange={(e) => set({ address: e.target.value })}

@@ -19,11 +19,13 @@ import {
 import { type ReactNode, useState } from "react";
 import {
   AgentUpdate,
+  type Blueprint,
   ConfigState,
   type Device,
   type DiffLine,
   type PlannedChange,
   RolloutState,
+  type Site,
 } from "../gen/openwrt_mgmt/portal/v1/portal_pb";
 import type { Act } from "./App";
 import * as api from "./api";
@@ -187,22 +189,28 @@ function Warnings({
 }
 
 /**
- * Stays in view on every page while changes wait. On the page of a router or a
- * site, its own come first.
+ * Stays in view on every page while changes wait. On the page of a router, a
+ * site or a blueprint, its own come first.
  */
 export function Waiting({
   devices,
+  sites: allSites,
+  blueprints,
   router,
   site,
+  blueprint,
   act,
 }: {
   devices: Device[];
+  sites: Site[];
+  blueprints: Blueprint[];
   /** The one on this page. */
   router?: bigint;
   site?: bigint;
+  blueprint?: bigint;
   act: Act;
 }) {
-  const [reviewing, setReviewing] = useState<{ site: bigint; only?: bigint }>();
+  const [reviewing, setReviewing] = useState<{ of: string; only?: bigint }>();
   const waiting = devices.filter(
     (d) =>
       d.approved &&
@@ -212,14 +220,21 @@ export function Waiting({
       d.agentUpdate !== AgentUpdate.MANUAL,
   );
   const own = waiting.find((d) => d.id === router);
-  const here = waiting.filter((d) => d.siteId === site);
+  const follows = (d: Device, blueprint?: bigint) =>
+    allSites.some((s) => s.id === d.siteId && s.blueprintId === blueprint);
+  const here = waiting.filter((d) =>
+    blueprint ? follows(d, blueprint) : d.siteId === site,
+  );
   const shown = own ? [own] : here.length > 0 ? here : waiting;
   const sites = new Map(shown.map((d) => [d.siteId, d.site]));
   const [first, ...others] = sites;
-  const routers = (site?: bigint) => {
-    const count = shown.filter((d) => !site || d.siteId === site).length;
-    return `${count} ${count === 1 ? "router" : "routers"}`;
-  };
+  const routers = (some = shown) =>
+    `${some.length} ${some.length === 1 ? "router" : "routers"}`;
+  // Those with changes in several sites, which can be reviewed together.
+  const shared = blueprints
+    .map((b) => ({ ...b, waiting: shown.filter((d) => follows(d, b.id)) }))
+    .filter((b) => new Set(b.waiting.map((d) => d.siteId)).size > 1);
+  const whole = here.length > 0 && blueprint && `blueprints/${blueprint}`;
   let text = `Changes wait for ${routers()}`;
   if (own)
     text =
@@ -233,9 +248,14 @@ export function Waiting({
       {first && (
         <div className="change-bar edits" role="status">
           <Status color="orange">{text}</Status>
-          {others.length === 0 ? (
+          {whole || others.length === 0 ? (
             <Button
-              onClick={() => setReviewing({ site: first[0], only: own?.id })}
+              onClick={() =>
+                setReviewing({
+                  of: whole || `sites/${first[0]}`,
+                  only: own?.id,
+                })
+              }
             >
               Review changes
             </Button>
@@ -247,12 +267,22 @@ export function Waiting({
                 </Button>
               </Menu.Target>
               <Menu.Dropdown>
+                {shared.length > 0 && <Menu.Label>Blueprints</Menu.Label>}
+                {shared.map(({ id, name, waiting }) => (
+                  <Menu.Item
+                    key={id}
+                    onClick={() => setReviewing({ of: `blueprints/${id}` })}
+                  >
+                    {name}: {routers(waiting)}
+                  </Menu.Item>
+                ))}
+                {shared.length > 0 && <Menu.Label>Sites</Menu.Label>}
                 {[...sites].map(([id, name]) => (
                   <Menu.Item
                     key={id}
-                    onClick={() => setReviewing({ site: id })}
+                    onClick={() => setReviewing({ of: `sites/${id}` })}
                   >
-                    {name}: {routers(id)}
+                    {name}: {routers(shown.filter((d) => d.siteId === id))}
                   </Menu.Item>
                 ))}
               </Menu.Dropdown>
@@ -271,20 +301,21 @@ export function Waiting({
   );
 }
 
-/** Shows what would change on the routers of a site, and applies it. */
+/** Shows what would change on some routers, and applies it. */
 function Review({
-  site,
+  of,
   only,
   act,
   onClose,
 }: {
-  site: bigint;
+  /** What `api.preview` takes. */
+  of: string;
   /** Just this router. */
   only?: bigint;
   act: Act;
   onClose: () => void;
 }) {
-  const { data, error, reload } = useLoad(() => api.preview(site), []);
+  const { data, error, reload } = useLoad(() => api.preview(of), []);
   const [skipped, setSkipped] = useState(new Set<bigint>());
   const [overwrite, setOverwrite] = useState(false);
   const [undo, setUndo] = useState("0");
@@ -292,6 +323,7 @@ function Review({
 
   const changes = data?.changes.filter((c) => !only || c.deviceId === only);
   const possible = changes?.filter((c) => !c.problem) ?? [];
+  const sites = new Set(changes?.map((c) => c.site));
   const chosen = possible.filter((c) => !skipped.has(c.deviceId));
   const lost = undo === "0" ? [] : chosen.filter((c) => c.lost.length > 0);
   const edited = chosen.some((c) => c.localChanges.length > 0);
@@ -327,6 +359,11 @@ function Review({
             label={
               <Group component="span" gap="xs">
                 <strong>{change.name || "Unnamed router"}</strong>
+                {sites.size > 1 && (
+                  <Text span size="sm">
+                    in {change.site}
+                  </Text>
+                )}
                 <Key value={change.fingerprint} />
                 {!change.online && (
                   <Text span size="sm" c="dimmed">

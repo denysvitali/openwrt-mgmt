@@ -18,7 +18,7 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use openwrt_mgmt_proto::portal::{
-    AddSiteRequest, AgentUpdate, ArchivedDevice, Device, EnrollmentToken, EventKind, Overview, Site,
+    AddSiteRequest, AgentUpdate, ArchivedDevice, Blueprint, Device, EnrollmentToken, EventKind, Overview, Site,
 };
 use ring::digest;
 use std::collections::HashMap;
@@ -168,12 +168,17 @@ async fn overview(
     State(app): State<App>,
     Extension(access): Extension<Access>,
 ) -> Result<Proto<Overview>> {
-    let sites: Vec<(i64, String, bool, bool)> = sqlx::query_as(
-        "SELECT id, name, auto_update, rolling_updates FROM site WHERE org_id = $1 ORDER BY name",
+    let sites: Vec<(i64, String, bool, bool, Option<i64>)> = sqlx::query_as(
+        "SELECT id, name, auto_update, rolling_updates, blueprint_id FROM site WHERE org_id = $1 ORDER BY name",
     )
     .bind(access.org)
     .fetch_all(&app.0.db)
     .await?;
+    let blueprints: Vec<(i64, String)> =
+        sqlx::query_as("SELECT id, name FROM blueprint WHERE org_id = $1 ORDER BY name")
+            .bind(access.org)
+            .fetch_all(&app.0.db)
+            .await?;
     let devices: Vec<DeviceRow> = sqlx::query_as(
         "SELECT device.id, site.id AS site_id, site.name AS site, approved, hostname, model, openwrt_release,
          openwrt_target, agent_version,
@@ -254,12 +259,16 @@ async fn overview(
         devices: devices.into_iter().map(&mut device).collect(),
         sites: sites
             .into_iter()
-            .map(|(id, name, auto_update, rolling_updates)| Site {
+            .map(|(id, name, auto_update, rolling_updates, blueprint)| Site {
                 id,
                 name,
                 auto_update,
                 rolling_updates,
+                blueprint_id: blueprint.unwrap_or_default(),
             })
+            .collect(),
+        blueprints: (blueprints.into_iter())
+            .map(|(id, name)| Blueprint { id, name })
             .collect(),
         latest_agent: updates::RELEASE.into(),
         archived: archived.collect(),

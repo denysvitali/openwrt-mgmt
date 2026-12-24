@@ -321,6 +321,9 @@ fn things(site: &str, device: &str) -> Vec<(Method, String)> {
         (Method::GET, format!("{site}/preview")),
         (Method::POST, format!("{site}/token")),
         (Method::POST, format!("{site}/copy")),
+        (Method::PUT, format!("{site}/blueprint")),
+        (Method::POST, format!("{site}/blueprint")),
+        (Method::DELETE, format!("{site}/blueprint")),
         (Method::PUT, format!("{site}/auto-update")),
         (Method::DELETE, format!("{site}/auto-update")),
         (Method::PUT, format!("{site}/rolling-updates")),
@@ -358,6 +361,15 @@ fn things(site: &str, device: &str) -> Vec<(Method, String)> {
     ]
 }
 
+fn blueprint_things(blueprint: &str) -> Vec<(Method, String)> {
+    vec![
+        (Method::GET, blueprint.into()),
+        (Method::PUT, blueprint.into()),
+        (Method::DELETE, blueprint.into()),
+        (Method::GET, format!("{blueprint}/preview")),
+    ]
+}
+
 #[sqlx::test(migrator = "MIGRATOR")]
 async fn orgs_cannot_reach_each_other(db: PgPool) {
     let server = Server::start(db.clone(), false).await;
@@ -382,6 +394,7 @@ async fn orgs_cannot_reach_each_other(db: PgPool) {
              SELECT org_id, id, 1, id, true, false, '' FROM device;
          INSERT INTO rollout (id, org_id, works_since, held, undo_minutes, undo_at)
              SELECT id, org_id, now(), true, 15, now() + interval '1 hour' FROM device;
+         INSERT INTO blueprint (org_id, name) VALUES ({ours}, 'Shared'), ({theirs}, 'Shared');
          INSERT INTO awaited_client (device_id, mac, wifi) SELECT id, 'x', true FROM device;
          INSERT INTO api_key (org_id, sha256, name, role, created_by)
              VALUES ({ours}, 'x', 'ours', 'viewer', '');"
@@ -395,12 +408,15 @@ async fn orgs_cannot_reach_each_other(db: PgPool) {
     };
     let site = one(&format!("SELECT id FROM site WHERE org_id = {ours}")).await;
     let device = one(&format!("SELECT id FROM device WHERE org_id = {ours}")).await;
+    let query = format!("SELECT id FROM blueprint WHERE org_id = {ours}");
+    let blueprint = one(&query).await;
     let ann_id = one("SELECT id FROM account WHERE email = 'ann@example.com'").await;
     let key = one("SELECT id FROM api_key").await;
     let invitation = one("SELECT id FROM invitation WHERE email = 'open@example.com'").await;
     let state = async || -> String {
         sqlx::query_scalar(
             "SELECT concat((SELECT string_agg(s::text, ';' ORDER BY id) FROM site s),
+                 (SELECT string_agg(b::text, ';' ORDER BY id) FROM blueprint b),
                  (SELECT string_agg(d::text, ';' ORDER BY id) FROM device d),
                  (SELECT string_agg(r::text, ';' ORDER BY device_id, number) FROM revision r),
                  (SELECT string_agg(o::text, ';' ORDER BY id) FROM rollout o),
@@ -452,7 +468,8 @@ async fn orgs_cannot_reach_each_other(db: PgPool) {
         format!("/api/sites/{site}"),
         format!("/api/devices/{device}"),
     );
-    let things = things(&site, &device);
+    let mut things = things(&site, &device);
+    things.extend(blueprint_things(&format!("/api/blueprints/{blueprint}")));
     for (method, path) in &things {
         // As her own org, the things do not exist. As theirs, she has no access.
         let own = server.send(method.clone(), path, &eve, theirs, ()).await;
@@ -460,7 +477,27 @@ async fn orgs_cannot_reach_each_other(db: PgPool) {
         let other = server.send(method.clone(), path, &eve, ours, ()).await;
         assert_eq!(other.status(), StatusCode::FORBIDDEN, "{method} {path}");
     }
-    use openwrt_mgmt_proto::portal::{ApplyRequest, CopySettingsRequest, apply_request::Item};
+    use openwrt_mgmt_proto::portal::{
+        AddBlueprintRequest, ApplyRequest, CopySettingsRequest, JoinBlueprintRequest,
+        apply_request::Item,
+    };
+    assert_eq!(overview.blueprints.len(), 1);
+    assert_ne!(overview.blueprints[0].id, blueprint);
+    let own = format!("/api/sites/{}/blueprint", overview.sites[0].id);
+    let join = server.send(
+        Method::PUT,
+        &own,
+        &eve,
+        theirs,
+        JoinBlueprintRequest { blueprint },
+    );
+    assert_eq!(join.await.status(), StatusCode::NOT_FOUND);
+    let add = AddBlueprintRequest {
+        name: "Copy".into(),
+        from_site: site.rsplit('/').next().unwrap().parse().unwrap(),
+    };
+    let add = server.send(Method::POST, "/api/blueprints", &eve, theirs, add);
+    assert_eq!(add.await.status(), StatusCode::NOT_FOUND);
     let own = format!("/api/sites/{}/copy", overview.sites[0].id);
     let copy = CopySettingsRequest {
         from: site.rsplit('/').next().unwrap().parse().unwrap(),
@@ -507,8 +544,9 @@ async fn orgs_cannot_reach_each_other(db: PgPool) {
 #[sqlx::test(migrator = "MIGRATOR")]
 async fn every_change_leaves_an_event_in_its_org(db: PgPool) {
     use openwrt_mgmt_proto::portal::{
-        AddSiteRequest, ApplyRequest, CopySettingsRequest, CreateApiKeyRequest, ImportRequest, Preview, RestoreRequest,
-        SaveOrgRequest, SaveSiteRequest, SaveWebhookRequest, apply_request::Item,
+        AddBlueprintRequest, AddSiteRequest, ApplyRequest, CopySettingsRequest,
+        CreateApiKeyRequest, FollowRequest, ImportRequest, JoinBlueprintRequest, Preview,
+        RestoreRequest, SaveOrgRequest, SaveSiteRequest, SaveWebhookRequest, apply_request::Item,
     };
     use openwrt_mgmt_proto::settings::{DeviceSettings, SiteSettings, WebhookFormat};
     use openwrt_mgmt_proto::v1::{Option as UciOption, Report, Section, option::Value};
@@ -742,6 +780,30 @@ async fn every_change_leaves_an_event_in_its_org(db: PgPool) {
     let copy = CopySettingsRequest { from: second }.encode_to_vec();
     let path_of = path(&site, "copy");
     ann(post(), &path_of, copy, EventKind::SettingsCopied).await;
+    let add = AddBlueprintRequest {
+        name: "Shared".into(),
+        from_site: site_id,
+    };
+    ann(
+        post(),
+        "/api/blueprints",
+        add.encode_to_vec(),
+        EventKind::BlueprintAdded,
+    )
+    .await;
+    let shared = id_of("SELECT id FROM blueprint").await;
+    let of_site = path(&site, "blueprint");
+    ann(delete(), &of_site, none(), EventKind::BlueprintLeft).await;
+    let join = JoinBlueprintRequest { blueprint: shared }.encode_to_vec();
+    ann(put(), &of_site, join, EventKind::BlueprintJoined).await;
+    let detail = server.send(Method::GET, &site, &boss, ours, ()).await;
+    let detail: openwrt_mgmt_proto::portal::SiteDetail = decode(detail).await;
+    let follow = FollowRequest {
+        items: vec![detail.inherited[0].item],
+    };
+    let follow = follow.encode_to_vec();
+    ann(post(), &of_site, follow, EventKind::BlueprintFollowed).await;
+    let blueprint = format!("/api/blueprints/{shared}");
     let settings = DeviceSettings {
         own_networks: vec![openwrt_mgmt_proto::settings::OwnNetwork {
             network: 0,
@@ -819,6 +881,18 @@ async fn every_change_leaves_an_event_in_its_org(db: PgPool) {
         let path = path(&device, &format!("move/{to}"));
         ann(post(), &path, none(), EventKind::Moved).await;
     }
+    let save = SaveSiteRequest {
+        name: "Other".into(),
+        ..Default::default()
+    };
+    ann(
+        put(),
+        &blueprint,
+        save.encode_to_vec(),
+        EventKind::BlueprintSaved,
+    )
+    .await;
+    ann(delete(), &blueprint, none(), EventKind::BlueprintRemoved).await;
     ann(delete(), &device, none(), EventKind::Removed).await;
     ann(delete(), &site, none(), EventKind::SiteRemoved).await;
 
@@ -832,7 +906,8 @@ async fn every_change_leaves_an_event_in_its_org(db: PgPool) {
     assert!(!format!("{events:?}").to_lowercase().contains("secret"));
 
     // Nothing is missing above. The others need the router, and reading its log changes nothing.
-    for (method, path) in things(&site, &device) {
+    let things = things(&site, &device).into_iter();
+    for (method, path) in things.chain(blueprint_things(&blueprint)) {
         let tried = method == Method::GET
             || ["scan", "restart", "log", "openwrt", "install", "replace/1", "move/1"]
                 .iter()
@@ -856,6 +931,136 @@ async fn every_change_leaves_an_event_in_its_org(db: PgPool) {
         .await;
     let seen: Events = decode(seen).await;
     assert!(seen.events.len() > 10 && !format!("{seen:?}").contains("ann@"));
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn sites_follow_their_blueprint(db: PgPool) {
+    use openwrt_mgmt_proto::portal::{
+        AddBlueprintRequest, ApplyRequest, Blueprint, BlueprintDetail, JoinBlueprintRequest,
+        Preview, SaveSiteRequest, SiteDetail, apply_request::Item,
+    };
+    use openwrt_mgmt_proto::settings::{Band, Security, SiteSettings, Wifi};
+    use openwrt_mgmt_proto::v1::{Option as UciOption, Report, Section, option::Value};
+
+    let server = Server::start(db.clone(), false).await;
+    let boss = server.log_in_as(BOSS, "1").await.unwrap();
+    let org = server.session(&boss).await.orgs[0].id;
+    let band = UciOption {
+        name: "band".into(),
+        value: Some(Value::Scalar("5g".into())),
+        ..Default::default()
+    };
+    let radio = Section {
+        r#type: "wifi-device".into(),
+        name: "radio0".into(),
+        options: vec![band],
+        ..Default::default()
+    };
+    let inventory = Report {
+        radios: vec![radio],
+        lan_device: "br-lan".into(),
+        ..Default::default()
+    };
+    let routers = "WITH home AS (INSERT INTO site (org_id, name)
+             VALUES ($1, 'A'), ($1, 'B') RETURNING id, org_id, name)
+         INSERT INTO device (org_id, site_id, public_key, protocol_version, hostname, approved,
+             inventory) SELECT org_id, id, sha256(id::text::bytea), 5, name, true, $2 FROM home";
+    let routers = sqlx::query(routers).bind(org);
+    let routers = routers.bind(inventory.encode_to_vec());
+    routers.execute(&db).await.unwrap();
+    let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM site ORDER BY name")
+        .fetch_all(&db)
+        .await
+        .unwrap();
+    let [a, b] = [ids[0], ids[1]].map(|id| format!("/api/sites/{id}"));
+    let put = async |path: &str, name: &str, version: u64, passwords: &[(&str, &str)]| {
+        let old = server.send(Method::GET, path, &boss, org, ()).await;
+        let old: SiteDetail = match path.contains("blueprints") {
+            true => decode::<BlueprintDetail>(old).await.detail.unwrap(),
+            false => decode(old).await,
+        };
+        let known = old.settings.unwrap().wifi;
+        let wifi = passwords.iter().map(|(ssid, password)| Wifi {
+            id: known.iter().find(|w| w.ssid == *ssid).map_or(0, |w| w.id),
+            ssid: ssid.to_string(),
+            password: password.to_string(),
+            security: Security::Wpa2.into(),
+            bands: vec![Band::Band5g.into()],
+            ..Default::default()
+        });
+        let request = SaveSiteRequest {
+            name: name.into(),
+            version,
+            settings: Some(SiteSettings {
+                wifi: wifi.collect(),
+                ..Default::default()
+            }),
+        };
+        let saved = server.send(Method::PUT, path, &boss, org, request).await;
+        saved.status()
+    };
+    let digests = async |path: &str| -> Vec<Item> {
+        let preview = format!("{path}/preview");
+        let preview = server.send(Method::GET, &preview, &boss, org, ()).await;
+        let preview: Preview = decode(preview).await;
+        let items = preview.changes.into_iter().map(|c| Item {
+            device_id: c.device_id,
+            digest: c.digest,
+            overwrite: false,
+        });
+        items.collect()
+    };
+    let old = [("Home", "the old password")];
+    assert_eq!(put(&a, "A", 0, &old).await, StatusCode::NO_CONTENT);
+    assert_eq!(put(&b, "B", 0, &old).await, StatusCode::NO_CONTENT);
+    let before = (digests(&a).await, digests(&b).await);
+
+    // Neither of these changes a router.
+    let add = AddBlueprintRequest {
+        name: "Shared".into(),
+        from_site: ids[0],
+    };
+    let add = server.send(Method::POST, "/api/blueprints", &boss, org, add);
+    let shared: Blueprint = decode(add.await).await;
+    let join = JoinBlueprintRequest {
+        blueprint: shared.id,
+    };
+    let path = format!("{b}/blueprint");
+    let join = server.send(Method::PUT, &path, &boss, org, join).await;
+    assert_eq!(join.status(), StatusCode::NO_CONTENT);
+    assert_eq!((digests(&a).await, digests(&b).await), before);
+
+    // One password for both, on all routers at once.
+    let shared = format!("/api/blueprints/{}", shared.id);
+    let new = [("Home", "the new password"), ("Guests", "come on in!")];
+    let version = 0;
+    let saved = put(&shared, "Shared", version, &new).await;
+    assert_eq!(saved, StatusCode::NO_CONTENT);
+    let again = put(&shared, "Shared", version, &new).await;
+    assert_eq!(again, StatusCode::BAD_REQUEST);
+    // Nor can someone overwrite it who had a site open.
+    assert_eq!(put(&b, "B", 2, &old).await, StatusCode::BAD_REQUEST);
+    let items = digests(&shared).await;
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0], digests(&a).await[0]);
+    assert!(items[0] != before.0[0] && items[1] != before.1[0]);
+    let apply = ApplyRequest {
+        items,
+        ..Default::default()
+    };
+    let apply = server.send(Method::POST, "/api/apply", &boss, org, apply);
+    assert_eq!(apply.await.status(), StatusCode::NO_CONTENT);
+    let first = "SELECT count(DISTINCT rollout) * 10 + count(*) FILTER (WHERE first) FROM revision";
+    let first: i64 = sqlx::query_scalar(first).fetch_one(&db).await.unwrap();
+    assert_eq!(first, 11);
+
+    // Without the blueprint, everything stays as it is.
+    let has = "SELECT string_agg(settings::text, '' ORDER BY id) FROM site";
+    let had: String = sqlx::query_scalar(has).fetch_one(&db).await.unwrap();
+    let removed = server.send(Method::DELETE, &shared, &boss, org, ()).await;
+    assert_eq!(removed.status(), StatusCode::NO_CONTENT);
+    let has: String = sqlx::query_scalar(has).fetch_one(&db).await.unwrap();
+    assert_eq!(has, had);
 }
 
 #[sqlx::test(migrator = "MIGRATOR")]

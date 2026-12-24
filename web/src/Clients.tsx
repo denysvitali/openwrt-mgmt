@@ -320,7 +320,7 @@ function Details({
   if (reserving)
     return (
       <ReservationForm
-        id={siteId}
+        save={(detail) => api.saveSite(siteId, detail)}
         detail={reserving.detail}
         item={reserving.item}
         act={act}

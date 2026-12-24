@@ -40,6 +40,12 @@ export const WHAT: Record<EventKind, string> = {
   [EventKind.ROLLING_UPDATES_ON]: "Rolling updates turned on",
   [EventKind.ROLLING_UPDATES_OFF]: "Rolling updates turned off",
   [EventKind.SETTINGS_COPIED]: "Settings of another site copied",
+  [EventKind.BLUEPRINT_JOINED]: "Site follows a blueprint",
+  [EventKind.BLUEPRINT_LEFT]: "Site left its blueprint",
+  [EventKind.BLUEPRINT_FOLLOWED]: "Taken from the blueprint again",
+  [EventKind.BLUEPRINT_ADDED]: "Blueprint added",
+  [EventKind.BLUEPRINT_SAVED]: "Blueprint saved",
+  [EventKind.BLUEPRINT_REMOVED]: "Blueprint removed",
   [EventKind.ORG_ADDED]: "Organization added",
   [EventKind.ORG_RENAMED]: "Organization renamed",
   [EventKind.MEMBER_SAVED]: "Access given or changed",
@@ -89,7 +95,7 @@ export function Events({
     title: "About",
     cell: (event) => {
       const { deviceId, siteId, name } = event;
-      if (siteId === undefined) return "";
+      if (siteId === undefined) return name;
       const text = name || "Unnamed router";
       if (!known?.(event)) return text;
       return (

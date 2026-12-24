@@ -77,7 +77,7 @@ camelCase, and 64-bit numbers as strings.
 
 The server needs `ENCRYPTION_KEY` for this, from `openssl rand -hex 32`. It protects the settings, which contain Wi-Fi passwords.
 **Keep a copy: without it, the stored settings are lost.** Routers keep working either way.
-To start over without it: `UPDATE site SET settings = NULL; UPDATE device SET sealed_settings = NULL; DELETE FROM revision;`
+To start over without it: `UPDATE site SET settings = NULL, blueprint_id = NULL, blueprint_links = NULL; DELETE FROM blueprint; UPDATE device SET sealed_settings = NULL; DELETE FROM revision;`
 
 1. Open a site, set its country, and add Wi-Fi networks, networks and fixed addresses.
 2. If the site has several routers, make all but one of them access points, on the page of each router.
@@ -97,6 +97,8 @@ A router that was set up before can bring its Wi-Fi, networks and fixed addresse
 Its own Wi-Fi and fixed addresses are replaced in one step once you apply it. Its networks stay as they are, and the site's access points can offer them too.
 
 "Copy from a site" on the page of a site adds the Wi-Fi, networks and country of another one, with the passwords. What a site has already stays as it is.
+A blueprint, on the page "Sites", does the same and goes on: its sites follow every change, except for what you change or leave out in one of them.
+"Review changes" on its page is about all routers of all these sites. Each network gets a subnet of its own in each site, so that sites can be connected.
 
 The page of a router shows all of its config, and changes it one option at a time. What you do not touch stays as it is on the router.
 Undoing a change that was applied already does not bring back the old value. "History" does: there, a router goes back to any earlier

@@ -19,6 +19,13 @@ message SiteSettings {
   bool without_https = 6;
 }
 
+// Which items of a site stand for those of its blueprint.
+message BlueprintLinks {
+  // From an id in the blueprint to one in the site. If the site has no such
+  // item, it left it out.
+  map<uint32, uint32> items = 1;
+}
+
 message Wifi {
   // 0 for a new item, here and below.
   uint32 id = 1;

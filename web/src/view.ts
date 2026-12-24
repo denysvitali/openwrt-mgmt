@@ -6,13 +6,19 @@ import { useSyncExternalStore } from "react";
  */
 export function parse(hash: string) {
   const [, path, page, id, tab, query] =
-    /^(#(routers|clients|sites|activity|settings)(?:\/(\d+)(?:\/([a-z]+))?)?)(?:\?(.*))?$/.exec(
+    /^(#(routers|clients|sites|blueprints|activity|settings)(?:\/(\d+)(?:\/([a-z]+))?)?)(?:\?(.*))?$/.exec(
       hash,
     ) ?? [];
   if (!path) return undefined;
   return {
     path,
-    page: page as "routers" | "clients" | "sites" | "activity" | "settings",
+    page: page as
+      | "routers"
+      | "clients"
+      | "sites"
+      | "blueprints"
+      | "activity"
+      | "settings",
     id: id ? BigInt(id) : undefined,
     tab: tab ?? "",
     params: new URLSearchParams(query),

@@ -48,6 +48,7 @@ import {
 import { type Adding, AddRouter } from "./AddRouter";
 import { Archived } from "./Archived";
 import * as api from "./api";
+import { Blueprint } from "./Blueprint";
 import { Clients } from "./Clients";
 import { Crash } from "./Crash";
 import { Devices } from "./Devices";
@@ -235,7 +236,9 @@ function Portal({
   const pages = PAGES.filter(
     ({ page }) => page !== "settings" || org.role === Role.ADMIN,
   );
-  const title = `${count}${PAGES.find((p) => p.page === view.page)?.title} · ${NAME}`;
+  // They are on the page of the sites.
+  const section = view.page === "blueprints" ? "sites" : view.page;
+  const title = `${count}${PAGES.find((p) => p.page === section)?.title} · ${NAME}`;
   useEffect(() => {
     document.title = title;
     return () => {
@@ -265,7 +268,8 @@ function Portal({
     await refresh();
   };
 
-  function content({ sites, devices, archived, rollingAgent }: Overview) {
+  function content(overview: Overview) {
+    const { sites, blueprints, devices, archived, rollingAgent } = overview;
     if (view.page === "settings" && org.role === Role.ADMIN)
       return (
         <Settings
@@ -307,6 +311,7 @@ function Portal({
             key={site.id}
             site={site}
             sites={sites}
+            blueprints={blueprints}
             devices={devices}
             archived={archived}
             rollingAgent={rollingAgent}
@@ -314,6 +319,12 @@ function Portal({
             act={act}
             onAddRouter={() => setAdding({ site })}
           />
+        );
+      if (view.page === "blueprints")
+        return blueprints.some((b) => b.id === view.id) ? (
+          <Blueprint key={view.id} id={view.id} act={act} />
+        ) : (
+          <NotHere what="blueprint" href="#sites" all="sites" />
         );
       // Those that wait for approval are in the list.
       if (view.page === "routers" && !device)
@@ -344,9 +355,10 @@ function Portal({
           />
         </>
       );
-    return view.page === "sites" ? (
+    return section === "sites" ? (
       <Sites
         sites={sites}
+        blueprints={blueprints}
         devices={devices}
         act={act}
         onAddRouter={(site) => setAdding({ site })}
@@ -407,7 +419,7 @@ function Portal({
                   className="shell-link"
                   href={`#${page}`}
                   aria-label={title}
-                  aria-current={view.page === page ? "page" : undefined}
+                  aria-current={section === page ? "page" : undefined}
                 >
                   <Badged count={page === "routers" ? pending : 0}>
                     <Icon size={22} stroke={1.6} />
@@ -423,7 +435,7 @@ function Portal({
             <a
               key={page}
               href={`#${page}`}
-              aria-current={view.page === page ? "page" : undefined}
+              aria-current={section === page ? "page" : undefined}
             >
               <Badged count={page === "routers" ? pending : 0}>
                 <Icon size={22} stroke={1.6} />
@@ -480,8 +492,11 @@ function Portal({
             {overview && (
               <Waiting
                 devices={overview.devices}
+                sites={overview.sites}
+                blueprints={overview.blueprints}
                 router={view.page === "routers" ? view.id : undefined}
                 site={view.page === "sites" ? view.id : undefined}
+                blueprint={view.page === "blueprints" ? view.id : undefined}
                 act={act}
               />
             )}
@@ -504,7 +519,15 @@ function Portal({
 }
 
 /** Does not tell if it exists elsewhere, as the server does not say. */
-const NotHere = ({ what, href }: { what: string; href: string }) => (
+const NotHere = ({
+  what,
+  href,
+  all = `${what}s`,
+}: {
+  what: string;
+  href: string;
+  all?: string;
+}) => (
   <Card>
     <EmptyState
       icon={<IconMapPinOff />}
@@ -513,7 +536,7 @@ const NotHere = ({ what, href }: { what: string; href: string }) => (
     >
       <EmptyState.Actions>
         <Button component="a" href={href}>
-          Show all {what}s
+          Show all {all}
         </Button>
       </EmptyState.Actions>
     </EmptyState>

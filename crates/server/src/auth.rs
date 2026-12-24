@@ -250,6 +250,9 @@ impl FromRequestParts<App> for Operator {
 /// A site of the org the request is about.
 pub struct SiteId(pub i64);
 
+/// A blueprint of the org the request is about.
+pub struct BlueprintId(pub i64);
+
 /// A router of the org the request is about.
 pub struct DeviceId(pub i64);
 
@@ -259,6 +262,15 @@ impl FromRequestParts<App> for SiteId {
     async fn from_request_parts(parts: &mut Parts, app: &App) -> Result<Self> {
         let query = "SELECT id FROM site WHERE id = $1 AND org_id = $2";
         Ok(Self(owned(parts, app, query, "site").await?))
+    }
+}
+
+impl FromRequestParts<App> for BlueprintId {
+    type Rejection = Error;
+
+    async fn from_request_parts(parts: &mut Parts, app: &App) -> Result<Self> {
+        let query = "SELECT id FROM blueprint WHERE id = $1 AND org_id = $2";
+        Ok(Self(owned(parts, app, query, "blueprint").await?))
     }
 }
 

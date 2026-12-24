@@ -7,9 +7,12 @@ import {
 } from "@bufbuild/protobuf";
 import { SystemLogSchema } from "../gen/openwrt_mgmt/agent/v1/agent_pb";
 import {
+  AddBlueprintRequestSchema,
   AddSiteRequestSchema,
   ApiKeysSchema,
   ApplyRequestSchema,
+  BlueprintDetailSchema,
+  BlueprintSchema,
   ClientsSchema,
   CopySettingsRequestSchema,
   CreateApiKeyRequestSchema,
@@ -17,9 +20,11 @@ import {
   DeviceDetailSchema,
   EnrollmentTokenSchema,
   EventsSchema,
+  FollowRequestSchema,
   ImportRequestSchema,
   ImportSchema,
   InstallOpenwrtRequestSchema,
+  JoinBlueprintRequestSchema,
   LoginRequestSchema,
   MembersSchema,
   MetricsSchema,
@@ -122,17 +127,69 @@ export const addToken = async (site: bigint) =>
 export const site = async (id: bigint) =>
   read(SiteDetailSchema, await send("GET", `sites/${id}`));
 
-export const saveSite = (
-  id: bigint,
+const save = (
+  path: string,
   { name, settings, version }: MessageShape<typeof SiteDetailSchema>,
 ) =>
   send(
     "PUT",
-    `sites/${id}`,
+    path,
     toBinary(
       SaveSiteRequestSchema,
       create(SaveSiteRequestSchema, { name, settings, version }),
     ),
+  );
+
+export const saveSite = (
+  id: bigint,
+  detail: MessageShape<typeof SiteDetailSchema>,
+) => save(`sites/${id}`, detail);
+
+export const blueprint = async (id: bigint) =>
+  read(BlueprintDetailSchema, await send("GET", `blueprints/${id}`));
+
+/** Also changes all sites that follow it. */
+export const saveBlueprint = (
+  id: bigint,
+  detail: MessageShape<typeof SiteDetailSchema>,
+) => save(`blueprints/${id}`, detail);
+
+/** Starts with what the site has, or empty for 0. */
+export const addBlueprint = async (name: string, fromSite: bigint) =>
+  read(
+    BlueprintSchema,
+    await send(
+      "POST",
+      "blueprints",
+      toBinary(
+        AddBlueprintRequestSchema,
+        create(AddBlueprintRequestSchema, { name, fromSite }),
+      ),
+    ),
+  );
+
+export const removeBlueprint = (id: bigint) =>
+  send("DELETE", `blueprints/${id}`);
+
+export const joinBlueprint = (site: bigint, blueprint: bigint) =>
+  send(
+    "PUT",
+    `sites/${site}/blueprint`,
+    toBinary(
+      JoinBlueprintRequestSchema,
+      create(JoinBlueprintRequestSchema, { blueprint }),
+    ),
+  );
+
+export const leaveBlueprint = (site: bigint) =>
+  send("DELETE", `sites/${site}/blueprint`);
+
+/** Makes these items of the site as they are in its blueprint. */
+export const follow = (site: bigint, items: number[]) =>
+  send(
+    "POST",
+    `sites/${site}/blueprint`,
+    toBinary(FollowRequestSchema, create(FollowRequestSchema, { items })),
   );
 
 /** Adds what the site lacks. */
@@ -148,8 +205,9 @@ export const copySettings = (site: bigint, from: bigint) =>
 
 export const removeSite = (id: bigint) => send("DELETE", `sites/${id}`);
 
-export const preview = async (site: bigint) =>
-  read(PreviewSchema, await send("GET", `sites/${site}/preview`));
+/** `of` is a site such as "sites/1", or a blueprint for all its sites. */
+export const preview = async (of: string) =>
+  read(PreviewSchema, await send("GET", `${of}/preview`));
 
 export const apply = (
   items: { deviceId: bigint; digest: Uint8Array; overwrite: boolean }[],

@@ -12,9 +12,6 @@ the transaction, `agent.rs` or the init scripts need the e2e job.
 What would make people choose this, in the order to build it.
 
 - [ ] **Try OpenWrt upgrades on real routers** (S). The VM only has a fake build service. First by hand, on one with little flash, then from the portal.
-- [ ] **Blueprints** (L). Ten sites with the same Wi-Fi mean typing a new password ten times. Shared settings per org, with single parts changed per
-      site, and one review of what changes on every router, which others do not show.
-      Section names must not change, or networks are torn down.
 - [ ] **Connect sites with one switch** (M, agent). Tailscale is there, but each router is set up by hand, and overlapping subnets are found by
       failing. Choose sites and networks, check for overlaps, fill in the settings, review. Then show which pairs work and which routes wait for approval.
 - [ ] **A channel plan for the site** (L, agent). Routers report which channels they may use. Scan one router after the other and propose

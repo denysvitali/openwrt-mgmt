@@ -190,6 +190,24 @@ so that nothing counts on it anymore, also on an older server. It keeps its even
 it would do the same job as the new one. Moving to another site drops what refers to networks and Wi-Fi of the old site by number.
 Neither works while a change is on its way to the router, or may still go back on it. Whether the broken one still had to go back does not matter.
 
+### Settings that sites share
+
+A blueprint has Wi-Fi, networks and a country for several sites. Fixed addresses and HTTPS belong to each site. What a site gets from it becomes
+part of the site's own settings, right when the blueprint is saved and in the same transaction. So the renderer, an import, or an older server do not
+have to know about blueprints, and joining, leaving or removing one changes no router.
+
+- **Ids:** each item gets one of the site, for good, as it ends up in the names of sections. `BlueprintLinks` says which stands for which.
+- **Changes follow field by field.** What is the same in both follows the blueprint, and what a site has changed does not. So a site with other bands
+  still gets the new password. The portal says what is different where, and can take over what the blueprint has.
+- **Left out** is a link to an item that the site does not have. What the blueprint removes goes everywhere, unless something else in the site needs it.
+- **Joining** links what has the same name and leaves it as it is, because devices there know that password.
+- **Addresses** of networks always belong to the site. A new one gets the first that is free in the org, counting from the one in the blueprint.
+- If the change does not fit one site, such as a VLAN that is in use there, nothing is saved, and the error names the site.
+- Whoever edits one of the sites meanwhile is told to start again. Changes of shared settings in one org wait for each other.
+
+The review covers all routers of these sites, and applying is one rollout: one router first, wherever it is, and then the others.
+Copying the settings of another site is the same as joining and leaving at once.
+
 ### Tailscale
 
 Part of a revision, but set up after the revision is confirmed, because installing it takes longer than a rollback may wait. It has a
@@ -298,6 +316,7 @@ Every table carries `org_id`. A request is about one org, and handlers only get 
 the thing belongs to it. Queries for lists filter by org themselves. Updates of one org do not wait for or fail with another's.
 
 - `site.settings` and `device.sealed_settings` are protobuf messages (`settings.proto`), encrypted and always edited as a whole. They are stored, so changes are additive only. `device.settings` is what older versions saved.
+- `blueprint`: the settings that sites share, stored in the same way. `site.blueprint_links` says what they became there.
 - `revision`: immutable rendered config per device, with its state and what it replaced.
 - `rollout`: what is still open about revisions that were created together. Without a row, nothing is.
 - `device`: applied and failed revision, last seen, model, OpenWrt version, and its radios and LAN as last reported.

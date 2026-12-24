@@ -39,6 +39,7 @@ pub enum About {
     Org(i64),
     Site(i64),
     Device(i64),
+    Blueprint(i64),
 }
 
 /// Remembers an event. `actor` is empty if nobody did it. Has to come before the
@@ -53,6 +54,10 @@ pub async fn record(
     let (id, found) = match about {
         About::Org(id) => (id, "id, NULL::bigint, NULL::bigint, '' FROM org"),
         About::Site(id) => (id, "org_id, id, NULL::bigint, name FROM site"),
+        About::Blueprint(id) => (
+            id,
+            "org_id, NULL::bigint, NULL::bigint, name FROM blueprint",
+        ),
         About::Device(id) => (id, "org_id, site_id, id, hostname FROM device"),
     };
     sqlx::query(AssertSqlSafe(format!(

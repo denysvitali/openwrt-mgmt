@@ -1,30 +1,37 @@
 import { Button, Card, EmptyState, TextInput } from "@mantine/core";
-import { IconMapPin, IconPlus } from "@tabler/icons-react";
+import { IconMapPin, IconPlus, IconTemplate } from "@tabler/icons-react";
 import { useState } from "react";
-import type { Device, Site } from "../gen/openwrt_mgmt/portal/v1/portal_pb";
+import type {
+  Blueprint,
+  Device,
+  Site,
+} from "../gen/openwrt_mgmt/portal/v1/portal_pb";
 import type { Act } from "./App";
 import * as api from "./api";
+import { AddBlueprint } from "./Blueprint";
 import { urgency } from "./Devices";
 import { needsReview } from "./Review";
-import { FormDialog, Header, List, Status } from "./ui";
+import { FormDialog, Header, List, Section, Status } from "./ui";
 
 export function Sites({
   sites,
+  blueprints,
   devices,
   act,
   onAddRouter,
 }: {
   sites: Site[];
+  blueprints: Blueprint[];
   devices: Device[];
   act: Act;
   onAddRouter: (site: Site) => void;
 }) {
-  const [adding, setAdding] = useState(false);
+  const [adding, setAdding] = useState<"site" | "blueprint">();
   const add = (
     <Button
       className="edits"
       leftSection={<IconPlus size={18} />}
-      onClick={() => setAdding(true)}
+      onClick={() => setAdding("site")}
     >
       Add site
     </Button>
@@ -99,8 +106,47 @@ export function Sites({
           />
         </Card>
       )}
-      {adding && (
-        <AddSite sites={sites} act={act} onClose={() => setAdding(false)} />
+      {(sites.length > 1 || blueprints.length > 0) && (
+        <Section
+          title="Blueprints"
+          about="Wi-Fi and networks that several sites share. Change them once, and review all routers together."
+          action={
+            <Button
+              className="edits"
+              variant="light"
+              style={{ flexShrink: 0 }}
+              leftSection={<IconPlus size={18} />}
+              onClick={() => setAdding("blueprint")}
+            >
+              Add blueprint
+            </Button>
+          }
+        >
+          <List
+            items={blueprints}
+            id={(b) => b.id}
+            title="Name"
+            name={(b) => b.name}
+            icon={() => <IconTemplate size={20} stroke={1.6} />}
+            href={(b) => `#blueprints/${b.id}`}
+            columns={[
+              {
+                title: "Sites",
+                cell: (b) => sites.filter((s) => s.blueprintId === b.id).length,
+              },
+            ]}
+          />
+        </Section>
+      )}
+      {adding === "site" && (
+        <AddSite sites={sites} act={act} onClose={() => setAdding(undefined)} />
+      )}
+      {adding === "blueprint" && (
+        <AddBlueprint
+          sites={sites}
+          act={act}
+          onClose={() => setAdding(undefined)}
+        />
       )}
     </>
   );

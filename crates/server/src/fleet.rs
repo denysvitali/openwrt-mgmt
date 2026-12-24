@@ -135,17 +135,17 @@ pub fn open_device(
     }
 }
 
-/// The plans of all routers, of one org or of one site.
+/// The plans of all routers, of one org or of some sites.
 pub async fn plans(
     app: &App,
     org: Option<i64>,
-    site: Option<i64>,
+    of_sites: Option<&[i64]>,
 ) -> Result<Vec<Plan>, sqlx::Error> {
     let sites: Vec<(i64, Option<Vec<u8>>)> = sqlx::query_as(
         "SELECT id, settings FROM site
-             WHERE ($1::bigint IS NULL OR id = $1) AND ($2::bigint IS NULL OR org_id = $2)",
+             WHERE ($1::bigint[] IS NULL OR id = ANY ($1)) AND ($2::bigint IS NULL OR org_id = $2)",
     )
-    .bind(site)
+    .bind(of_sites)
     .bind(org)
     .fetch_all(&app.0.db)
     .await?;
@@ -166,10 +166,10 @@ pub async fn plans(
          LEFT JOIN LATERAL (SELECT number, config FROM revision
              WHERE device_id = device.id AND state = 'applied'
              ORDER BY number DESC LIMIT 1) done ON true
-         WHERE ($1::bigint IS NULL OR site_id = $1) AND ($2::bigint IS NULL OR device.org_id = $2)
+         WHERE ($1::bigint[] IS NULL OR site_id = ANY ($1)) AND ($2::bigint IS NULL OR device.org_id = $2)
          ORDER BY hostname, device.id",
     )
-    .bind(site)
+    .bind(of_sites)
     .bind(org)
     .fetch_all(&app.0.db)
     .await?;

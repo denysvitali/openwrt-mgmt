@@ -10,7 +10,7 @@ use crate::own::Own;
 use crate::review::{review, room_for_tailscale};
 use crate::telemetry::Subject;
 use crate::vault::Vault;
-use crate::{App, channels, edits, firmware, history, import, render, rollout, telemetry, updates};
+use crate::{App, blueprint, channels, edits, firmware, history, import, render, rollout, telemetry, updates};
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post, put};
@@ -112,15 +112,17 @@ async fn site(State(app): State<App>, SiteId(id): SiteId) -> Result<Proto<SiteDe
     if app.0.vault.is_none() {
         unavailable = fleet::NO_KEY.into();
     }
-    for wifi in &mut settings.wifi {
-        wifi.password.clear();
-    }
     let suggested_country = match settings.country.is_empty() {
         true => common_country(&app, id).await?,
         false => String::new(),
     };
+    let inherited = blueprint::inherited(&app, id, &settings).await?;
+    for wifi in &mut settings.wifi {
+        wifi.password.clear();
+    }
     Ok(Proto(SiteDetail {
         name,
+        inherited,
         settings: Some(settings),
         version: version as u64,
         unavailable,
@@ -253,8 +255,17 @@ pub fn diff(old: &Apply, new: &Apply, device: &DeviceSettings) -> Vec<DiffLine> 
 }
 
 async fn preview(State(app): State<App>, SiteId(id): SiteId) -> Result<Proto<Preview>> {
-    let plans = fleet::plans(&app, None, Some(id)).await?;
-    let site = open_site(&app, id).await.unwrap_or_default();
+    preview_of(&app, &[id]).await
+}
+
+/// What applying would change on the routers of these sites.
+pub async fn preview_of(app: &App, ids: &[i64]) -> Result<Proto<Preview>> {
+    let mut plans = fleet::plans(app, None, Some(ids)).await?;
+    plans.sort_by(|a, b| a.device.site.cmp(&b.device.site));
+    let mut sites = HashMap::new();
+    for id in ids {
+        sites.insert(*id, open_site(app, *id).await.unwrap_or_default());
+    }
     let changes = (plans.iter())
         .filter(|plan| plan.device.approved)
         .filter_map(|plan| {
@@ -263,6 +274,7 @@ async fn preview(State(app): State<App>, SiteId(id): SiteId) -> Result<Proto<Pre
             let mut change = PlannedChange {
                 device_id: plan.device.id,
                 name: plan.device.hostname.clone(),
+                site: plan.device.site.clone(),
                 fingerprint: plan.device.fingerprint.clone(),
                 online: app.0.online.contains(plan.device.id),
                 ..Default::default()
@@ -272,7 +284,8 @@ async fn preview(State(app): State<App>, SiteId(id): SiteId) -> Result<Proto<Pre
                 Ok(_) if !plan.changed && local_changes.is_empty() => return None,
                 Ok(wanted) => {
                     let before = render::before(&plan.current, wanted, &plan.report);
-                    let review = review(&site, &plan.settings, &plan.report, &before, wanted);
+                    let site = &sites[&plan.device.site_id];
+                    let review = review(site, &plan.settings, &plan.report, &before, wanted);
                     change.summary = review.summary;
                     change.warnings = review.warnings;
                     if plan.unknown {
@@ -293,7 +306,7 @@ async fn preview(State(app): State<App>, SiteId(id): SiteId) -> Result<Proto<Pre
                     let old = plan.current.clone();
                     change.lost = history::with_own(old, vec![replaced], &plan.report).1;
                     change.diff = diff(&before, wanted, &plan.settings);
-                    change.digest = plan.digest(&app);
+                    change.digest = plan.digest(app);
                     change.local_changes = local_changes;
                 }
             }
