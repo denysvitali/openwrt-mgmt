@@ -152,7 +152,7 @@ export function Router({
           </Title>
           <Text size="sm" c="dimmed">
             {device.model || "Unknown model"} at{" "}
-            <Anchor href={`#sites/${device.siteId}`} inherit>
+            <Anchor href={`#sites/${device.siteId}`} inherit underline="always">
               {device.site}
             </Anchor>
           </Text>

@@ -43,7 +43,7 @@ What would make people choose this, in the order to build it.
 ## 7. The portal
 
 - [ ] **Guide new admins** (M). Add a router, choose its role, import or add Wi-Fi, review. Only the README explains this order.
-- [ ] **Accessibility** (S). Try the portal with a screen reader, and on Safari. Charts, lists on phones and the reason for an orange version should work by now, but were only tested in Chromium.
+- [ ] **Accessibility** (S). Try the portal with a real screen reader and on an iPhone, the charts most of all. WebKit and a checker for the usual mistakes are fine with the rest.
 - [ ] **How routers are connected** (M). A tree with ports, not a free map. The bridge tables are there. Reverses "Not now: topology map".
 - [ ] **Open LuCI** (S). A link to the address in the tailnet or LAN. Never a proxy through the server: LuCI is a root shell.
 

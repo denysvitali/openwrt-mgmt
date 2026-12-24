@@ -24,7 +24,7 @@ const brand: MantineColorsTuple = [
   "#66a9ff",
   "#4797ff",
   "#1f80ff",
-  "#006fff",
+  "#006dfa",
   "#0062e0",
   "#0053bd",
   "#003f91",

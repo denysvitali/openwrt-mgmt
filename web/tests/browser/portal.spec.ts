@@ -55,6 +55,9 @@ test("every page opens and fits on the screen", async ({ page }) => {
       () => document.documentElement.scrollWidth - innerWidth,
     );
     expect(tooWide, view).toBeLessThanOrEqual(0);
+    // Screen readers would only say what they are.
+    for (const role of ["button", "link", "tab", "textbox", "switch"] as const)
+      await expect(page.getByRole(role, { name: /^$/ })).toHaveCount(0);
   }
 });
 
@@ -75,8 +78,14 @@ test("the main navigation, a filter and the way back", async ({ page }) => {
   await expect(page.locator("tbody tr")).toHaveCount(1);
   await page.getByRole("link", { name: "ap-garden" }).click();
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("ap-garden");
+  // Where the keyboard and screen readers go on.
+  await expect(page.getByRole("main")).toBeFocused();
   await page.goBack();
-  await expect(page.locator("tbody tr")).toHaveCount(1);
+  // A phone turns the table into a list, but it stays one for screen readers.
+  await expect(page.getByRole("row", { name: /Seen/ })).toHaveCount(1);
+  await expect(
+    page.getByRole("rowheader", { name: "ap-garden" }),
+  ).toBeVisible();
   await page.getByRole("link", { name: "Clients" }).click();
   await page.getByRole("button", { name: "printer" }).click();
   await expect(page.getByRole("dialog")).toContainText("02:00:00:aa:bb:02");

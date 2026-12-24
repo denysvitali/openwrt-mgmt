@@ -439,6 +439,8 @@ export function EntryList({
             className="edits"
             variant="light"
             style={{ flexShrink: 0 }}
+            // There are several on a page.
+            aria-label={`Add to ${title}`}
             leftSection={<IconPlus size={18} />}
             onClick={() => setEditing(newEntry(name, type, start))}
           >

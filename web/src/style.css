@@ -28,6 +28,8 @@ html:root[data-mantine-color-scheme="light"] {
   --mantine-color-brand-light: #e8f1ff;
   --mantine-color-brand-light-hover: #d9e8ff;
   --mantine-color-brand-light-color: #0062e0;
+  /* Links are also on the gray of the page. */
+  --mantine-color-anchor: #0062e0;
   /* Mantine's own are loud on a whole notice. */
   --mantine-color-blue-light: #eaf4fe;
   --mantine-color-green-light: #e9f8ed;
@@ -159,7 +161,7 @@ body {
 }
 
 .filters .number {
-  margin-left: 5px;
+  margin-left: 2px;
   opacity: 0.8;
 }
 
@@ -179,6 +181,11 @@ body {
 .shell-main {
   display: flex;
   flex-direction: column;
+}
+
+/* It gets the focus with each new view, which nobody has to see. */
+.shell-main:focus {
+  outline: none;
 }
 
 .shell-main > * {
@@ -254,6 +261,7 @@ body {
 
 .shell-tabs {
   display: flex;
+  height: 100%;
   padding-bottom: env(safe-area-inset-bottom);
 }
 

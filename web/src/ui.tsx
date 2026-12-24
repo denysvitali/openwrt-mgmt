@@ -656,7 +656,7 @@ export function Filters<T>({
         if (filter) onChange(filter);
       }}
     >
-      <Group gap={4} className="filters">
+      <Group gap={4} className="filters" role="radiogroup" aria-label="Show">
         {filters.map((filter, i) => {
           const count = items.filter(filter.test).length;
           // The rest would only be noise.
@@ -668,8 +668,7 @@ export function Filters<T>({
               size="sm"
               variant="light"
             >
-              {filter.label}
-              <span className="number">{count}</span>
+              {filter.label} <span className="number">{count}</span>
             </Chip>
           );
         })}

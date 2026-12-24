@@ -20,6 +20,8 @@ export default defineConfig({
     {
       name: "phone",
       use: {
+        // Which is what iPhones have.
+        browserName: "webkit",
         viewport: phone,
         isMobile: true,
         hasTouch: true,

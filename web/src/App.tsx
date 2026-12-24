@@ -270,10 +270,15 @@ function Portal({
     document.body.classList.toggle("read-only", readOnly);
   }, [readOnly]);
 
+  const main = useRef<HTMLElement>(null);
+  const first = useRef(true);
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new view starts at its top
   useEffect(() => {
     // Newer browsers return a promise here, which must not become the cleanup.
     scrollTo(0, 0);
+    // Screen readers would stay at a link that is gone.
+    if (!first.current) main.current?.focus({ preventScroll: true });
+    first.current = false;
   }, [view.page, view.id]);
 
   useHotkeys(
@@ -434,7 +439,7 @@ function Portal({
               <Text span size="sm" flex={1} visibleFrom="xs">
                 Search
               </Text>
-              <Text span size="xs" visibleFrom="sm">
+              <Text span size="xs" visibleFrom="sm" aria-hidden>
                 {/Mac/.test(navigator.platform) ? "⌘ K" : "Ctrl K"}
               </Text>
             </UnstyledButton>
@@ -451,14 +456,24 @@ function Portal({
                 <Text size="sm" fw={500} truncate visibleFrom="xs">
                   {org.name}
                 </Text>
-                <Avatar size={28} color="brand" name={session.user} />
+                <Avatar
+                  size={28}
+                  color="brand"
+                  name={session.user}
+                  aria-hidden
+                />
               </UnstyledButton>
             </Account>
           </Group>
         </AppShell.Header>
 
-        <AppShell.Navbar className="shell-bar" p={10} visibleFrom="sm">
-          <Stack component="nav" aria-label="Main" gap={6}>
+        <AppShell.Navbar
+          className="shell-bar"
+          p={10}
+          visibleFrom="sm"
+          aria-label="Main"
+        >
+          <Stack gap={6}>
             {pages.map(({ page, title, icon: Icon }) => (
               <Tooltip key={page} label={title} position="right" withArrow>
                 <a
@@ -476,22 +491,24 @@ function Portal({
           </Stack>
         </AppShell.Navbar>
 
-        <AppShell.Footer className="shell-bar shell-tabs" hiddenFrom="sm">
-          {pages.map(({ page, title, icon: Icon }) => (
-            <a
-              key={page}
-              href={`#${page}`}
-              aria-current={section === page ? "page" : undefined}
-            >
-              <Badged count={page === "routers" ? pending : 0}>
-                <Icon size={22} stroke={1.6} />
-              </Badged>
-              {title}
-            </a>
-          ))}
+        <AppShell.Footer className="shell-bar" hiddenFrom="sm">
+          <nav className="shell-tabs" aria-label="Main">
+            {pages.map(({ page, title, icon: Icon }) => (
+              <a
+                key={page}
+                href={`#${page}`}
+                aria-current={section === page ? "page" : undefined}
+              >
+                <Badged count={page === "routers" ? pending : 0}>
+                  <Icon size={22} stroke={1.6} />
+                </Badged>
+                {title}
+              </a>
+            ))}
+          </nav>
         </AppShell.Footer>
 
-        <AppShell.Main className="shell-main">
+        <AppShell.Main ref={main} className="shell-main" tabIndex={-1}>
           <Stack gap="md" maw={1440} mx="auto">
             {loadedAt && loadError && (
               <Alert

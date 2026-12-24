@@ -52,8 +52,8 @@ env = { RUST_TEST_THREADS = "4" }
 run = ["cd web && node --test", "cargo test --workspace --locked"]
 
 [tasks.browser]
-description = "Use the portal in a browser, on a phone and a desktop, with a fake server"
+description = "Use the portal like a desktop in Chromium and like a phone in WebKit, with a fake server"
 depends = ["web"]
 dir = "web"
-# Machines of CI also lack the libraries the browser needs.
-run = ["npx playwright install --only-shell ${CI:+--with-deps} chromium", "npx playwright test"]
+# Machines of CI also lack the libraries the browsers need.
+run = ["npx playwright install --only-shell ${CI:+--with-deps} chromium webkit", "npx playwright test"]
