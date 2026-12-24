@@ -1,6 +1,7 @@
 //! Connections from routers.
 
 use crate::events::{self, About};
+use crate::pace::Pace;
 use crate::silent::OnAir;
 use crate::{App, awaited, firmware, fleet, outages, random, telemetry, updates};
 use axum::extract::State;
@@ -27,6 +28,10 @@ const MAX_MESSAGE: usize = 256 * 1024;
 const MAX_DEVICES: i64 = 2000;
 /// In a minute. Routers send one, and another right after something went wrong.
 const MAX_REPORTS: u32 = 10;
+/// Routers send one after each config and each update. More wait, and only the
+/// last one counts.
+const STATUSES: u32 = 20;
+const STATUS_EVERY: Duration = Duration::from_secs(2);
 const MAX_REVISION: u64 = 1 << 40;
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 /// Agents ping after 30 seconds of silence.
@@ -230,6 +235,9 @@ async fn greet(app: &App, socket: &mut WebSocket) -> Result<Option<(Known, Statu
     UnparsedPublicKey::new(&ED25519, &hello.public_key)
         .verify(&signed_content(&app.0.host, &nonce), &hello.signature)
         .map_err(|_| "bad signature; does the router use the host name in PUBLIC_URL?")?;
+    let pace = app.0.handshakes.of(&hello.public_key);
+    let mut pace = pace.lock().await;
+    pace.wait().await;
 
     let status = hello.status.clone().unwrap_or_default();
     let known = update(app, &hello)
@@ -634,7 +642,18 @@ async fn serve(
     // Until its first report.
     let mut unexplained = true;
     let mut address = String::new();
+    let mut pace = Pace::new(STATUSES, STATUS_EVERY);
+    let mut news: Option<Status> = None;
     loop {
+        if news.is_some()
+            && pace.take()
+            && let Some(new) = news.take()
+        {
+            store_status(app, device, &new).await?;
+            status = new;
+            busy = false;
+            check = approved;
+        }
         if std::mem::take(&mut check)
             && let Some(body) = fleet::react(app, device, &status).await?
         {
@@ -653,12 +672,7 @@ async fn serve(
             body = receive(socket) => {
                 heard = Instant::now();
                 match body? {
-                    Some(agent_message::Body::Status(new)) => {
-                        store_status(app, device, &new).await?;
-                        status = new;
-                        busy = false;
-                        check = approved;
-                    }
+                    Some(agent_message::Body::Status(new)) => news = Some(new),
                     Some(agent_message::Body::Report(report))
                         if approved && reports < MAX_REPORTS => {
                         reports += 1;
@@ -711,7 +725,8 @@ async fn serve(
                     }
                     Some(agent_message::Body::UpgradeProgress(progress)) if approved => {
                         app.0.online.set_upgrade_step(device, progress.step());
-                        check = !busy && app.0.online.config_waits(device);
+                        // Otherwise, the next report does it.
+                        check = !busy && app.0.online.config_waits(device) && pace.take();
                     }
                     Some(agent_message::Body::Metrics(metrics)) if approved => {
                         let recorded = recorder.record(app, device, &uplink, &metrics).await?;
@@ -766,6 +781,8 @@ async fn serve(
                 Some(Event::Config) => check = approved && !busy,
                 None => return Ok("removed or connected again"),
             },
+            // Goes on with it above.
+            _ = tokio::time::sleep_until(pace.next()), if news.is_some() => {}
             _ = seen.tick() => {
                 reports = 0;
                 let mut tx = telemetry::begin_unhurried(app).await?;
@@ -809,6 +826,11 @@ pub fn clean(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ring::rand::SystemRandom;
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+    use std::net::{SocketAddr, TcpStream};
+    use std::sync::Arc;
+    use tokio::task::spawn_blocking;
 
     #[sqlx::test]
     async fn archived_routers_stay_out(db: sqlx::PgPool) {
@@ -818,5 +840,162 @@ mod tests {
         let archive = "UPDATE device SET approved = false, archived_at = now()";
         sqlx::query(archive).execute(&db).await.unwrap();
         assert!(update(&app, &hello).await.unwrap().is_none());
+    }
+
+    /// An approved router. Returns its id and key.
+    async fn add_router(db: &sqlx::PgPool, name: &str) -> (i64, Arc<Ed25519KeyPair>) {
+        let key = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap();
+        let key = Ed25519KeyPair::from_pkcs8(key.as_ref()).unwrap();
+        let query = "INSERT INTO device (org_id, site_id, public_key, approved, hostname)
+             SELECT org_id, id, $1, true, $2 FROM site RETURNING id";
+        let query = sqlx::query_scalar(query).bind(key.public_key().as_ref());
+        let id = query.bind(name).fetch_one(db).await.unwrap();
+        (id, Arc::new(key))
+    }
+
+    type Client = tungstenite::WebSocket<TcpStream>;
+
+    /// Connects like an agent does, and does not wait for the answer.
+    fn say_hello(server: SocketAddr, key: &Ed25519KeyPair, status: Status) -> Client {
+        let stream = TcpStream::connect(server).unwrap();
+        let (mut client, _) = tungstenite::client(format!("ws://{server}/agent"), stream).unwrap();
+        let Some(server_message::Body::Challenge(challenge)) = hear(&mut client) else {
+            panic!("no challenge");
+        };
+        let content = signed_content("portal.example", &challenge.nonce);
+        let hello = Hello {
+            public_key: key.public_key().as_ref().into(),
+            signature: key.sign(&content).as_ref().into(),
+            status: Some(status),
+            ..Default::default()
+        };
+        tell(&mut client, agent_message::Body::Hello(hello));
+        client
+    }
+
+    fn tell(client: &mut Client, body: agent_message::Body) {
+        let message = AgentMessage { body: Some(body) };
+        let message = tungstenite::Message::binary(message.encode_to_vec());
+        client.send(message).unwrap();
+    }
+
+    /// `None` once the server has closed the connection.
+    fn hear(client: &mut Client) -> Option<server_message::Body> {
+        match client.read() {
+            Ok(tungstenite::Message::Binary(bytes)) => ServerMessage::decode(bytes).unwrap().body,
+            _ => None,
+        }
+    }
+
+    /// Runs a server and counts how often it writes about a router.
+    async fn run_server(db: &sqlx::PgPool) -> SocketAddr {
+        let count = "CREATE TABLE writes (device bigint);
+            CREATE FUNCTION count_write() RETURNS trigger LANGUAGE plpgsql AS
+                'BEGIN INSERT INTO writes VALUES (NEW.id); RETURN NULL; END';
+            CREATE TRIGGER count AFTER UPDATE ON device FOR EACH ROW EXECUTE FUNCTION count_write()";
+        sqlx::raw_sql(count).execute(db).await.unwrap();
+        let (app, _) = crate::samples::app_with_router(db).await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, crate::router(app)).await });
+        address
+    }
+
+    async fn writes(db: &sqlx::PgPool, device: i64) -> i64 {
+        let query = "SELECT count(*) FROM writes WHERE device = $1";
+        let query = sqlx::query_scalar(query).bind(device);
+        query.fetch_one(db).await.unwrap()
+    }
+
+    #[sqlx::test]
+    async fn too_many_statuses_wait_and_the_last_one_counts(db: sqlx::PgPool) {
+        let server = run_server(&db).await;
+        let (id, key) = add_router(&db, "busy").await;
+        let client = spawn_blocking(move || {
+            let mut client = say_hello(server, &key, Status::default());
+            for applied_revision in 1..=500 {
+                let status = Status {
+                    applied_revision,
+                    ..Default::default()
+                };
+                tell(&mut client, agent_message::Body::Status(status));
+            }
+            client
+        });
+        let _client = client.await.unwrap();
+        let last = async {
+            let query = "SELECT applied_revision FROM device WHERE id = $1";
+            let query = || sqlx::query_scalar::<_, i64>(query).bind(id).fetch_one(&db);
+            while query().await.unwrap() != 500 {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        };
+        timeout(Duration::from_secs(20), last).await.unwrap();
+        let writes = writes(&db, id).await;
+        assert!(writes < 50, "{writes}");
+    }
+
+    #[sqlx::test]
+    async fn handshakes_of_one_router_leave_room_for_others(db: sqlx::PgPool) {
+        let server = run_server(&db).await;
+        let (busy, key) = add_router(&db, "busy").await;
+        let flood = move || -> Vec<Client> {
+            let hello = |_| say_hello(server, &key, Status::default());
+            (0..400).map(hello).collect()
+        };
+        let _flood = spawn_blocking(flood).await.unwrap();
+
+        let (_, key) = add_router(&db, "other").await;
+        let started = Instant::now();
+        let other = move || hear(&mut say_hello(server, &key, Status::default()));
+        let welcome = spawn_blocking(other).await.unwrap();
+        assert!(matches!(welcome, Some(server_message::Body::Welcome(_))));
+        assert!(started.elapsed() < Duration::from_secs(3));
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        // Each writes twice, and once more when it is there.
+        let writes = writes(&db, busy).await;
+        assert!(writes < 250, "{writes}");
+    }
+
+    /// The other side: a router that tests a config over a bad line connects
+    /// again and again, together with all others after a restart of the server.
+    #[sqlx::test]
+    async fn everyone_gets_through_who_tests_a_config(db: sqlx::PgPool) {
+        let server = run_server(&db).await;
+        let mut routers = Vec::new();
+        for i in 0..40 {
+            let (id, key) = add_router(&db, &format!("router {i}")).await;
+            let sent = "INSERT INTO revision (org_id, device_id, number, rollout, first, overwrite, state, config)
+                 SELECT org_id, id, 1, 1, true, false, 'sent', '' FROM device WHERE id = $1";
+            sqlx::query(sent).bind(id).execute(&db).await.unwrap();
+            routers.push(key);
+        }
+        let status = Status {
+            pending_revision: Some(1),
+            ..Default::default()
+        };
+        let started = Instant::now();
+        let tests: Vec<_> = (routers.into_iter())
+            .map(|key| {
+                let status = status.clone();
+                spawn_blocking(move || {
+                    // As often as in the whole two minutes, but all at once.
+                    for _ in 0..50 {
+                        drop(say_hello(server, &key, status.clone()));
+                    }
+                    let mut client = say_hello(server, &key, status);
+                    while let Some(body) = hear(&mut client) {
+                        if matches!(body, server_message::Body::Confirm(_)) {
+                            return true;
+                        }
+                    }
+                    false
+                })
+            })
+            .collect();
+        for test in tests {
+            assert!(test.await.unwrap());
+        }
+        assert!(started.elapsed() < Duration::from_secs(60));
     }
 }

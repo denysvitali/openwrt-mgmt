@@ -76,6 +76,8 @@ The server runs behind a reverse proxy that terminates TLS. It runs as one insta
 mTLS would add a CA, CSRs, renewal and expiry on devices that may be offline for months, and TLS passthrough at every proxy.
 Here, revoking a device is one database update. The server is authenticated by normal TLS, with an optional custom CA.
 Routers often have no RTC, so the agent keeps retrying until NTP has fixed the clock.
+Each router may only use the database for one handshake at a time, and connect 60 times at once, then once a second. The status it sends is limited too
+(`pace.rs`). Whoever is faster has to wait and is not turned away, because a router that cannot get through while it tests a config goes back.
 If the server has several addresses, one works once the challenge arrived over it. Those that failed are tried last, and all share one deadline.
 
 ### Applying config

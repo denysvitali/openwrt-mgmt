@@ -24,6 +24,7 @@ mod metrics;
 mod orgs;
 mod outages;
 mod own;
+mod pace;
 mod place;
 mod portal;
 pub mod render;
@@ -91,6 +92,7 @@ struct Inner {
     /// Whether strangers may log in and get an org of their own.
     sign_ups: bool,
     online: device::Online,
+    handshakes: pace::Handshakes,
     glances: glance::Glances,
     /// Without it, the portal only shows routers.
     vault: Option<vault::Vault>,
@@ -149,6 +151,7 @@ impl App {
             admin_emails: admin_emails.map(|e| e.trim().to_lowercase()).collect(),
             sign_ups: config.sign_ups,
             online: Default::default(),
+            handshakes: Default::default(),
             glances: Default::default(),
             vault: (config.encryption_key.as_deref())
                 .map(vault::Vault::new)
