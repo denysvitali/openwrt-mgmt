@@ -6,11 +6,11 @@
 //! with `mg` and the id of what they stand for. The router's own sections only
 //! change through `edits`, except for radios and the web interface.
 
-use crate::own::{Own, from_site, is_from_site};
+use crate::own::{Own, PAUSES, from_site, is_from_site};
 use crate::{edits, ports, wireguard};
 use openwrt_mgmt_proto::policy;
 use openwrt_mgmt_proto::settings::{
-    Band, DeviceSettings, Network, Radio, Security, SiteSettings, Wifi,
+    Band, DeviceSettings, Hours, Network, Radio, Security, SiteSettings, Wifi,
 };
 use openwrt_mgmt_proto::v1::{
     Apply, Https, Option as UciOption, Package, Report, Section, StringList, Tailscale,
@@ -24,6 +24,20 @@ type Result<T> = std::result::Result<T, String>;
 const MAX_ITEMS: usize = 256;
 /// See `share_out_ipv6`.
 pub const LOOPBACK: &str = "loopback";
+/// Each can go over midnight, and takes two rules then.
+const MAX_HOURS: usize = PAUSES.len() / 2;
+/// In minutes.
+const DAY: u32 = 24 * 60;
+/// As the firewall calls them.
+pub const DAYS: [&str; 7] = [
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+    "Thursday",
+    "Friday",
+    "Saturday",
+    "Sunday",
+];
 /// Options of the router's web server: whether it sends everyone from HTTP to
 /// HTTPS, and where it would.
 pub const HTTPS_ONLY: &str = "redirect_https";
@@ -174,6 +188,9 @@ pub fn check_site(mut new: SiteSettings, old: &SiteSettings) -> Result<SiteSetti
         }
     }
 
+    for device in &mut new.blocked {
+        device.hours.clear();
+    }
     let mut macs = BTreeSet::new();
     for device in new.blocked.iter_mut().chain(&mut new.paused) {
         device.name = device.name.trim().into();
@@ -184,8 +201,26 @@ pub fn check_site(mut new: SiteSettings, old: &SiteSettings) -> Result<SiteSetti
         if !macs.insert(device.mac.clone()) {
             return Err(format!("{} is paused or blocked already", device.mac));
         }
+        check_hours(&mut device.hours)?;
     }
     Ok(new)
+}
+
+fn check_hours(hours: &mut [Hours]) -> Result<()> {
+    if hours.len() > MAX_HOURS {
+        return Err(format!("At most {MAX_HOURS} times for each device"));
+    }
+    for hours in hours {
+        hours.days.sort();
+        hours.days.dedup();
+        if hours.days.is_empty() || hours.days.iter().any(|day| !(1..=7).contains(day)) {
+            return Err("Choose at least one day for the pause, from 1 to 7".into());
+        }
+        if hours.start >= DAY || hours.end >= DAY {
+            return Err("A pause starts and ends at a time of the day".into());
+        }
+    }
+    Ok(())
 }
 
 /// Whether the DNS service of a network works, and for all of its devices.
@@ -673,16 +708,67 @@ fn add_pause(out: &mut Output, site: &SiteSettings, own: &Own) -> Result<()> {
         // What its devices send does not pass its firewall.
         return Ok(());
     }
-    let options = [
-        ("name", one("Paused devices")),
-        ("src", one("*")),
-        ("dest", one(internet)),
-        ("src_mac", list(site.paused.iter().map(|p| &p.mac))),
-        ("proto", one("all")),
-        ("target", one("REJECT")),
-    ];
-    out.add("firewall", "rule", "mgp0".into(), options);
+    let rule = |name: String, macs: Value| {
+        [
+            ("name", one(name)),
+            ("src", one("*")),
+            ("dest", one(internet)),
+            ("src_mac", macs),
+            ("proto", one("all")),
+            ("target", one("REJECT")),
+        ]
+    };
+    let (always, at_times): (Vec<_>, Vec<_>) = site.paused.iter().partition(|p| p.hours.is_empty());
+    if !always.is_empty() {
+        let options = rule("Paused devices".into(), list(always.iter().map(|p| &p.mac)));
+        out.add("firewall", "rule", "mgp0".into(), options);
+    }
+    for device in at_times {
+        for (kind, times) in PAUSES.iter().zip(times(&device.hours)) {
+            let options = rule(format!("Pause of {}", device.mac), list([&device.mac]));
+            let options = options.into_iter().chain(times);
+            out.add(
+                "firewall",
+                "rule",
+                format!("mg{kind}{}", device.id),
+                options,
+            );
+        }
+    }
     Ok(())
+}
+
+/// The options of a rule for each of these times. One that goes over midnight takes two,
+/// as the firewall looks at the day it is, and not at the one when the pause started.
+fn times(hours: &[Hours]) -> Vec<Vec<(&'static str, Value)>> {
+    let mut rules = Vec::new();
+    let mut add = |days: &[u32], start: u32, end: u32| {
+        let mut options = Vec::new();
+        if (start, end) != (0, DAY) {
+            let clock = |minutes| format!("{:02}:{:02}", minutes / 60, minutes % 60);
+            options.push(("start_time", one(format!("{}:00", clock(start)))));
+            // The last second is part of it.
+            options.push(("stop_time", one(format!("{}:59", clock(end - 1)))));
+        }
+        if days.len() < DAYS.len() {
+            let names = (1..).zip(DAYS).filter(|(day, _)| days.contains(day));
+            let names: Vec<_> = names.map(|(_, name)| name).collect();
+            options.push(("weekdays", one(names.join(" "))));
+        }
+        rules.push(options);
+    };
+    for Hours { days, start, end } in hours {
+        if end > start {
+            add(days, *start, *end);
+            continue;
+        }
+        add(days, *start, DAY);
+        if *end > 0 {
+            let next: Vec<_> = days.iter().map(|day| day % 7 + 1).collect();
+            add(&next, 0, *end);
+        }
+    }
+    rules
 }
 
 /// Lets through what Tailscale's own rules do. They cannot overrule the firewall.
@@ -1356,6 +1442,61 @@ mod tests {
         );
         device.access_point = true;
         assert!(changes(&device, &router()).is_empty());
+    }
+
+    #[test]
+    fn a_pause_at_times_goes_over_midnight() {
+        let old = site();
+        let mut new = old.clone();
+        let hours = |days: &[u32], start, end| Hours {
+            days: days.into(),
+            start,
+            end,
+        };
+        let mut device = blocked("02:00:00:00:00:0a");
+        // School nights, the afternoon of each day, and all of Sunday.
+        device.hours = vec![
+            hours(&[7, 1, 2, 3, 4], 21 * 60, 6 * 60 + 30),
+            hours(&[1, 2, 3, 4, 5, 6, 7], 13 * 60, 14 * 60),
+            hours(&[7], 0, 0),
+        ];
+        new.paused = vec![device];
+        let mut bad = new.clone();
+        bad.paused[0].hours[0].days = vec![8];
+        assert!(check_site(bad, &old).is_err());
+        let mut bad = new.clone();
+        bad.paused[0].hours[0].end = 24 * 60;
+        assert!(check_site(bad, &old).is_err());
+
+        let new = check_site(new, &old).unwrap();
+        let id = new.paused[0].id;
+        let device = DeviceSettings::default();
+        let packages = render(&new, &device, &router(), &[], 1).unwrap();
+        assert!(policy::has_times(&packages));
+        let apply = Apply {
+            packages,
+            ..Default::default()
+        };
+        policy::check(&apply).unwrap();
+        let before = config(&render(&old, &device, &router(), &[], 1).unwrap());
+        let changes = diff(&before, &apply).into_iter().map(|(_, line)| line);
+        let times = changes.filter(|l| l.contains("_time=") || l.contains("weekdays="));
+        let name = |kind: &str| format!("firewall.mg{kind}{id}");
+        let (a, b, c, d) = (name("pa"), name("pb"), name("pc"), name("pd"));
+        assert_eq!(
+            times.collect::<Vec<_>>(),
+            [
+                format!("{a}.start_time='21:00:00'"),
+                format!("{a}.stop_time='23:59:59'"),
+                format!("{a}.weekdays='Monday Tuesday Wednesday Thursday Sunday'"),
+                format!("{b}.start_time='00:00:00'"),
+                format!("{b}.stop_time='06:29:59'"),
+                format!("{b}.weekdays='Monday Tuesday Wednesday Thursday Friday'"),
+                format!("{c}.start_time='13:00:00'"),
+                format!("{c}.stop_time='13:59:59'"),
+                format!("{d}.weekdays='Sunday'"),
+            ]
+        );
     }
 
     #[test]

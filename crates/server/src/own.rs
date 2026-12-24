@@ -20,6 +20,8 @@ const BEHIND_LAN: &str = "This router reaches the internet through its LAN. Make
 const KINDS: [&str; 14] = [
     "b", "z", "f", "l", "r", "d", "e", "h", "i", "a", "n", "o", "s", "p",
 ];
+/// The same for the times at which a device is paused, which are several for one id.
+pub const PAUSES: [&str; 8] = ["pa", "pb", "pc", "pd", "pe", "pf", "pg", "ph"];
 
 /// What a section that the server created stands for, by its name: a letter for
 /// the kind and an id from the settings of the site. A router may well have a
@@ -39,7 +41,7 @@ pub fn from_site(name: &str) -> Option<(&str, u32)> {
     let id = match kind {
         "w" => id.split('_').next()?,
         "" | "vp" => id,
-        _ if KINDS.contains(&kind) => id,
+        _ if KINDS.contains(&kind) || PAUSES.contains(&kind) => id,
         _ => return None,
     };
     let digits = id.bytes().all(|b| b.is_ascii_digit());
@@ -427,6 +429,8 @@ mod tests {
         assert_eq!(from_site("mgv"), Some(("v", 0)));
         assert_eq!(from_site("mgvp12"), Some(("vp", 12)));
         assert_eq!(from_site("mgvpn"), None);
+        assert_eq!(from_site("mgph7"), Some(("ph", 7)));
+        assert_eq!(from_site("mgpx7"), None);
         for name in [
             "mg",
             "mgmt",

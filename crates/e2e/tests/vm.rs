@@ -3,7 +3,7 @@
 
 use openwrt_mgmt_e2e::{FakeServer, section};
 use openwrt_mgmt_proto::settings::{
-    BlockedDevice, DeviceSettings, Network, Port, Reservation, SiteSettings, WireGuard,
+    BlockedDevice, DeviceSettings, Hours, Network, Port, Reservation, SiteSettings, WireGuard,
     WireGuardPeer,
 };
 use openwrt_mgmt_proto::v1::{
@@ -125,6 +125,7 @@ fn router_survives_bad_config_and_power_loss() {
     vm.eventually("grep -r 'dhcp-host=02:00:00:aa:bb:cc,192.168.1.20,tv' /var/etc/");
     keeps_guests_out_over_ipv6(&mut vm);
     vm.ok("nft list chain inet fw4 forward | grep 'ether saddr 02:00:00:aa:bb:cc .*reject_to_wan'");
+    follows_the_clock(&mut vm);
     // Whoever asks another DNS service gets the one of the network.
     vm.eventually("grep -r 'dhcp-option=.*mg2,6,9.9.9.9' /var/etc/");
     vm.eventually("nft list chain inet fw4 dstnat_mg2 | grep 'dport 53 .*dnat .*9.9.9.9:53'");
@@ -508,10 +509,21 @@ fn guest_network(router: &Report) -> Vec<Package> {
             ip: "192.168.1.20".into(),
             ..Default::default()
         }],
-        paused: vec![BlockedDevice {
-            mac: "02:00:00:aa:bb:cc".into(),
-            ..Default::default()
-        }],
+        paused: vec![
+            BlockedDevice {
+                mac: "02:00:00:aa:bb:cc".into(),
+                ..Default::default()
+            },
+            BlockedDevice {
+                mac: "02:00:00:aa:bb:dd".into(),
+                hours: vec![Hours {
+                    days: vec![5, 6],
+                    start: 21 * 60,
+                    end: 7 * 60,
+                }],
+                ..Default::default()
+            },
+        ],
         ..Default::default()
     };
     let site = render::check_site(site, &Default::default()).unwrap();
@@ -523,6 +535,24 @@ fn guest_network(router: &Report) -> Vec<Package> {
         ..Default::default()
     };
     render::render(&site, &device, router, &[], 1).unwrap()
+}
+
+/// The times of a pause are those on the wall, also when summer time begins. `nft` prints
+/// them with the offset of now, so rules from before look wrong until they are loaded again.
+fn follows_the_clock(vm: &mut Vm) {
+    let rules = "nft list chain inet fw4 forward | grep 'ether saddr 02:00:00:aa:bb:dd'";
+    let evening = format!("{rules} | grep 'hour \"21:00\"-\"23:59:59\"'");
+    vm.eventually(&evening);
+    vm.ok(&format!("{evening} | grep Friday | grep Saturday"));
+    vm.ok(&format!(
+        "{rules} | grep 'hour \"00:00\"-\"06:59:59\"' | grep Saturday | grep Sunday"
+    ));
+    // The first time, it loads them in any case. Then only the clock can be the reason.
+    vm.eventually("logread -e openwrt-mgmt | grep 'loaded the firewall for a clock at +0000'");
+    vm.ok("cp /tmp/TZ /tmp/TZ.old");
+    vm.ok(&format!("echo EST5 >/tmp/TZ && ! {evening}"));
+    vm.eventually(&evening);
+    vm.ok("mv /tmp/TZ.old /tmp/TZ");
 }
 
 /// Only the firewall zone is between guests and the LAN, as there is no NAT.

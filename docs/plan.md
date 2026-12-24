@@ -158,6 +158,15 @@ the others do not wait for those that were blocked. hostapd starts a network aga
 Phones make up addresses, so the portal says that this is no protection. Agents that would refuse the option do not get it, and the review says so.
 Disconnecting is one fixed message for one address, without a ban, and only takes effect if the device is there.
 
+A pause can be for certain times of some days, which are rules of the router's firewall, so they work without the server too. One that goes over midnight
+takes two rules, as the firewall looks at the day it is. An agent that does not know times gets no config with them, or the pause would be for good.
+
+- **Summer time:** the kernel compares with UTC, and which time that is gets decided when the rules are loaded. So the agent looks at the offset of the clock every
+  minute, tells it to the kernel as OpenWrt does at boot, and has the firewall loaded again if it is another one (`clock.rs`). It does so without the server, and
+  only if the router has such rules.
+- **The time zone** is that of the router, which is UTC until someone chooses another one. The review warns then, as the site does not touch it.
+- What is open already goes on, as with any pause: a video can last beyond bedtime.
+
 ### Changing a router's own config
 
 Everything else a router has is changed by an admin, one router at a time. `DeviceSettings.edits` names a section and only the options

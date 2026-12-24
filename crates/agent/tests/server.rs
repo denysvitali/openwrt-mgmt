@@ -28,7 +28,10 @@ echo "openwrt-mgmt: revision 1 was not confirmed, reverting"
 echo "netifd: an address""#;
 /// The service runs with what it finds when it is told.
 const UBUS: &str = r#"
-case "$4" in *config.change*dhcp*) cp config/dhcp running ;; esac
+case "$4" in
+*config.change*dhcp*) cp config/dhcp running ;;
+*config.change*firewall*) touch firewall ;;
+esac
 [ "$2 $3" != "system info" ] || cat storage
 [ "$2 $3" != "network get_proto_handlers" ] || cat protocols"#;
 /// Knows one package, which takes until there is a file called `go`.
@@ -61,6 +64,8 @@ impl Agent {
             ("logread", LOGREAD),
             ("apk", APK),
             ("reboot", "\ntouch rebooted"),
+            ("date", "\necho +0200"),
+            ("hwclock", "\necho \"$*\" >zone"),
         ] {
             let path = dir.path().join("bin").join(name);
             let script = format!("#!/bin/sh\ncd {}{script}\n", dir.path().display());
@@ -397,4 +402,24 @@ fn a_router_restarts_once_before_it_tries_a_tunnel() {
     let again = fs::read_to_string(file(&agent, "config/network")).unwrap();
     assert!(again.contains(&key), "{again}");
     assert!(!agent.has("rebooted"));
+}
+
+#[test]
+fn times_in_the_firewall_follow_the_clock() {
+    let agent = Agent::new();
+    fs::write(agent.dir.path().join("config/firewall"), "").unwrap();
+    agent.server.desire(host(1, "10.0.0.1"), true);
+    agent.server.wait_for(WAIT, |s| s.applied_revision == 1);
+    let mut apply = host(2, "10.0.0.2");
+    let times = [("stop_time", "06:59:59"), ("weekdays", "Saturday Sunday")];
+    apply.packages.push(Package {
+        name: "firewall".into(),
+        sections: vec![section("rule", "mgpa7", &times)],
+    });
+    // Most routers have none.
+    assert!(!agent.has("firewall"));
+    agent.server.desire(apply, true);
+    agent.wait_until(|a| a.has("firewall"));
+    let zone = fs::read_to_string(agent.dir.path().join("zone")).unwrap();
+    assert_eq!(zone, "-u --systz\n");
 }

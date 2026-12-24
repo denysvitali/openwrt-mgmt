@@ -22,7 +22,6 @@ What would make people choose this, in the order to build it.
 ## 4. Networks and security of the routers
 
 - [ ] **LuCI without a warning in the browser** (M, agent). Each router has a certificate of its own, which no browser knows. One authority per org that signs them, and that admins install once. It must only be good for private addresses and names, as whoever has its key can pose as any of them.
-- [ ] **Pause a device at certain times** (M, agent). Pausing is there, as a firewall rule. Agents refuse its options for times, and the clock of the router has to follow summer time.
 
 ## 7. The portal
 

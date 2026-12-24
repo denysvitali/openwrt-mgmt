@@ -257,3 +257,30 @@ test("a new site is set up", async ({ page, server }) => {
     page.getByRole("button", { name: "Review changes" }),
   ).toBeVisible();
 });
+
+test("a device is paused at night", async ({ page, server }) => {
+  await page.goto("/#clients");
+  await page.getByText("laptop").first().click();
+  await page.getByRole("button", { name: "Pause or block" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("switch", { name: "Only at certain times" }).check();
+  await dialog.getByRole("button", { name: "Add other times" }).click();
+  await expect(dialog.getByLabel("To, the next day")).toHaveCount(2);
+  await dialog
+    .getByRole("button", { name: "Remove these times" })
+    .last()
+    .click();
+  await dialog.getByRole("checkbox", { name: "Friday" }).check();
+  await dialog.getByLabel("From").fill("20:30");
+  await dialog.getByRole("button", { name: "Save" }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(server.settings.paused[0]?.hours).toMatchObject([
+    { days: [1, 2, 3, 4, 5, 7], start: 20 * 60 + 30, end: 6 * 60 },
+  ]);
+  // The dialog takes its entry out of the history a moment later.
+  await expect(async () => {
+    await page.goto("/#sites/1/wifi");
+    const times = page.getByText("20:30 to 06:00").first();
+    await expect(times).toBeVisible({ timeout: 1000 });
+  }).toPass();
+});

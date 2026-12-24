@@ -280,6 +280,11 @@ fn is_valid(kind: &str, option: &str, value: &str) -> bool {
             ["ACCEPT", "REJECT", "DROP"].contains(&value)
         }
         ("rule", "target") => ["ACCEPT", "REJECT", "DROP"].contains(&value),
+        ("rule", "start_time" | "stop_time") => {
+            let mut parts = value.splitn(3, ':').zip([24, 60, 60]);
+            word(":") && parts.all(|(part, max)| part.parse().is_ok_and(|n: u32| n < max))
+        }
+        ("rule", "weekdays") => each(&|day| render::DAYS.contains(&day)),
         ("redirect", "target") => value == "DNAT",
         ("route" | "route6", "target") => ip(value) || policy::is_network(value),
         (_, "family") => ["any", "ipv4", "ipv6"].contains(&value),

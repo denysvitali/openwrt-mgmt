@@ -475,6 +475,8 @@ message Client {
   bool blocked = 12;
   // The site does not let it reach the internet, once that is applied.
   bool paused = 30;
+  // The same, but only at certain times.
+  bool paused_at_times = 40;
 }
 
 message WifiLink {

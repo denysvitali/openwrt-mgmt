@@ -5,7 +5,7 @@ use crate::channels::{self, Verdict};
 use crate::edits;
 use crate::exposure::Firewall;
 use crate::import;
-use crate::own::{Own, from_site, is_from_site};
+use crate::own::{Own, PAUSES, from_site, is_from_site};
 use crate::render::{
     HTTPS_ONLY, HTTPS_PORT, LOOPBACK, UNSET, band_names, band_of, is_off, is_on, is_set,
     lacks_https, original, scalar, texts, values,
@@ -92,6 +92,7 @@ pub fn review(
     };
     reviewer.wifi();
     reviewer.blocked();
+    reviewer.paused();
     reviewer.networks();
     reviewer.fixed_addresses();
     reviewer.radios();
@@ -248,51 +249,104 @@ impl<'a> Reviewer<'a> {
         self.duplicates();
     }
 
-    /// Which devices are not on this list anymore, and which are new on it. The
-    /// same ones are kept off each Wi-Fi of the site.
-    fn devices(&self, option: &str) -> [Option<String>; 2] {
-        let of = |sections: &Sections<'a>| -> BTreeSet<&'a str> {
-            let sites = sections.iter().filter(|((_, name), _)| is_from_site(name));
-            sites.flat_map(|(_, s)| values(s, option)).collect()
-        };
-        let (old, new) = (of(&self.old), of(&self.new));
+    /// What people call these devices, if there are any.
+    fn names(&self, macs: BTreeSet<&str>) -> Option<String> {
         let known: Vec<_> = (self.site.blocked.iter())
             .chain(&self.site.paused)
             .collect();
-        [&old - &new, &new - &old].map(|macs| {
-            let names: Vec<&str> = (macs.into_iter())
-                .map(|mac| match known.iter().find(|b| b.mac == mac) {
-                    Some(device) if !device.name.is_empty() => &device.name,
-                    _ => mac,
-                })
-                .collect();
-            (!names.is_empty()).then(|| match names.len() {
-                ..=4 => and(&names),
-                n => format!("{n} devices"),
+        let names: Vec<&str> = (macs.into_iter())
+            .map(|mac| match known.iter().find(|b| b.mac == mac) {
+                Some(device) if !device.name.is_empty() => &device.name,
+                _ => mac,
             })
+            .collect();
+        (!names.is_empty()).then(|| match names.len() {
+            ..=4 => and(&names),
+            n => format!("{n} devices"),
         })
     }
 
+    /// The same devices are kept off each Wi-Fi of the site.
     fn blocked(&mut self) {
-        let [gone, added] = self.devices("maclist");
+        let of = |sections: &Sections<'a>| -> BTreeSet<&'a str> {
+            let sites = sections.iter().filter(|((_, name), _)| is_from_site(name));
+            sites.flat_map(|(_, s)| values(s, "maclist")).collect()
+        };
+        let (old, new) = (of(&self.old), of(&self.new));
         // With the last Wi-Fi, there is nothing left to block.
         let has_wifi = self
             .new
             .values()
             .any(|s| s.r#type == "wifi-iface" && is_from_site(&s.name));
-        if let Some(names) = added {
+        if let Some(names) = self.names(&new - &old) {
             self.say(format!("Keeps {names} off its Wi-Fi"));
         }
-        if let Some(names) = gone.filter(|_| has_wifi) {
+        if let Some(names) = self.names(&old - &new).filter(|_| has_wifi) {
             self.say(format!("Lets {names} on its Wi-Fi again"));
         }
-        let [gone, added] = self.devices("src_mac");
-        if let Some(names) = added {
-            self.say(format!("Pauses the internet for {names}"));
+    }
+
+    fn paused(&mut self) {
+        // The times of each device, or none if it is always paused.
+        let of = |sections: &Sections<'a>| {
+            let mut pauses: BTreeMap<&'a str, BTreeSet<[&'a str; 3]>> = BTreeMap::new();
+            for ((_, name), section) in sections {
+                let kind = from_site(name).map(|(kind, _)| kind);
+                if !kind.is_some_and(|kind| kind == "p" || PAUSES.contains(&kind)) {
+                    continue;
+                }
+                let times = ["start_time", "stop_time", "weekdays"].map(|o| scalar(section, o));
+                for mac in values(section, "src_mac") {
+                    let pause = pauses.entry(mac).or_default();
+                    pause.extend((kind != Some("p")).then_some(times));
+                }
+            }
+            pauses
+        };
+        let (old, new) = (of(&self.old), of(&self.new));
+        let mut said: [BTreeSet<&str>; 4] = Default::default();
+        for mac in old.keys().chain(new.keys()) {
+            let (was, is) = (old.get(mac), new.get(mac));
+            let line = match is {
+                _ if was == is => continue,
+                Some(times) if times.is_empty() => 0,
+                Some(_) if was.is_some_and(|times| !times.is_empty()) => 2,
+                Some(_) => 1,
+                None => 3,
+            };
+            said[line].insert(mac);
         }
-        if let Some(names) = gone {
-            self.say(format!("Lets {names} reach the internet again"));
+        let has_new_times = !said[1].is_empty() || !said[2].is_empty();
+        for (line, macs) in said.into_iter().enumerate() {
+            let Some(names) = self.names(macs) else {
+                continue;
+            };
+            self.say(match line {
+                0 => format!("Pauses the internet for {names}"),
+                1 => format!("Pauses the internet for {names} at certain times"),
+                2 => format!("Changes when the internet is paused for {names}"),
+                _ => format!("Lets {names} reach the internet again"),
+            });
         }
+        if has_new_times && self.is_on_utc() {
+            self.warn(
+                "The clock of this router is on UTC, and so are the times of the pause. Choose its \
+                 time zone under System."
+                    .into(),
+            );
+        }
+    }
+
+    /// Whether nobody has chosen a time zone, now or with the new config.
+    fn is_on_utc(&self) -> bool {
+        let mut systems = edits::sections(self.router, "system").filter(|s| s.r#type == "system");
+        let own = systems.next();
+        let new = self.new.values().find(|s| s.r#type == "system");
+        let zone = match new.filter(|s| is_set(s, "timezone")) {
+            Some(new) => scalar(new, "timezone"),
+            None => own.map_or("", |own| scalar(own, "timezone")),
+        };
+        ["", "UTC", "GMT0", "UTC0"].contains(&zone)
     }
 
     /// The router's own Wi-Fi that this turns off, or on, by name.
@@ -1158,11 +1212,12 @@ mod tests {
     use crate::samples::{access_point, defaults, gateway, package, section};
     use crate::{history, render};
     use openwrt_mgmt_proto::settings::{
-        Action, BlockedDevice, Edit, Network, OwnNetwork, Port, Radio, Reservation, Security, Wifi,
-        WireGuard, WireGuardPeer,
+        Action, BlockedDevice, Edit, Hours, Network, OwnNetwork, Port, Radio, Reservation,
+        Security, Wifi, WireGuard, WireGuardPeer,
     };
     use openwrt_mgmt_proto::v1::{
-        InstalledPackage, Package, RadioChannels, System, TailscaleStatus,
+        InstalledPackage, Option as UciOption, Package, RadioChannels, System, TailscaleStatus,
+        option::Value,
     };
 
     fn site() -> SiteSettings {
@@ -1250,6 +1305,7 @@ mod tests {
             id,
             name: name.into(),
             mac: mac.into(),
+            ..Default::default()
         };
         site.blocked = vec![
             blocked(5, "phone", "02:00:00:00:00:01"),
@@ -1272,6 +1328,38 @@ mod tests {
         site.paused.clear();
         let summary = of(&site, &device, &router, &now).summary;
         assert_eq!(summary, ["Lets 02:00:00:00:00:03 reach the internet again"]);
+
+        site.paused = vec![blocked(7, "console", "02:00:00:00:00:03")];
+        site.paused[0].hours = vec![Hours {
+            days: vec![1],
+            start: 21 * 60,
+            end: 6 * 60,
+        }];
+        let review = of(&site, &device, &router, &now);
+        let line = "Pauses the internet for console at certain times";
+        assert_eq!(review.summary, [line]);
+        assert_eq!(review.warnings.len(), 1, "{:?}", review.warnings);
+        assert!(review.warnings[0].contains("UTC"));
+        let mut there = router.clone();
+        let system = Section {
+            r#type: "system".into(),
+            options: vec![UciOption {
+                name: "timezone".into(),
+                value: Some(Value::Scalar("CET-1CEST,M3.5.0,M10.5.0/3".into())),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        there.config.retain(|p| p.name != "system");
+        there.config.push(Package {
+            name: "system".into(),
+            sections: vec![system],
+        });
+        assert!(of(&site, &device, &there, &now).warnings.is_empty());
+        let now = wanted(&site, &device, &router, &now);
+        site.paused[0].hours[0].end = 7 * 60;
+        let summary = of(&site, &device, &router, &now).summary;
+        assert_eq!(summary, ["Changes when the internet is paused for console"]);
     }
 
     #[test]

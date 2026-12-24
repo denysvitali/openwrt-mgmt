@@ -195,6 +195,9 @@ const ALLOWED: &[(&str, &str, &[&str])] = &[
             "dest_ip",
             "dest_port",
             "icmp_type",
+            "start_time",
+            "stop_time",
+            "weekdays",
             "limit",
             "family",
             "target",
@@ -305,6 +308,19 @@ const ALLOWED: &[(&str, &str, &[&str])] = &[
         ],
     ),
 ];
+
+/// Agents since this version of the protocol know when a rule of the firewall counts, and
+/// keep its times right when the clocks change.
+pub const TIMES: u32 = 10;
+
+/// What makes a rule of the firewall count at certain times only.
+const TIMED: [&str; 3] = ["start_time", "stop_time", "weekdays"];
+
+pub fn has_times(packages: &[Package]) -> bool {
+    let firewall = packages.iter().filter(|p| p.name == "firewall");
+    (firewall.flat_map(|p| &p.sections))
+        .any(|s| !s.remove && s.options.iter().any(|o| TIMED.contains(&&*o.name)))
+}
 
 pub fn allowed(package: &str, kind: &str) -> Option<&'static [&'static str]> {
     let found = ALLOWED.iter().find(|(p, k, _)| *p == package && *k == kind);

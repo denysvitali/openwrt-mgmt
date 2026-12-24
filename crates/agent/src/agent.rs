@@ -1,5 +1,6 @@
 //! Connects to the server and applies what it sends.
 
+use crate::clock::Clock;
 use crate::conn::{Connection, Endpoint};
 use crate::identity::Identity;
 use crate::metrics::Collector;
@@ -60,6 +61,7 @@ pub struct Agent {
     pub upgrades: upgrade::Source,
     pub metrics: Collector,
     pub scanner: Scanner,
+    pub clock: Clock,
     pub tailscale: tailscale::Manager,
     pub packages: packages::Manager,
     pub firmware: firmware::Manager,
@@ -75,6 +77,7 @@ impl Agent {
         let mut suspected = false;
         loop {
             self.reload.retry();
+            self.clock.follow(&self.store, &self.reload);
             // Otherwise, a change that cuts the connection would never be reverted.
             if connection.is_none()
                 && let Some(Step::Verify(change)) = self.tailscale.finish()
@@ -146,6 +149,7 @@ impl Agent {
                 connection.send(self.status(None))?;
             }
             self.reload.retry();
+            self.clock.follow(&self.store, &self.reload);
             let step = self.upgrades.step();
             if connection.approved && step != shown {
                 shown = step;

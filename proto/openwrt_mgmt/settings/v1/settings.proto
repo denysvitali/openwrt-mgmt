@@ -29,6 +29,19 @@ message BlockedDevice {
   // Only for people. Can be empty.
   string name = 2;
   string mac = 3;
+  // When it is paused. Empty for always, and for blocked ones. Servers up to 0.6
+  // do not know this, and pause it always.
+  repeated Hours hours = 4;
+}
+
+// By the clock of the router.
+message Hours {
+  // On which it starts, from 1 for Monday to 7 for Sunday.
+  repeated uint32 days = 1;
+  // In minutes after midnight.
+  uint32 start = 2;
+  // On the next day, unless it is later than the start.
+  uint32 end = 3;
 }
 
 // Which items of a site stand for those of its blueprint.

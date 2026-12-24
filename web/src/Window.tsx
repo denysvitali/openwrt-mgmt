@@ -13,6 +13,7 @@ import {
   type Window,
   WindowSchema,
 } from "../gen/openwrt_mgmt/portal/v1/portal_pb";
+import type { Hours } from "../gen/openwrt_mgmt/settings/v1/settings_pb";
 import type { Act } from "./App";
 import * as api from "./api";
 import { dateTime } from "./format";
@@ -37,12 +38,66 @@ const clock = (minutes: number) =>
 const length = (minutes: number) =>
   minutes < 60 ? `${minutes} minutes` : `${minutes / 60} h`;
 
-const daysOf = ({ days }: Window) =>
+const daysOf = (days: number[]) =>
   days.length === 7
     ? "Every day"
     : days.map((d) => DAYS[d - 1]?.slice(0, 3)).join(", ");
 
+/** When a device is paused, for example "Mon, Tue 21:00 to 06:00". */
+export const hoursOf = ({ days, start, end }: Hours) =>
+  `${daysOf(days)} ${start === 0 && end === 0 ? "all day" : `${clock(start)} to ${clock(end)}`}`;
+
 const zoneName = (zone: string) => zone.replaceAll("_", " ");
+
+/** Some days of the week, from 1 for Monday. */
+export function Days({
+  label,
+  days,
+  onChange,
+}: {
+  label: string;
+  days: number[];
+  onChange: (days: number[]) => void;
+}) {
+  return (
+    <Checkbox.Group
+      label={label}
+      value={days.map(String)}
+      onChange={(chosen) => onChange(chosen.map(Number).sort((a, b) => a - b))}
+    >
+      <Group gap="xs" mt={6}>
+        {DAYS.map((name, i) => (
+          <Checkbox key={name} value={String(i + 1)} label={name} w={120} />
+        ))}
+      </Group>
+    </Checkbox.Group>
+  );
+}
+
+/** A time of the day, in minutes after midnight. */
+export function Time({
+  label,
+  value,
+  onChange,
+}: {
+  label: string;
+  value: number;
+  onChange: (minutes: number) => void;
+}) {
+  return (
+    <TextInput
+      type="time"
+      label={label}
+      required
+      value={clock(value)}
+      onChange={(e) => {
+        const [hours, rest] = e.target.value.split(":").map(Number);
+        if (hours !== undefined && rest !== undefined)
+          onChange(hours * 60 + rest);
+      }}
+    />
+  );
+}
 
 /** When the routers of a site may change by themselves. */
 export function WindowSection({ site, act }: { site: Site; act: Act }) {
@@ -65,7 +120,7 @@ export function WindowSection({ site, act }: { site: Site; act: Act }) {
       {window ? (
         <Facts
           facts={[
-            ["Days", daysOf(window)],
+            ["Days", daysOf(window.days)],
             [
               "Time",
               `${clock(window.start)} to ${clock((window.start + window.minutes) % DAY)}, ${zoneName(window.zone)}`,
@@ -127,30 +182,12 @@ function WindowDialog({
       onSaved={onClose}
       remove={site.window && { action: () => api.removeWindow(site.id) }}
     >
-      <Checkbox.Group
+      <Days
         label="Opens on"
-        value={days.map(String)}
-        onChange={(chosen) =>
-          change({ days: chosen.map(Number).sort((a, b) => a - b) })
-        }
-      >
-        <Group gap="xs" mt={6}>
-          {DAYS.map((name, i) => (
-            <Checkbox key={name} value={String(i + 1)} label={name} w={120} />
-          ))}
-        </Group>
-      </Checkbox.Group>
-      <TextInput
-        type="time"
-        label="At"
-        required
-        value={clock(start)}
-        onChange={(e) => {
-          const [hours, rest] = e.target.value.split(":").map(Number);
-          if (hours !== undefined && rest !== undefined)
-            change({ start: hours * 60 + rest });
-        }}
+        days={days}
+        onChange={(days) => change({ days })}
       />
+      <Time label="At" value={start} onChange={(start) => change({ start })} />
       <NativeSelect
         label="For"
         description="An update or a change that has started by then still ends."

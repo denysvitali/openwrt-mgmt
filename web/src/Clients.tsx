@@ -65,7 +65,10 @@ const FILTERS: Filter<Client>[] = [
   { label: "Cable", test: (c) => !c.wifi && !c.away },
   { label: "Away", test: (c) => c.away },
   { label: "Lost after a change", test: (c) => c.missing },
-  { label: "Paused or blocked", test: (c) => c.paused || c.blocked },
+  {
+    label: "Paused or blocked",
+    test: (c) => c.paused || c.pausedAtTimes || c.blocked,
+  },
 ];
 
 const isV4 = (address: string) => /^\d+\./.test(address);
@@ -572,7 +575,9 @@ function Details({
             ? "Blocked"
             : client.paused
               ? "Paused"
-              : "Pause or block"}
+              : client.pausedAtTimes
+                ? "Paused at times"
+                : "Pause or block"}
         </Button>
       </Group>
       {(wifi || client.away) && (

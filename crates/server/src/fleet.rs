@@ -33,6 +33,8 @@ pub const ALL_WIFI_OPTIONS: i64 = 5;
 const BLOCKING: i64 = 8;
 const NO_FEATURES: &str = "Update the agent on this router, it does not know traffic shaping and \
     WireGuard yet";
+const NO_TIMES: &str =
+    "Update the agent on this router, it cannot pause devices at certain times yet";
 const TOO_OLD: &str = "Update the agent on this router to configure it";
 const ONLY_MONITOR: &str =
     "This router only allows monitoring. Only someone on the router itself can change that.";
@@ -327,6 +329,10 @@ fn plan(
         }
         if !device.has_features() && !policy::features(&packages).is_empty() {
             return Err(NO_FEATURES.into());
+        }
+        // Without the times, it would be a pause for good.
+        if device.protocol_version < i64::from(policy::TIMES) && policy::has_times(&packages) {
+            return Err(NO_TIMES.into());
         }
         for (since, options) in [
             (ALL_WIFI_OPTIONS, &["bridge_isolate"][..]),

@@ -285,6 +285,21 @@ export function Firewall(props: TabProps) {
               when: () => false,
             },
             {
+              name: "start_time",
+              label: "From, each day",
+              when: () => false,
+            },
+            {
+              name: "stop_time",
+              label: "To, each day",
+              when: () => false,
+            },
+            {
+              name: "weekdays",
+              label: "Only on",
+              when: () => false,
+            },
+            {
               name: "limit",
               label: "At most",
               placeholder: "10/second",

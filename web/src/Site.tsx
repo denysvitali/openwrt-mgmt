@@ -44,6 +44,8 @@ import {
   Band,
   type BlockedDevice,
   BlockedDeviceSchema,
+  type Hours,
+  HoursSchema,
   type Network,
   NetworkSchema,
   type Reservation,
@@ -78,7 +80,7 @@ import {
   useLoad,
 } from "./ui";
 import { useView } from "./view";
-import { WindowSection } from "./Window";
+import { Days, hoursOf, Time, WindowSection } from "./Window";
 import { Wiring } from "./Wiring";
 
 const BANDS = [
@@ -221,7 +223,11 @@ export function Site({
                   {
                     title: "Status",
                     cell: (d) =>
-                      settings.paused.includes(d) ? "Paused" : "Blocked",
+                      settings.paused.includes(d)
+                        ? ["Paused", d.hours.map(hoursOf).join(", ")]
+                            .filter(Boolean)
+                            .join(": ")
+                        : "Blocked",
                   },
                   { title: "MAC address", plain: true, cell: (d) => d.mac },
                 ]}
@@ -1216,6 +1222,12 @@ export function ReservationForm({
   );
 }
 
+/** As many as the server takes. */
+const MAX_HOURS = 4;
+/** The nights before a school day. */
+const newHours = () =>
+  create(HoursSchema, { days: [1, 2, 3, 4, 7], start: 21 * 60, end: 6 * 60 });
+
 /** Keeps a device from the internet or the Wi-Fi. It is on one list at most. */
 export function LimitForm({
   item,
@@ -1233,6 +1245,11 @@ export function LimitForm({
   const [entry, setEntry] = useState(item);
   const set = (change: Partial<BlockedDevice>) =>
     setEntry({ ...entry, ...change });
+  const { hours } = entry;
+  const setHours = (index: number, change: Partial<Hours>) =>
+    set({
+      hours: hours.map((h, i) => (i === index ? { ...h, ...change } : h)),
+    });
   const others = (items: BlockedDevice[]) =>
     items.filter((i) => i.id !== item.id);
   const lists = {
@@ -1284,6 +1301,61 @@ export function LimitForm({
           />
         </Stack>
       </Radio.Group>
+      {!block && (
+        <Switch
+          labelPosition="left"
+          label="Only at certain times"
+          checked={hours.length > 0}
+          onChange={(e) => set({ hours: e.target.checked ? [newHours()] : [] })}
+        />
+      )}
+      {!block &&
+        hours.map((h, i) => (
+          // biome-ignore lint/suspicious/noArrayIndexKey: they have nothing else
+          <Stack key={i} gap="sm">
+            <Days
+              label="Starts on"
+              days={h.days}
+              onChange={(days) => setHours(i, { days })}
+            />
+            <Group gap="sm" grow>
+              <Time
+                label="From"
+                value={h.start}
+                onChange={(start) => setHours(i, { start })}
+              />
+              <Time
+                label={h.end > h.start ? "To" : "To, the next day"}
+                value={h.end}
+                onChange={(end) => setHours(i, { end })}
+              />
+            </Group>
+            {hours.length > 1 && (
+              <Button
+                variant="default"
+                onClick={() => set({ hours: hours.filter((o) => o !== h) })}
+              >
+                Remove these times
+              </Button>
+            )}
+          </Stack>
+        ))}
+      {!block && hours.length > 0 && (
+        <>
+          {hours.length < MAX_HOURS && (
+            <Button
+              variant="default"
+              onClick={() => set({ hours: [...hours, newHours()] })}
+            >
+              Add other times
+            </Button>
+          )}
+          <Text size="sm" c="dimmed">
+            By the clock of the router, so it needs the right time zone, under
+            System.
+          </Text>
+        </>
+      )}
       {!block && !routers.some(isGateway) && (
         <Status color="orange">
           A pause does nothing here, because no router of this site is its

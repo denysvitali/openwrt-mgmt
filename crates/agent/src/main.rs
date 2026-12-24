@@ -1,5 +1,6 @@
 mod agent;
 mod channels;
+mod clock;
 mod conn;
 mod firmware;
 mod fsops;
@@ -139,6 +140,7 @@ fn start() -> Result<(), Box<dyn Error>> {
                 upgrades,
                 metrics,
                 scanner: Default::default(),
+                clock: Default::default(),
                 tailscale,
                 packages: Default::default(),
                 firmware,

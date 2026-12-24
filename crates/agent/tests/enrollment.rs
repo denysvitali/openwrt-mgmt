@@ -14,8 +14,8 @@ use openwrt_mgmt_proto::portal::{
     RevisionState, RolloutState, SaveSiteRequest, Series, SiteDetail, Traffic,
 };
 use openwrt_mgmt_proto::settings::{
-    Action, Band, BlockedDevice, DeviceSettings, Edit, OwnNetwork, Radio, Security, SiteSettings,
-    Wifi,
+    Action, Band, BlockedDevice, DeviceSettings, Edit, Hours, OwnNetwork, Radio, Security,
+    SiteSettings, Wifi,
 };
 use openwrt_mgmt_proto::v1::{
     AccessPoint, AgentMessage, DeviceInfo, FirmwareStatus, FirmwareStep, Hello, Interface,
@@ -924,6 +924,51 @@ async fn old_agents_get_no_options_they_refuse(db: PgPool) {
             (false, "wireless.mgw1_radio0.maclist='02:00:00:00:00:01'"),
         ]
     );
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn old_agents_do_not_pause_for_good(db: PgPool) {
+    let (server, ca) = setup(db.clone()).await;
+    let dir = router_dir(&ca, WIRELESS);
+    let network = format!("{NETWORK}\nconfig interface 'wan'\n\toption proto 'dhcp'\n");
+    fs::write(dir.path().join("config/network"), network).unwrap();
+    let zone = |name| format!("config zone\n\toption name '{name}'\n\tlist network '{name}'\n\n");
+    // It must not reach the clock of this machine.
+    add_program(&dir, "hwclock", "#!/bin/sh\n");
+    let firewall = zone("lan") + &zone("wan");
+    fs::write(dir.path().join("config/firewall"), firewall).unwrap();
+    let (agent, id) = server.enroll(dir).await;
+    server
+        .change_site(|s| {
+            s.paused = vec![BlockedDevice {
+                mac: "02:00:00:00:00:01".into(),
+                hours: vec![Hours {
+                    days: vec![6, 7],
+                    start: 22 * 60,
+                    end: 23 * 60,
+                }],
+                ..Default::default()
+            }];
+        })
+        .await;
+    server.wait_for_config(id, ConfigState::Changed).await;
+    server.apply(false).await;
+    server.wait_for_config(id, ConfigState::Unspecified).await;
+    let firewall = agent.config("firewall");
+    assert!(
+        firewall.contains("option start_time '22:00:00'"),
+        "{firewall}"
+    );
+    assert!(firewall.contains("option weekdays 'Saturday Sunday'"));
+
+    let _dir = agent.stop();
+    server.wait_for_device("offline", false, true).await;
+    sqlx::query("UPDATE device SET protocol_version = 9")
+        .execute(&db)
+        .await
+        .unwrap();
+    let blocked = server.wait_for_config(id, ConfigState::Blocked).await;
+    assert!(blocked.config_message.contains("Update the agent"));
 }
 
 const FIREWALL: &str = "config defaults\n\toption input 'REJECT'\n\nconfig rule\n\toption name 'Allow-Ping'\n\toption src 'wan'\n\toption target 'ACCEPT'\n\toption extra 'x'\n";
