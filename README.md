@@ -147,6 +147,9 @@ state, also to the one before the first change. Only passwords cannot come back,
 A change reaches one router first. The others wait until at least half of the devices that were on its Wi-Fi are back, or until you press
 "Continue". If you could lock yourself out, let the change go back by itself when you apply it: it only stays if you press "Keep" in time.
 
+A change can also start later: at a time, or in the window of the site, which is under its settings. Agents then only update in that window too.
+Set up notifications for this, as they say if something goes wrong at night, or if you have to press "Keep".
+
 If a router is broken, add the new one like any other, and approve it. On its page, "Replace a broken router" gives it the site, role, networks, radio
 settings and changes of the old one, and says what does not fit. "Move to another site" is there too. Both change the router only once you review and
 apply that. The old router stays under "Replaced routers" of the site, with its history. If you repaired it, remove it there, and add it again.

@@ -691,6 +691,7 @@ impl Server {
             let request = ApplyRequest {
                 items: items.collect(),
                 undo_minutes,
+                ..Default::default()
             };
             let response = self.send(Method::POST, "/api/apply", request).await;
             if response.status() == StatusCode::NO_CONTENT {

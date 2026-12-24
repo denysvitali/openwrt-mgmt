@@ -328,6 +328,8 @@ fn things(site: &str, device: &str) -> Vec<(Method, String)> {
         (Method::DELETE, format!("{site}/auto-update")),
         (Method::PUT, format!("{site}/rolling-updates")),
         (Method::DELETE, format!("{site}/rolling-updates")),
+        (Method::PUT, format!("{site}/window")),
+        (Method::DELETE, format!("{site}/window")),
         (Method::GET, device.into()),
         (Method::DELETE, device.into()),
         (Method::POST, format!("{device}/approve")),
@@ -356,6 +358,7 @@ fn things(site: &str, device: &str) -> Vec<(Method, String)> {
         (Method::POST, format!("{device}/log")),
         (Method::POST, format!("{device}/openwrt")),
         (Method::POST, format!("{device}/openwrt/install")),
+        (Method::POST, format!("{device}/revisions/1/start")),
         (Method::POST, format!("{device}/revisions/1/continue")),
         (Method::POST, format!("{device}/revisions/1/keep")),
         (Method::POST, format!("{device}/revisions/1/undo")),
@@ -551,7 +554,8 @@ async fn every_change_leaves_an_event_in_its_org(db: PgPool) {
     use openwrt_mgmt_proto::portal::{
         AddBlueprintRequest, AddSiteRequest, ApplyRequest, CopySettingsRequest,
         CreateApiKeyRequest, FollowRequest, ImportRequest, JoinBlueprintRequest, Preview,
-        RestoreRequest, SaveOrgRequest, SaveSiteRequest, SaveWebhookRequest, apply_request::Item,
+        RestoreRequest, SaveOrgRequest, SaveSiteRequest, SaveWebhookRequest, Window,
+        apply_request::Item,
     };
     use openwrt_mgmt_proto::settings::{DeviceSettings, SiteSettings, WebhookFormat};
     use openwrt_mgmt_proto::v1::{Option as UciOption, Report, Section, option::Value};
@@ -834,10 +838,52 @@ async fn every_change_leaves_an_event_in_its_org(db: PgPool) {
         overwrite: false,
     };
     assert_eq!(preview.changes[0].problem, "");
+    let window = Window {
+        days: vec![1, 7],
+        start: 120,
+        minutes: 60,
+        zone: "Europe/Zurich".into(),
+    };
+    let path_of = path(&site, "window");
+    let save = window.encode_to_vec();
+    ann(put(), &path_of, save, EventKind::WindowSaved).await;
+    let overview = server.send(Method::GET, "/api/overview", &boss, ours, ());
+    let overview: Overview = decode(overview.await).await;
+    let home = overview.sites.iter().find(|s| s.id == site_id).unwrap();
+    assert_eq!(home.window, Some(window));
+    assert!(home.window_opens.is_some());
+    let later = ApplyRequest {
+        items: vec![item.clone()],
+        in_window: true,
+        ..Default::default()
+    };
+    let later = later.encode_to_vec();
+    ann(post(), "/api/apply", later, EventKind::ConfigPlanned).await;
+    let remove = server.send(Method::DELETE, &path_of, &boss, ours, ()).await;
+    assert_eq!(remove.status(), StatusCode::BAD_REQUEST, "it waits for it");
+    let start = path(&device, "revisions/1/start");
+    ann(post(), &start, none(), EventKind::ConfigStarted).await;
+    let again = server.send(Method::POST, &start, &boss, ours, ()).await;
+    assert_eq!(again.status(), StatusCode::BAD_REQUEST);
+    ann(delete(), &path_of, none(), EventKind::WindowRemoved).await;
+    // As if it never was.
+    sqlx::raw_sql("DELETE FROM revision; DELETE FROM rollout")
+        .execute(&db)
+        .await
+        .unwrap();
     let apply = ApplyRequest {
         items: vec![item],
         ..Default::default()
     };
+    for (starts_at, in_window) in [(None, true), (Some(1), false), (Some(i64::MAX), false)] {
+        let wrong = ApplyRequest {
+            starts_at,
+            in_window,
+            ..apply.clone()
+        };
+        let wrong = server.send(Method::POST, "/api/apply", &boss, ours, wrong);
+        assert_eq!(wrong.await.status(), StatusCode::BAD_REQUEST);
+    }
     ann(
         post(),
         "/api/apply",

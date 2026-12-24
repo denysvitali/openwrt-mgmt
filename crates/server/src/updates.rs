@@ -8,10 +8,12 @@
 //! follow once any of its routers has sent a report with that version, and none
 //! does after the update had to be undone on one of them, or while one that was
 //! told to update has not been seen since. Orgs do not affect each other, or a hostile
-//! router could hold up all of them.
+//! router could hold up all of them. If a site has a window, its routers only start
+//! while that is open.
 
 use crate::App;
 use crate::events::{self, About};
+use crate::window::IN_WINDOW;
 use openwrt_mgmt_proto::parse_version;
 use openwrt_mgmt_proto::portal::{AgentUpdate, AgentUpdateStep, EventKind};
 use openwrt_mgmt_proto::v1::{Upgrade, UpgradeFailure, UpgradeStep, server_message::Body};
@@ -149,7 +151,7 @@ pub async fn next(app: &App, device: i64) -> Result<Option<Body>, Error> {
          update_failed = '', update_error = '' FROM site
          WHERE device.id = $1 AND site.id = site_id
          AND NOT EXISTS (SELECT FROM revision WHERE device_id = $1 AND state = 'sent')
-         AND (update_requested OR (auto_update
+         AND (update_requested OR (auto_update AND {IN_WINDOW}
              AND (update_sent <> $2 OR update_sent_at < now() - interval '1 hour'
                  OR (update_error <> '' AND update_sent_at < now() - interval '10 minutes'))
              AND NOT EXISTS (SELECT FROM device o WHERE o.org_id = device.org_id AND o.approved AND o.update_failed = $2)
@@ -258,4 +260,31 @@ pub async fn states(app: &App, org: Option<i64>) -> Result<HashMap<i64, Update>,
         (row.id, update)
     };
     Ok(rows.into_iter().map(update).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::samples::app_with_router;
+
+    #[sqlx::test]
+    async fn agents_only_update_in_the_window_of_their_site(db: sqlx::PgPool) {
+        let (app, device) = app_with_router(&db).await;
+        let run = async |sql: &'static str| {
+            sqlx::raw_sql(sql).execute(&db).await.unwrap();
+        };
+        let told = async || next(&app, device).await.unwrap().is_some();
+        run("UPDATE device SET agent_version = '0.1.0', protocol_version = 8").await;
+        run("UPDATE site SET window_days = 127, window_minutes = 30, window_zone = 'UTC',
+            window_start = (extract(epoch FROM now() AT TIME ZONE 'UTC')::bigint / 60 + 120) % 1440")
+            .await;
+        assert!(!told().await);
+        // An admin decides otherwise.
+        request(&app, device, "ann").await.unwrap();
+        assert!(told().await);
+        run("UPDATE device SET update_sent = ''").await;
+        assert!(!told().await);
+        run("UPDATE site SET window_start = 0, window_minutes = 1440").await;
+        assert!(told().await);
+    }
 }

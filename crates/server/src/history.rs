@@ -6,6 +6,7 @@
 
 use crate::auth::{Access, DeviceId};
 use crate::config::{diff, load_device, open_site};
+use crate::fleet::Start;
 use crate::fleet::{self, Change};
 use crate::http::{Body, Error, Proto, Result, missing, refuse};
 use crate::render::{original, scalar};
@@ -102,7 +103,7 @@ pub async fn restore(
 ) -> Result<StatusCode> {
     rollout::check_decided(&app, access.org, &[id]).await?;
     let change = change_to(&app, id, number, request.overwrite).await?;
-    fleet::roll_out(&app, vec![change], &access.actor.name, None)
+    fleet::roll_out(&app, vec![change], &access.actor.name, None, Start::Now)
         .await
         .map_err(Error::Internal)?;
     Ok(StatusCode::NO_CONTENT)

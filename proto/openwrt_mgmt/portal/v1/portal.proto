@@ -214,6 +214,24 @@ message Site {
   bool rolling_updates = 4;
   // 0 without one.
   int64 blueprint_id = 5;
+  // Unset if its routers may change at any time.
+  Window window = 6;
+  // Unix time. When it opened, or else opens next. Unset without one, or if this
+  // server does not know its time zone, so that it never opens.
+  optional int64 window_opens = 7;
+}
+
+// PUT /api/sites/{id}/window, DELETE removes it. When the agents of a site may
+// update by themselves, and when changes start that were applied for it.
+message Window {
+  // From 1 for Monday to 7 for Sunday.
+  repeated uint32 days = 1;
+  // Minutes after midnight there.
+  uint32 start = 2;
+  // How long it is open, from half an hour to 12 hours.
+  uint32 minutes = 3;
+  // Such as "Europe/Zurich".
+  string zone = 4;
 }
 
 message Device {
@@ -288,6 +306,13 @@ message Rollout {
   optional uint32 seconds_left = 4;
   // Why it cannot go back.
   string problem = 5;
+  // Unix time. When it starts, for ROLLOUT_STATE_PLANNED. Unset if the window
+  // never opens.
+  optional int64 starts_at = 6;
+  // Each router gets it in the window of its site.
+  bool in_window = 7;
+  // It started by itself, so whoever applied it may not be there to keep it.
+  bool planned = 8;
 }
 
 enum RolloutState {
@@ -300,6 +325,10 @@ enum RolloutState {
   ROLLOUT_STATE_TRIAL = 3;
   ROLLOUT_STATE_UNDOING = 4;
   ROLLOUT_STATE_STUCK = 5;
+  // The router waits until it starts. POST
+  // /api/devices/{id}/revisions/{number}/start does that now, and
+  // /api/devices/{id}/cancel drops it.
+  ROLLOUT_STATE_PLANNED = 6;
 }
 
 message Opening {
@@ -395,6 +424,8 @@ enum ConfigState {
   CONFIG_STATE_FAILED = 4;
   // The settings do not fit this router.
   CONFIG_STATE_BLOCKED = 5;
+  // Waits for the time it was applied for.
+  CONFIG_STATE_PLANNED = 6;
 }
 
 // GET /api/clients: the devices on the networks of all sites, as the routers
@@ -584,6 +615,10 @@ message ApplyRequest {
   // Goes back unless someone keeps it within this time, from 5 minutes to a day.
   // 0 for never.
   uint32 undo_minutes = 2;
+  // Unix time, within the next 30 days. Starts at once without it.
+  optional int64 starts_at = 3;
+  // Or each router gets it in the window of its site.
+  bool in_window = 4;
 
   message Item {
     int64 device_id = 1;
@@ -662,6 +697,7 @@ enum RevisionState {
   REVISION_STATE_FAILED = 4;
   REVISION_STATE_CANCELLED = 5;
   REVISION_STATE_SUPERSEDED = 6;
+  REVISION_STATE_PLANNED = 7;
 }
 
 // PUT /api/devices/{id}/settings takes DeviceSettings.
@@ -850,6 +886,10 @@ enum EventKind {
   EVENT_KIND_RESTART_REQUESTED = 19;
   // Someone took the device in the detail off its Wi-Fi.
   EVENT_KIND_CLIENT_DISCONNECTED = 20;
+  // Someone applied the revision in the detail for later.
+  EVENT_KIND_CONFIG_PLANNED = 21;
+  // Someone had it start before that.
+  EVENT_KIND_CONFIG_STARTED = 22;
   // Someone had it look for a newer version of OpenWrt.
   EVENT_KIND_OPENWRT_CHECKED = 24;
   // With the version.
@@ -879,6 +919,8 @@ enum EventKind {
   EVENT_KIND_BLUEPRINT_LEFT = 40;
   // Took over from it what the site had changed or left out.
   EVENT_KIND_BLUEPRINT_FOLLOWED = 41;
+  EVENT_KIND_WINDOW_SAVED = 42;
+  EVENT_KIND_WINDOW_REMOVED = 43;
 
   // About a blueprint. The detail says how many sites have it.
   EVENT_KIND_BLUEPRINT_ADDED = 50;

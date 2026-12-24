@@ -10,7 +10,7 @@ use crate::device::Event;
 use crate::events::{self, About};
 use crate::own::Own;
 use crate::vault::Vault;
-use crate::{awaited, edits, firmware, render, rollout, updates};
+use crate::{awaited, edits, firmware, render, rollout, updates, window};
 use openwrt_mgmt_proto::Message;
 use openwrt_mgmt_proto::portal::EventKind;
 use openwrt_mgmt_proto::settings::{DeviceSettings, SiteSettings};
@@ -182,7 +182,7 @@ pub fn select(with_configs: bool) -> String {
          LEFT JOIN LATERAL (SELECT state, reason FROM revision
              WHERE device_id = device.id ORDER BY number DESC LIMIT 1) last ON true
          LEFT JOIN LATERAL (SELECT number, config FROM revision
-             WHERE device_id = device.id AND state IN ('queued', 'sent', 'applied')
+             WHERE device_id = device.id AND state IN ('planned', 'queued', 'sent', 'applied')
              ORDER BY number DESC LIMIT 1) live ON true
          LEFT JOIN LATERAL (SELECT number, config FROM revision
              WHERE device_id = device.id AND state = 'applied'
@@ -372,6 +372,16 @@ pub struct Change {
     pub overwrite: bool,
 }
 
+/// When a change begins.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Start {
+    Now,
+    /// Unix time.
+    At(i64),
+    /// Each router while the window of its site is open.
+    InWindow,
+}
+
 /// Queues one revision per router and starts with the first. They go back after
 /// `undo_minutes` unless someone keeps them.
 pub async fn roll_out(
@@ -379,14 +389,21 @@ pub async fn roll_out(
     mut changes: Vec<Change>,
     author: &str,
     undo_minutes: Option<i32>,
+    start: Start,
 ) -> Result<(), Error> {
     let vault = app.0.vault.as_ref().ok_or(NO_KEY)?;
+    let opens = match start {
+        Start::InWindow => window::next(&app.0.db, &changes).await?,
+        _ => HashMap::new(),
+    };
     // An offline router in front would hold up the others, and one without
-    // clients could not show whether they are locked out.
+    // clients could not show whether they are locked out. So would one whose
+    // window opens later.
     changes.sort_by_cached_key(|c| {
         let report = app.0.online.report(c.device);
         let has_clients = report.is_some_and(|r| awaited::has_wifi_clients(&r));
-        (!app.0.online.contains(c.device), !has_clients)
+        let opens = opens.get(&c.device);
+        (opens, !app.0.online.contains(c.device), !has_clients)
     });
     let mut tx = app.0.db.begin().await?;
     let rollout: i64 = sqlx::query_scalar("SELECT nextval('rollout_id')")
@@ -400,15 +417,22 @@ pub async fn roll_out(
         .execute(&mut *tx)
         .await?;
     release(&mut tx, &ids, "The first router got another change").await?;
-    if changes.len() > 1 || undo_minutes.is_some() {
+    let planned = start != Start::Now;
+    if changes.len() > 1 || undo_minutes.is_some() || planned {
+        let at = match start {
+            Start::At(at) => Some(at as f64),
+            _ => None,
+        };
         sqlx::query(
-            "INSERT INTO rollout (id, org_id, held, undo_minutes)
-             SELECT $1, org_id, $2, $3 FROM device WHERE id = $4",
+            "INSERT INTO rollout (id, org_id, held, undo_minutes, starts_at, in_window)
+             SELECT $1, org_id, $2, $3, to_timestamp($5), $6 FROM device WHERE id = $4",
         )
         .bind(rollout)
         .bind(changes.len() > 1)
         .bind(undo_minutes)
         .bind(ids[0])
+        .bind(at)
+        .bind(start == Start::InWindow)
         .execute(&mut *tx)
         .await?;
     }
@@ -425,15 +449,16 @@ pub async fn roll_out(
         .await?;
         let number = number.ok_or("a router was removed in the meantime")?;
         sqlx::query(
-            "UPDATE revision SET state = 'superseded' WHERE device_id = $1 AND state = 'queued'",
+            "UPDATE revision SET state = 'superseded'
+             WHERE device_id = $1 AND state IN ('planned', 'queued')",
         )
         .bind(change.device)
         .execute(&mut *tx)
         .await?;
         sqlx::query(
             "INSERT INTO revision (org_id, device_id, number, rollout, first, overwrite, config,
-             replaced, author)
-             SELECT org_id, id, $2, $3, $4, $5, $6, $7, $8 FROM device WHERE id = $1",
+             replaced, author, state)
+             SELECT org_id, id, $2, $3, $4, $5, $6, $7, $8, $9 FROM device WHERE id = $1",
         )
         .bind(change.device)
         .bind(number)
@@ -443,13 +468,17 @@ pub async fn roll_out(
         .bind(vault.seal(&revision_place(change.device, number), &change.config))
         .bind(vault.seal(&replaced_place(change.device, number), &change.replaced))
         .bind(author)
+        .bind(if planned { "planned" } else { "queued" })
         .execute(&mut *tx)
         .await?;
         let what = format!("Revision {number}");
         events::record(
             &mut tx,
             About::Device(change.device),
-            EventKind::ConfigApplied,
+            match planned {
+                true => EventKind::ConfigPlanned,
+                false => EventKind::ConfigApplied,
+            },
             // Only people have done something.
             if author == rollout::NOBODY {
                 ""
@@ -488,7 +517,7 @@ pub async fn release(
              AND id IN (SELECT rollout FROM revision WHERE first AND device_id = ANY($1))
              RETURNING id)
          UPDATE revision SET state = 'cancelled', reason = $2
-         WHERE state = 'queued' AND rollout IN (SELECT id FROM ended)",
+         WHERE state IN ('planned', 'queued') AND rollout IN (SELECT id FROM ended)",
     )
     .bind(devices)
     .bind(reason)
@@ -502,8 +531,9 @@ pub async fn release(
 pub async fn drop_orphans(db: impl sqlx::PgExecutor<'_>) -> Result<(), sqlx::Error> {
     sqlx::query(
         "UPDATE revision r SET state = 'cancelled', reason = 'The first router did not get it'
-         WHERE state = 'queued' AND NOT EXISTS (SELECT FROM revision f
-             WHERE f.rollout = r.rollout AND f.first AND f.state IN ('queued', 'sent', 'applied'))",
+         WHERE state IN ('planned', 'queued') AND NOT EXISTS (SELECT FROM revision f
+             WHERE f.rollout = r.rollout AND f.first
+             AND f.state IN ('planned', 'queued', 'sent', 'applied'))",
     )
     .execute(db)
     .await?;
@@ -566,7 +596,7 @@ pub async fn react(app: &App, device: i64, status: &Status) -> Result<Option<Bod
         // gets no confirmation and goes back.
         sqlx::query(
             "UPDATE revision SET state = 'cancelled', reason = 'It failed on another router'
-             WHERE rollout = $1 AND state IN ('queued', 'sent')",
+             WHERE rollout = $1 AND state IN ('planned', 'queued', 'sent')",
         )
         .bind(rollout)
         .execute(&mut *tx)
@@ -576,7 +606,7 @@ pub async fn react(app: &App, device: i64, status: &Status) -> Result<Option<Bod
     // from a backup, and what it has under that number may be something else.
     let stuck = sqlx::query(
         "UPDATE revision SET state = 'superseded' WHERE device_id = $1
-         AND (state = 'queued' AND number <= $2 OR state = 'sent' AND number < $2)",
+         AND (state IN ('planned', 'queued') AND number <= $2 OR state = 'sent' AND number < $2)",
     )
     .bind(device)
     .bind(applied.max(failed))

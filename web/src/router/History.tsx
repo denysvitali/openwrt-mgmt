@@ -24,6 +24,7 @@ import type { TabProps } from "./Edit";
 
 const STATES: Record<RevisionState, [string, string]> = {
   [RevisionState.UNSPECIFIED]: ["gray", "Unknown"],
+  [RevisionState.PLANNED]: ["gray", "Planned"],
   [RevisionState.QUEUED]: ["gray", "Waiting"],
   [RevisionState.SENT]: ["blue", "Applying…"],
   // The one in use is green.

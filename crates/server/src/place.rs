@@ -124,7 +124,7 @@ async fn replace_by(app: &App, org: i64, actor: &str, id: i64, old: i64) -> Resu
     let name = name.ok_or_else(|| missing("router"))?;
     for query in [
         "UPDATE revision SET state = 'cancelled', reason = 'Another router took its place'
-         WHERE device_id = $1 AND state IN ('queued', 'sent')",
+         WHERE device_id = $1 AND state IN ('planned', 'queued', 'sent')",
         "UPDATE outage SET ended_at = now() WHERE device_id = $1 AND ended_at IS NULL",
         "DELETE FROM awaited_client WHERE device_id = $1",
     ] {
@@ -235,7 +235,8 @@ async fn prepare(db: &mut sqlx::PgConnection, id: i64, leaves: bool) -> Result<(
         return Err(refuse("Approve this router first"));
     }
     let busy: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT FROM revision WHERE device_id = $1 AND state IN ('queued', 'sent'))",
+        "SELECT EXISTS (SELECT FROM revision WHERE device_id = $1
+             AND state IN ('planned', 'queued', 'sent'))",
     )
     .bind(id)
     .fetch_one(&mut *db)

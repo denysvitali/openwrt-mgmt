@@ -191,6 +191,8 @@ mod tests {
             "device.public_key",
             "device.settings",
             "enrollment_token.sha256",
+            "refused_key.public_key",
+            "refused_key.token",
             "session.sha256",
         ];
         assert_eq!(found, others);

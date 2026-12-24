@@ -3,7 +3,7 @@
 use crate::auth::{Access, DeviceId, SiteId};
 use crate::device::Event;
 use crate::events::{self, About};
-use crate::fleet::{self, Change, Plan};
+use crate::fleet::{self, Change, Plan, Start};
 use crate::http::{Body, Error, Proto, Result, missing, refuse};
 use crate::orgs::check_name;
 use crate::own::Own;
@@ -11,7 +11,8 @@ use crate::review::{review, room_for_tailscale};
 use crate::telemetry::Subject;
 use crate::vault::Vault;
 use crate::{
-    App, blueprint, channels, edits, firmware, history, import, render, rollout, telemetry, updates,
+    App, blueprint, channels, edits, firmware, history, import, render, rollout, telemetry,
+    updates, window,
 };
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
@@ -75,6 +76,10 @@ pub fn routes() -> Router<App> {
         .route(
             "/api/devices/{id}/revisions/{number}/restore",
             post(history::restore),
+        )
+        .route(
+            "/api/devices/{id}/revisions/{number}/start",
+            post(rollout::start),
         )
         .route(
             "/api/devices/{id}/revisions/{number}/continue",
@@ -228,6 +233,8 @@ pub fn state(plan: &Plan) -> (ConfigState, String) {
     let reason = plan.device.last_reason.clone().unwrap_or_default();
     match (plan.device.last_state.as_deref(), &plan.wanted) {
         _ if !plan.device.approved => Default::default(),
+        // That takes days, and someone may have saved something else meanwhile.
+        (Some("planned"), _) if !plan.changed => (ConfigState::Planned, String::new()),
         (Some("queued"), _) => (ConfigState::Queued, String::new()),
         (Some("sent"), _) => (ConfigState::Sent, String::new()),
         (_, Err(problem)) => (ConfigState::Blocked, problem.clone()),
@@ -295,6 +302,10 @@ pub async fn preview_of(app: &App, ids: &[i64]) -> Result<Proto<Preview>> {
                                     a backup was restored. More may change than what is shown here.";
                         change.warnings.push(note.into());
                     }
+                    if plan.device.last_state.as_deref() == Some("planned") {
+                        let note = "Another change is planned for this router, and this replaces it.";
+                        change.warnings.push(note.into());
+                    }
                     if wanted.tailscale.is_some() {
                         let note = room_for_tailscale(&now);
                         change
@@ -333,6 +344,15 @@ async fn apply(
     if undo_minutes.is_some_and(|m| !rollout::UNDO_MINUTES.contains(&m)) {
         return Err(refuse("Changes can go back after 5 minutes to a day"));
     }
+    let start = match (request.starts_at, request.in_window) {
+        (None, false) => Start::Now,
+        (Some(at), false) => {
+            rollout::check_time(at)?;
+            Start::At(at)
+        }
+        (None, true) => Start::InWindow,
+        (Some(_), true) => return Err(refuse("Choose either a time or the window")),
+    };
     let mut plans: HashMap<i64, Plan> = (fleet::plans(&app, Some(access.org), None)
         .await?
         .into_iter())
@@ -363,8 +383,11 @@ async fn apply(
     }
     let devices: Vec<i64> = changes.iter().map(|c| c.device).collect();
     rollout::check_decided(&app, access.org, &devices).await?;
+    if start == Start::InWindow {
+        window::check(&app, &devices).await?;
+    }
     let undo_minutes = undo_minutes.map(|m| m as i32);
-    fleet::roll_out(&app, changes, &access.actor.name, undo_minutes)
+    fleet::roll_out(&app, changes, &access.actor.name, undo_minutes, start)
         .await
         .map_err(Error::Internal)?;
     Ok(StatusCode::NO_CONTENT)
@@ -451,6 +474,7 @@ async fn device(
     let revision = |row: RevisionRow| Revision {
         number: row.number,
         state: match row.state.as_str() {
+            "planned" => RevisionState::Planned,
             "queued" => RevisionState::Queued,
             "sent" => RevisionState::Sent,
             "applied" => RevisionState::Applied,
@@ -542,7 +566,7 @@ async fn cancel(
     // Without a confirmation, a router that has it live already goes back.
     let cancelled = sqlx::query(
         "UPDATE revision SET state = 'cancelled'
-         WHERE device_id = $1 AND state IN ('queued', 'sent')",
+         WHERE device_id = $1 AND state IN ('planned', 'queued', 'sent')",
     )
     .bind(id)
     .execute(&mut *tx)

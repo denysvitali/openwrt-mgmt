@@ -10,6 +10,7 @@ import {
 import {
   IconAlertTriangle,
   IconCheck,
+  IconClock,
   IconGitCompare,
   IconHistory,
 } from "@tabler/icons-react";
@@ -21,7 +22,7 @@ import {
 } from "../gen/openwrt_mgmt/portal/v1/portal_pb";
 import type { Act } from "./App";
 import * as api from "./api";
-import { duration } from "./format";
+import { dateTime, duration } from "./format";
 import { ErrorNotice, nameOf, useAction } from "./ui";
 
 const routers = (count: number) =>
@@ -151,6 +152,8 @@ export function Undecided({
   const { rollout } = device;
   if (!rollout) return null;
   const { state, revision, secondsLeft, problem } = rollout;
+  if (state === RolloutState.PLANNED)
+    return <Planned device={device} devices={devices} act={act} />;
   const first = devices.find((d) => d.id === rollout.first);
   const name = first ? nameOf(first) : "the first router";
   const decide = (what: "continue" | "keep" | "undo") =>
@@ -194,6 +197,7 @@ export function Undecided({
       `${nameOf(device)} still has the last change`,
       problem,
     ],
+    [RolloutState.PLANNED]: ["", "", ""],
   }[state];
   return (
     <Alert
@@ -233,6 +237,73 @@ export function Undecided({
             </Button>
           </Group>
         )}
+      </Group>
+      {error && <ErrorNotice>{error}</ErrorNotice>}
+    </Alert>
+  );
+}
+
+/** A change that was applied for later. */
+function Planned({
+  device,
+  devices,
+  act,
+}: {
+  device: Device;
+  devices: Device[];
+  act: Act;
+}) {
+  const { busy, error, run } = useAction();
+  const { rollout } = device;
+  if (!rollout) return null;
+  const { first, revision, startsAt, inWindow } = rollout;
+  const all = devices.filter(
+    (d) =>
+      d.rollout?.state === RolloutState.PLANNED && d.rollout.first === first,
+  );
+  const now = startsAt !== undefined && Number(startsAt) * 1000 <= Date.now();
+  const when =
+    startsAt === undefined
+      ? "without a time, as the server does not know the time zone of the site"
+      : now
+        ? "to start in a moment"
+        : `for ${dateTime(startsAt)}`;
+  // Without the first one, the others are cancelled too.
+  const cancel = async () => {
+    const drops = all.filter((d) => d.id === first);
+    for (const { id } of drops.length > 0 ? drops : all) await api.cancel(id);
+  };
+  return (
+    <Alert
+      color="blue"
+      icon={<IconClock size={20} />}
+      title={`Changes for ${routers(all.length)} are planned ${when}`}
+      role="status"
+    >
+      <Group justify="space-between" gap="sm">
+        <Text size="sm" flex="1 1 240px">
+          {inWindow
+            ? "Each router gets them while the window of its site is open. One that is offline then waits for the next time."
+            : "A router that is offline then gets them once it is back."}
+          {all.length > 1 && " One goes first."}
+        </Text>
+        <Group gap="xs" className="edits">
+          <Button
+            variant="default"
+            disabled={busy}
+            onClick={() => run(() => act(cancel))}
+          >
+            Cancel
+          </Button>
+          <Button
+            loading={busy}
+            onClick={() =>
+              run(() => act(() => api.decide(device.id, revision, "start")))
+            }
+          >
+            Start now
+          </Button>
+        </Group>
       </Group>
       {error && <ErrorNotice>{error}</ErrorNotice>}
     </Alert>

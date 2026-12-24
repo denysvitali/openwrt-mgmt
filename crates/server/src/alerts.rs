@@ -125,7 +125,7 @@ impl Kind {
             (Self::RolloutWaits, false) => (
                 "Decision needed",
                 "The last change of {} needs a decision: devices did not come back to the Wi-Fi, \
-                 or it cannot go back."
+                 it goes back unless someone keeps it, or it cannot go back."
                     .into(),
             ),
             (Self::RolloutWaits, true) => (

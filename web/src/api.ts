@@ -47,6 +47,7 @@ import {
   SiteDetailSchema,
   TrafficSchema,
   WebhookSchema,
+  WindowSchema,
 } from "../gen/openwrt_mgmt/portal/v1/portal_pb";
 import {
   DeviceSettingsSchema,
@@ -215,13 +216,15 @@ export const preview = async (of: string) =>
 export const apply = (
   items: { deviceId: bigint; digest: Uint8Array; overwrite: boolean }[],
   undoMinutes: number,
+  /** At once without a time in Unix time, or the window of each site. */
+  start: { startsAt?: bigint; inWindow?: boolean },
 ) =>
   send(
     "POST",
     "apply",
     toBinary(
       ApplyRequestSchema,
-      create(ApplyRequestSchema, { items, undoMinutes }),
+      create(ApplyRequestSchema, { items, undoMinutes, ...start }),
     ),
   );
 
@@ -256,7 +259,7 @@ export const cancel = (device: bigint) =>
 export const decide = (
   device: bigint,
   revision: bigint,
-  what: "continue" | "keep" | "undo",
+  what: "start" | "continue" | "keep" | "undo",
 ) => send("POST", `devices/${device}/revisions/${revision}/${what}`);
 
 /** What a router would not take along to another place, a router or a site. */
@@ -325,6 +328,14 @@ export const setAutoUpdate = (site: bigint, on: boolean) =>
 
 export const setRollingUpdates = (site: bigint, on: boolean) =>
   send(on ? "PUT" : "DELETE", `sites/${site}/rolling-updates`);
+
+export const saveWindow = (
+  site: bigint,
+  window: MessageShape<typeof WindowSchema>,
+) => send("PUT", `sites/${site}/window`, toBinary(WindowSchema, window));
+
+export const removeWindow = (site: bigint) =>
+  send("DELETE", `sites/${site}/window`);
 
 export const metrics = async (device: bigint, hours: number) =>
   read(MetricsSchema, await send("GET", `devices/${device}/metrics/${hours}`));

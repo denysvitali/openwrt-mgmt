@@ -74,6 +74,7 @@ import {
   useLoad,
 } from "./ui";
 import { useView } from "./view";
+import { WindowSection } from "./Window";
 import { Wiring } from "./Wiring";
 
 const BANDS = [
@@ -286,6 +287,7 @@ export function Site({
               />
             )}
             <Updates site={site} rollingAgent={rollingAgent} act={act} />
+            <WindowSection site={site} act={act} />
           </>
         );
       default:

@@ -261,6 +261,16 @@ clients: someone has to press "Keep" within 15 minutes, an hour or a day, or all
   possible, or was edited on the router since, that is shown, with an alert. The review says before what cannot come back, such as passwords.
 - What was decided stays decided: pressing twice does nothing, and after "Keep", the history is the way back.
 
+**Later:** a change can start at a time, or in the window of each site (`window.rs`). It is made when it is applied, so what was reviewed is what
+the routers get. Until then it is `planned` and another change replaces it.
+
+- A window has days, a time and a time zone. Postgres knows when that is. It is as long as ever when the clocks change: a time that is skipped in spring
+  comes an hour later, and one that comes twice in autumn counts once.
+- Whoever does not get a change while the window is open waits for the next time. What has started still ends, and going back never waits.
+- "Continue" and "Start now" do not wait for a window, as someone is there. "Keep" does.
+- If a planned change goes back by itself, there is an alert to decide about it, as whoever planned it may be asleep.
+- An older server does not know `planned`, so after going back to one, these changes wait for an admin instead of starting at noon.
+
 A router may have another revision than the database knows, such as after restoring a backup. Then there is always something to apply, with a
 warning, and queued revisions with a number that the router has seen are dropped: it would refuse them, and has something else under that number.
 
@@ -283,7 +293,7 @@ The list of checksums can be signed with Ed25519 (`mise-tasks/sign`), which cove
 The version is part of what is signed, so an old list cannot pass for a new one. The agent insists on that once it has keys in `release-keys.txt`. There
 are none yet, and the workflows refuse to publish something that routers with keys would not take. The README says how to turn it on.
 
-Unless an admin asks for it, one router goes first. The others follow once any router has sent a report with the new version, and stay if one had to go back.
+Unless an admin asks for it, updates only start while the window of the site is open, if it has one, and one router goes first. The others follow once any router has sent a report with the new version, and stay if one had to go back.
 They also stay while a router that was told to update has not been seen since, no matter which version is next, as an outage and a dead router look
 the same. An admin can still update them one by one, or remove the router that is gone.
 

@@ -12,6 +12,7 @@ import {
   SegmentedControl,
   Stack,
   Text,
+  TextInput,
 } from "@mantine/core";
 import {
   IconAlertTriangle,
@@ -41,10 +42,12 @@ import {
   useAction,
   useLoad,
 } from "./ui";
+import { opens } from "./Window";
 
 const BADGES = {
   [ConfigState.UNSPECIFIED]: undefined,
   [ConfigState.CHANGED]: ["orange", "Changes to apply"],
+  [ConfigState.PLANNED]: ["gray", "Planned"],
   [ConfigState.QUEUED]: ["gray", "Waiting to apply"],
   [ConfigState.SENT]: ["blue", "Applying…"],
   [ConfigState.FAILED]: ["red", "Apply failed"],
@@ -81,6 +84,7 @@ const UNDO = [
   { value: "60", label: "1 hour" },
   { value: "1440", label: "24 hours" },
 ];
+type Start = "now" | "window" | "time";
 
 /** What a config means for a router, in words. The config itself on demand. */
 export function Changes({
@@ -324,6 +328,7 @@ export function Waiting({
       {reviewing && (
         <Review
           {...reviewing}
+          allSites={allSites}
           act={act}
           onClose={() => setReviewing(undefined)}
         />
@@ -337,6 +342,7 @@ function Review({
   of,
   name,
   only,
+  allSites,
   act,
   onClose,
 }: {
@@ -346,6 +352,7 @@ function Review({
   name: string;
   /** Just this router. */
   only?: bigint;
+  allSites: Site[];
   act: Act;
   onClose: () => void;
 }) {
@@ -353,6 +360,8 @@ function Review({
   const [skipped, setSkipped] = useState(new Set<bigint>());
   const [overwritten, setOverwritten] = useState(new Set<bigint>());
   const [undo, setUndo] = useState("0");
+  const [wanted, setStart] = useState<Start>("now");
+  const [at, setAt] = useState("");
   const { busy, error: failed, run } = useAction();
 
   const changes = data?.changes.filter((c) => !only || c.deviceId === only);
@@ -364,6 +373,18 @@ function Review({
   const time = UNDO.find((u) => u.value === undo && undo !== "0")?.label;
   const lost = time ? chosen.filter((c) => c.lost.length > 0) : [];
   const close = () => busy || onClose();
+  const windows = [...new Set(chosen.map((c) => c.site))].map((name) =>
+    allSites.find((s) => s.name === name),
+  );
+  const hasWindow =
+    windows.length > 0 && windows.every((s) => s?.windowOpens !== undefined);
+  const start = wanted === "window" && !hasWindow ? "now" : wanted;
+  // Nobody could look at it so soon.
+  const undos = UNDO.filter((u) => start === "now" || u.value !== "15");
+  function choose(start: Start) {
+    setStart(start);
+    if (start !== "now" && undo === "15") setUndo("60");
+  }
 
   async function apply() {
     const items = chosen.map(({ deviceId, digest }) => ({
@@ -371,7 +392,13 @@ function Review({
       digest,
       overwrite: overwritten.has(deviceId),
     }));
-    if (await run(() => act(() => api.apply(items, Number(undo))))) onClose();
+    const when = {
+      now: {},
+      window: { inWindow: true },
+      time: { startsAt: BigInt(Math.floor(Date.parse(at) / 1000) || 0) },
+    }[start];
+    if (await run(() => act(() => api.apply(items, Number(undo), when))))
+      onClose();
   }
 
   return (
@@ -411,6 +438,41 @@ function Review({
         />
       ))}
       {possible.length > 0 && (
+        <Input.Wrapper label="Start" labelElement="div">
+          <SegmentedControl
+            fullWidth
+            mt={4}
+            aria-label="Start"
+            value={start}
+            onChange={(value) => choose(value as Start)}
+            data={[
+              { value: "now", label: "Now" },
+              ...(hasWindow
+                ? [{ value: "window", label: "In the window" }]
+                : []),
+              { value: "time", label: "At a time" },
+            ]}
+          />
+          {start === "time" && (
+            <TextInput
+              type="datetime-local"
+              mt="xs"
+              label="Day and time, where you are"
+              value={at}
+              onChange={(e) => setAt(e.target.value)}
+            />
+          )}
+          {start !== "now" && (
+            <Text size="sm" mt="xs" role="status">
+              {start === "window" &&
+                `Each router gets the changes while the window of its site is open. ${windows.length === 1 ? `Next: ${opens(windows[0]?.windowOpens)}. ` : ""}`}
+              Nobody may be watching then. Consider letting them go back unless
+              someone keeps them, and set up notifications.
+            </Text>
+          )}
+        </Input.Wrapper>
+      )}
+      {possible.length > 0 && (
         <Input.Wrapper
           label="Go back unless someone presses Keep"
           labelElement="div"
@@ -421,7 +483,7 @@ function Review({
             aria-label="Go back unless someone presses Keep"
             value={undo}
             onChange={setUndo}
-            data={UNDO}
+            data={undos}
           />
           <Text size="sm" mt="xs" role="status">
             {time
@@ -451,11 +513,11 @@ function Review({
         {possible.length > 0 && (
           <Button
             loading={busy}
-            disabled={chosen.length === 0}
+            disabled={chosen.length === 0 || (start === "time" && !at)}
             onClick={apply}
             className="edits"
           >
-            Apply to {routers(chosen.length)}
+            {start === "now" ? "Apply to" : "Plan for"} {routers(chosen.length)}
           </Button>
         )}
       </Actions>

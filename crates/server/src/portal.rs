@@ -8,7 +8,7 @@ use crate::glance::{self, Glance};
 use crate::http::{self, Body, Proto, Result, refuse};
 use crate::{
     App, awaited, blueprint, cables, clients, config, firmware, hex, metrics, oidc, orgs, outages,
-    place, random, rollout, silent, updates, webhook,
+    place, random, rollout, silent, updates, webhook, window,
 };
 use axum::Extension;
 use axum::Router;
@@ -67,6 +67,7 @@ pub fn routes(app: App) -> Router<App> {
         .merge(outages::routes())
         .merge(place::routes())
         .merge(webhook::routes())
+        .merge(window::routes())
         .layer(middleware::from_fn_with_state(
             app.clone(),
             auth::require_org,
@@ -172,6 +173,7 @@ async fn overview(
     State(app): State<App>,
     Extension(access): Extension<Access>,
 ) -> Result<Proto<Overview>> {
+    let mut windows = window::of_org(&app.0.db, access.org).await?;
     let sites: Vec<(i64, String, bool, bool, Option<i64>)> = sqlx::query_as(
         "SELECT id, name, auto_update, rolling_updates, blueprint_id FROM site WHERE org_id = $1 ORDER BY name",
     )
@@ -268,12 +270,17 @@ async fn overview(
         devices: devices.into_iter().map(&mut device).collect(),
         sites: sites
             .into_iter()
-            .map(|(id, name, auto_update, rolling_updates, blueprint)| Site {
-                id,
-                name,
-                auto_update,
-                rolling_updates,
-                blueprint_id: blueprint.unwrap_or_default(),
+            .map(|(id, name, auto_update, rolling_updates, blueprint)| {
+                let (window, window_opens) = windows.remove(&id).unzip();
+                Site {
+                    id,
+                    name,
+                    auto_update,
+                    rolling_updates,
+                    blueprint_id: blueprint.unwrap_or_default(),
+                    window,
+                    window_opens: window_opens.flatten(),
+                }
             })
             .collect(),
         blueprints: (blueprints.into_iter())

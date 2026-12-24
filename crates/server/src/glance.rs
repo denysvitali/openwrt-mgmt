@@ -131,6 +131,7 @@ mod tests {
             "UPDATE device SET inventory = ''",
             "INSERT INTO revision (org_id, device_id, number, rollout, first, overwrite, config)
              SELECT org_id, id, 1, 1, true, false, '' FROM device",
+            "UPDATE revision SET state = 'planned'",
             "UPDATE revision SET state = 'sent'",
             "UPDATE revision SET state = 'failed', reason = 'x'",
             "UPDATE device SET applied_revision = 7",
