@@ -19,8 +19,6 @@ Found by reading and checked in the code, but not reproduced. Each starts with a
 - [ ] **The review does not say what a firewall change opens** (S). It shows "Adds the port forward X", without port or target, and never warns.
       Going back does not help, as the router still reaches us. Say "Lets the internet reach 192.168.1.20 on TCP 443", and warn about access
       to the router itself, a WAN zone that accepts everything, and guests who reach the LAN.
-- [ ] **"Devices cannot reach each other" promises too much** (S, agent). It only holds on one band of one router. Correct the text now, then
-      add `bridge_isolate` for the other band.
 - [ ] **Links from alerts get lost** (S). The Google login ends on the router list, and a router of another org shows the list without a word.
       Keep the target through the login, put the org into the link, and say "This router is not here".
 - [ ] **Charts hide short problems** (S). A minute without any connection is 0.6% loss in the month view. Send the highest value too, which the query

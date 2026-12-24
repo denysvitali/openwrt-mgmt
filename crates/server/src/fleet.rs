@@ -238,9 +238,14 @@ fn plan(
         if !new_agent && !(settings.edits.is_empty() && settings.tailscale.is_none()) {
             return Err("Update the agent on this router to change its own config".into());
         }
-        let packages = render::render(site, &settings, inventory, &current.packages, gateways)?;
+        let mut packages = render::render(site, &settings, inventory, &current.packages, gateways)?;
         if !new_agent && edits::needs_new_agent(&packages, None) {
             return Err(TOO_OLD.into());
+        }
+        if device.protocol_version < ALL_WIFI_OPTIONS {
+            for section in packages.iter_mut().flat_map(|p| &mut p.sections) {
+                section.options.retain(|o| o.name != "bridge_isolate");
+            }
         }
         Ok(Apply {
             packages,

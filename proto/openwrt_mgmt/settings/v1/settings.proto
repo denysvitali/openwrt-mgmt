@@ -28,7 +28,8 @@ message Wifi {
   // Id of a network below, or 0 for the router's own LAN.
   uint32 network = 6;
   bool hidden = 7;
-  // Devices on this Wi-Fi cannot reach each other.
+  // Devices on this Wi-Fi cannot reach each other, as long as they are on the
+  // same router.
   bool isolate = 8;
   bool disabled = 9;
 }

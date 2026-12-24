@@ -191,7 +191,10 @@ impl<'a> Reviewer<'a> {
             if let Some((old, new)) = both.first() {
                 self.compare(old, new);
             }
-            let parts: Vec<_> = parts.into_iter().map(wifi_option).collect();
+            let mut parts: Vec<_> = parts.into_iter().map(wifi_option).collect();
+            // Some stand for several options.
+            let mut said = BTreeSet::new();
+            parts.retain(|p| said.insert(*p));
             if !parts.is_empty() {
                 let parts = and(&parts);
                 self.say(format!("Changes the {parts} of the Wi-Fi {name}"));
@@ -643,7 +646,7 @@ fn wifi_option(name: &str) -> &str {
         "key" => "password",
         "encryption" => "security",
         "hidden" => "visibility",
-        "isolate" => "isolation",
+        "isolate" | "bridge_isolate" => "isolation",
         name => name,
     }
 }

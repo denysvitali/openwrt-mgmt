@@ -664,7 +664,9 @@ fn add_radio(
             options.push(("hidden", one(1)));
         }
         if w.isolate {
+            // Each on its band, and then from one band of the router to the other.
             options.push(("isolate", one(1)));
+            options.push(("bridge_isolate", one(1)));
         }
         let name = format!("mgw{}_{}", w.id, radio.name);
         out.add("wireless", "wifi-iface", name, options);

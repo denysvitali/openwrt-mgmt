@@ -19,6 +19,7 @@ wireless.mgw2_radio1.mode='ap'
 wireless.mgw2_radio1.network='lan'
 wireless.mgw2_radio1.ssid='Home'
 wireless.mgw4_radio1=wifi-iface
+wireless.mgw4_radio1.bridge_isolate='1'
 wireless.mgw4_radio1.device='radio1'
 wireless.mgw4_radio1.encryption='sae-mixed'
 wireless.mgw4_radio1.isolate='1'

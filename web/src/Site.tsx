@@ -579,7 +579,8 @@ function WifiForm({ item, ...props }: FormProps & { item: Wifi }) {
       />
       <Switch
         labelPosition="left"
-        label="Devices cannot reach each other"
+        label="Separate the devices"
+        description="They cannot reach each other on the Wi-Fi of the same router. On another router or a cable, they still can."
         checked={wifi.isolate}
         onChange={(e) => set({ isolate: e.target.checked })}
       />

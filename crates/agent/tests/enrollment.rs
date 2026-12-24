@@ -605,6 +605,20 @@ impl Server {
         assert_eq!(stale.status(), StatusCode::BAD_REQUEST);
     }
 
+    async fn change_wifi(&self, change: impl FnOnce(&mut Wifi)) {
+        let site = self.overview().await.sites[0].id;
+        let path = format!("/api/sites/{site}");
+        let detail: SiteDetail = decode(self.send(Method::GET, &path, ()).await).await;
+        let mut settings = detail.settings.unwrap();
+        change(&mut settings.wifi[0]);
+        let save = SaveSiteRequest {
+            name: detail.name,
+            version: detail.version,
+            settings: Some(settings),
+        };
+        self.change(Method::PUT, &path, save).await;
+    }
+
     async fn preview(&self) -> Preview {
         let site = self.overview().await.sites[0].id;
         let path = format!("/api/sites/{site}/preview");
@@ -789,6 +803,37 @@ async fn a_radio_keeps_options_we_do_not_know(db: PgPool) {
         .unwrap();
     let blocked = server.wait_for_config(id, ConfigState::Blocked).await;
     assert!(blocked.config_message.contains("Update the agent"));
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn old_agents_get_no_options_they_refuse(db: PgPool) {
+    let (server, ca) = setup(db.clone()).await;
+    let (agent, id) = server.enroll(router_dir(&ca, WIRELESS)).await;
+    server.save_wifi("Guests", "first password").await;
+    server.wait_for_config(id, ConfigState::Changed).await;
+    server.apply(false).await;
+    server.wait_for_config(id, ConfigState::Unspecified).await;
+
+    server.change_wifi(|w| w.isolate = true).await;
+    let changes = server.preview().await.changes;
+    assert_eq!(
+        changes[0].summary,
+        ["Changes the isolation of the Wi-Fi Guests"]
+    );
+    server.apply(false).await;
+    server.wait_for_config(id, ConfigState::Unspecified).await;
+    let wireless = agent.config("wireless");
+    assert!(wireless.contains("bridge_isolate '1'"), "{wireless}");
+
+    let _dir = agent.stop();
+    server.wait_for_device("offline", false, true).await;
+    sqlx::query("UPDATE device SET protocol_version = 4")
+        .execute(&db)
+        .await
+        .unwrap();
+    let diff = server.preview().await.changes.remove(0).diff;
+    let diff: Vec<_> = diff.iter().map(|l| (l.added, l.text.as_str())).collect();
+    assert_eq!(diff, [(false, "wireless.mgw1_radio0.bridge_isolate='1'")]);
 }
 
 const FIREWALL: &str = "config defaults\n\toption input 'REJECT'\n\nconfig rule\n\toption name 'Allow-Ping'\n\toption src 'wan'\n\toption target 'ACCEPT'\n\toption extra 'x'\n";
