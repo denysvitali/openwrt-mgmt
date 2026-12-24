@@ -6,7 +6,7 @@
 //! with `mg` and the id of what they stand for. The router's own sections only
 //! change through `edits`, except for radios and the web interface.
 
-use crate::own::{Own, is_from_site};
+use crate::own::{Own, from_site, is_from_site};
 use crate::{edits, ports, wireguard};
 use openwrt_mgmt_proto::policy;
 use openwrt_mgmt_proto::settings::{
@@ -22,6 +22,8 @@ use std::net::{IpAddr, Ipv4Addr};
 type Result<T> = std::result::Result<T, String>;
 
 const MAX_ITEMS: usize = 256;
+/// See `share_out_ipv6`.
+pub const LOOPBACK: &str = "loopback";
 /// Options of the router's web server: whether it sends everyone from HTTP to
 /// HTTPS, and where it would.
 pub const HTTPS_ONLY: &str = "redirect_https";
@@ -382,6 +384,7 @@ pub fn render(
             add_network(&mut out, network, &own)?;
         }
     }
+    share_out_ipv6(&mut out, owned, &own);
     if !device.access_point {
         for r in &site.reservations {
             let options = [("name", &r.name), ("mac", &r.mac), ("ip", &r.ip)];
@@ -727,6 +730,34 @@ fn add_tailscale(out: &mut Output, tailscale: &Tailscale, own: &Own) -> Result<(
 /// certificate as soon as it gets this section.
 pub fn lacks_https(router: &Report, luci: &Section) -> bool {
     is_on(luci, HTTPS_ONLY) && router.https() == Https::Off
+}
+
+/// OpenWrt only gives new networks their part of the IPv6 addresses when it starts, or
+/// when an interface that was there before wants something else. Nobody should lose
+/// the network for that, so it is the loopback, which never gets any: its suffix for
+/// them changes with the networks, and means nothing.
+fn share_out_ipv6(out: &mut Output, owned: &[Package], own: &Own) {
+    const PACKAGE: &str = "network";
+    let mut interfaces = edits::sections(own.router, PACKAGE);
+    let Some(loopback) = interfaces.find(|s| s.r#type == "interface" && s.name == LOOPBACK) else {
+        return;
+    };
+    let sections = out.0.get(PACKAGE).into_iter().flatten();
+    let networks: Vec<u32> = sections
+        .filter(|s| is_set(s, "ip6assign"))
+        .filter_map(|s| from_site(&s.name))
+        .map(|(_, id)| id)
+        .collect();
+    let mut taken = (owned.iter().filter(|p| p.name == PACKAGE)).flat_map(|p| &p.sections);
+    // Without any, it still has to change, or the next one could be missed.
+    if networks.is_empty() && !taken.any(|s| s.name == LOOPBACK) {
+        return;
+    }
+    let sum = (networks.iter()).fold(1u16, |sum, id| {
+        sum.wrapping_mul(31).wrapping_add(*id as u16)
+    });
+    let suffix = one(format!("::{sum:x}"));
+    out.patch(PACKAGE, loopback, vec![("ip6ifaceid", Some(suffix))]);
 }
 
 /// Decides if LuCI insists on HTTPS.
@@ -1591,6 +1622,52 @@ mod tests {
                 "network.mg1.ip6assign='64'",
             ]
         );
+    }
+
+    #[test]
+    fn new_networks_get_their_part_of_the_addresses() {
+        let router = crate::samples::defaults();
+        let network = |id: u32, ipv6| Network {
+            id,
+            name: format!("Network {id}"),
+            vlan: 10 + id,
+            address: format!("10.0.{id}.1/24"),
+            ipv6,
+            ..Default::default()
+        };
+        let render = |networks: &[Network], owned: &[Package]| {
+            let site = SiteSettings {
+                networks: networks.to_vec(),
+                ..Default::default()
+            };
+            render(&site, &Default::default(), &router, owned, 1).unwrap()
+        };
+        let suffix = |packages: &[Package]| {
+            let mut sections = packages.iter().flat_map(|p| &p.sections);
+            let loopback = sections.find(|s| s.name == LOOPBACK)?;
+            assert!(loopback.patch && loopback.options.len() == 1);
+            Some(scalar(loopback, "ip6ifaceid").to_string())
+        };
+        assert_eq!(suffix(&render(&[network(1, false)], &[])), None);
+        let mut seen = vec![String::new()];
+        let mut owned = Vec::new();
+        // Each step has to look new to OpenWrt.
+        for networks in [
+            &[network(1, true)][..],
+            &[network(1, true), network(2, false)],
+            &[network(1, true), network(2, true)],
+            &[network(2, true)],
+            &[],
+            &[network(1, true)],
+        ] {
+            let is_same = networks.iter().any(|n| !n.ipv6);
+            owned = render(networks, &owned);
+            let now = suffix(&owned).unwrap();
+            assert!(now.parse::<std::net::Ipv6Addr>().is_ok(), "{now}");
+            assert_eq!(seen.last() == Some(&now), is_same, "{seen:?} {now}");
+            assert_eq!(render(networks, &owned), owned);
+            seen.push(now);
+        }
     }
 
     #[test]

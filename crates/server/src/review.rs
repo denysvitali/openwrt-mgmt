@@ -7,8 +7,8 @@ use crate::exposure::Firewall;
 use crate::import;
 use crate::own::{Own, from_site, is_from_site};
 use crate::render::{
-    HTTPS_ONLY, HTTPS_PORT, UNSET, band_names, band_of, is_off, is_on, is_set, lacks_https,
-    original, scalar, texts, values,
+    HTTPS_ONLY, HTTPS_PORT, LOOPBACK, UNSET, band_names, band_of, is_off, is_on, is_set,
+    lacks_https, original, scalar, texts, values,
 };
 use openwrt_mgmt_proto::settings::{Band, DeviceSettings, SiteSettings};
 use openwrt_mgmt_proto::v1::{Apply, Https, Report, Section, Tailscale};
@@ -734,7 +734,8 @@ impl<'a> Reviewer<'a> {
             let Some(kind) = new.or(old).map(|s| s.r#type.as_str()) else {
                 continue;
             };
-            if is_from_site(name) || ["wifi-device", "queue"].contains(&kind) {
+            // The loopback only makes OpenWrt share out its addresses.
+            if is_from_site(name) || ["wifi-device", "queue"].contains(&kind) || *name == LOOPBACK {
                 continue;
             }
             let mut edits = device.edits.iter();

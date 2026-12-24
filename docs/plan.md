@@ -120,6 +120,9 @@ The router's own networks stay out of its hands: an extra network is a
 bridge of its own on a VLAN of the LAN device. A radio that gets turned on would also bring up dormant networks such as the default
 open "OpenWrt" one, so those are adopted too, and turned off.
 
+With IPv6 in its networks, a site also sets a suffix on the router's loopback, where it means nothing. OpenWrt gives new networks their part of the
+addresses only if an interface that was there before changes too, or when it starts (`share_out_ipv6`).
+
 The one option of a router's own that a site decides about is whether LuCI insists on HTTPS. It does by default, even if the site has no settings,
 but as with anything else, only once an admin applies it. What an admin chose for one router counts more. OpenWrt only offers HTTPS with a
 certificate, and images from its firmware selector lack the tool that makes one. So the agent makes one when it is told to insist and there is

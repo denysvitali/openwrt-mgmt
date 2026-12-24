@@ -270,6 +270,7 @@ pub fn defaults() -> Report {
                 "network",
                 vec![
                     section("device", "", &bridge),
+                    interface("loopback", "lo", "static"),
                     interface("lan", "br-lan", "static"),
                     interface("wan", "wan", "dhcp"),
                     interface("wan6", "wan", "dhcpv6"),
