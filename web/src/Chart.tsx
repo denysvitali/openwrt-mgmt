@@ -32,7 +32,12 @@ export type Time = {
   setHovered: (at?: number) => void;
 };
 
-export type Line = { label: string; points: Map<number, number> };
+export type Line = {
+  label: string;
+  points: Map<number, number>;
+  /** The highest values, where the points are averages. Drawn as a band. */
+  highest?: Map<number, number>;
+};
 
 const COLORS = ["#1f80ff", "#a259ff", "#f5a524", "#17c3b2"];
 const WIDTH = 600;
@@ -97,6 +102,12 @@ export const named = (data: Metrics, name: string) =>
 export const line = (s: Series, label: string): Line => ({
   label,
   points: new Map(s.at.map((at, i) => [Number(at), s.value[i] ?? 0])),
+});
+
+/** Also shows what was too short to be seen in the average. */
+export const withHighest = (s: Series, label: string): Line => ({
+  ...line(s, label),
+  highest: new Map(s.highest.map((value, i) => [Number(s.at[i]), value])),
 });
 
 export const add = (a: number, b: number) => a + b;
@@ -197,7 +208,10 @@ export function Chart({
   const id = useId();
   // A counter has no rate until the second measurement.
   const lines = all.filter((l) => l.points.size > 0);
-  const values = lines.flatMap((l) => [...l.points.values()]);
+  const values = lines.flatMap((l) => [
+    ...l.points.values(),
+    ...(l.highest?.values() ?? []),
+  ]);
   const highest = min < 0 ? max : Math.max(max, ...values) || unit;
   const marks = ticks(min / unit, highest / unit).map((n) => n * unit);
   const top = marks.at(-1) ?? highest;
@@ -229,6 +243,26 @@ export function Chart({
       previous = at;
     }
     return out + close();
+  }
+
+  /** From the average up to the highest value, for each time without a gap. */
+  function band({ points, highest }: Line) {
+    let previous = Number.NEGATIVE_INFINITY;
+    let above = "";
+    let below = "";
+    let out = "";
+    for (const [at, value] of points) {
+      if (at < start) continue;
+      if (at - previous > step * 2.5 && above) {
+        out += `M${above}${below}Z`;
+        above = below = "";
+      }
+      const left = x(at).toFixed(1);
+      above += `${above && "L"}${left} ${y(highest?.get(at) ?? value).toFixed(1)}`;
+      below = `L${left} ${y(value).toFixed(1)}${below}`;
+      previous = at;
+    }
+    return above && `${out}M${above}${below}Z`;
   }
 
   const times = [...new Set(lines.flatMap((l) => [...l.points.keys()]))]
@@ -276,8 +310,10 @@ export function Chart({
       ) : (
         <>
           <Group gap="0 var(--mantine-spacing-md)" mb="xs" className="number">
-            {lines.map(({ label, points }, i) => {
+            {lines.map(({ label, points, highest }, i) => {
               const value = points.get(at);
+              const text = value === undefined ? "–" : format(value);
+              const most = format(highest?.get(at) ?? value ?? 0);
               return (
                 <Text
                   key={label}
@@ -285,8 +321,8 @@ export function Chart({
                   className="chart-key"
                   style={color(i)}
                 >
-                  {label}{" "}
-                  <strong>{value === undefined ? "–" : format(value)}</strong>
+                  {label} <strong>{text}</strong>
+                  {value !== undefined && most !== text && ` up to ${most}`}
                 </Text>
               );
             })}
@@ -342,6 +378,9 @@ export function Chart({
                   {/* Several on top of each other only make mud. */}
                   {lines.length === 1 && (
                     <path fill={`url(#${id}-${i})`} d={path(l, true)} />
+                  )}
+                  {(l.highest?.size ?? 0) > 0 && (
+                    <path className="chart-band" d={band(l)} />
                   )}
                   <path className="chart-line" d={path(l)} />
                 </g>

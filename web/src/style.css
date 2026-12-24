@@ -676,6 +676,11 @@ tr:hover .list-name :is(a, button) {
   vector-effect: non-scaling-stroke;
 }
 
+.chart-band {
+  fill: var(--color);
+  opacity: 0.25;
+}
+
 .chart line {
   stroke: var(--mantine-color-dimmed);
   vector-effect: non-scaling-stroke;

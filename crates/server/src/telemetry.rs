@@ -356,7 +356,9 @@ struct Point {
     attributes: String,
     counter: bool,
     at: i64,
+    /// Of a counter, where it was at the end.
     value: f64,
+    highest: f64,
 }
 
 /// What to show.
@@ -411,7 +413,7 @@ pub async fn query(
                  AND at > now() - make_interval(hours => $4::int)
                  AND u.id = ANY (ARRAY(SELECT id FROM wanted))
              GROUP BY 1, 2)
-         SELECT wanted.*, at, CASE WHEN counter THEN highest ELSE average END AS value
+         SELECT wanted.*, at, highest, CASE WHEN counter THEN highest ELSE average END AS value
          FROM point JOIN wanted ON wanted.id = point.id
          ORDER BY name, attributes, wanted.id, at"
     )))
@@ -456,6 +458,9 @@ fn into_series(points: Vec<Point>, step: i64) -> Vec<Series> {
         } else {
             series.at = same.iter().map(|p| p.at).collect();
             series.value = same.iter().map(|p| p.value).collect();
+            if same.iter().any(|p| p.highest > p.value) {
+                series.highest = same.iter().map(|p| p.highest).collect();
+            }
         }
         all.push(series);
     }
@@ -498,6 +503,7 @@ mod tests {
             counter,
             at,
             value,
+            highest: value,
         }
     }
 
@@ -617,5 +623,17 @@ mod tests {
         assert_eq!(series[0].attributes["c"], "d=e");
         let series = into_series(vec![point(0, 5.0, false), point(60, 4.0, false)], 60);
         assert_eq!(series[0].value, [5.0, 4.0]);
+        assert!(series[0].highest.is_empty());
+    }
+
+    #[test]
+    fn short_problems_stay_visible() {
+        let outage = Point {
+            highest: 1.0,
+            ..point(180, 0.006, false)
+        };
+        let series = into_series(vec![point(0, 0.0, false), outage], 180);
+        assert_eq!(series[0].value, [0.0, 0.006]);
+        assert_eq!(series[0].highest, [0.0, 1.0]);
     }
 }

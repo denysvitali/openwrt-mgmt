@@ -15,6 +15,7 @@ import {
   Measurements,
   named,
   type Time,
+  withHighest,
 } from "./Chart";
 import { bitRate, milliseconds, percent } from "./format";
 
@@ -94,7 +95,7 @@ function All({
       <Chart
         title="Processor"
         lines={named(data, "system.cpu.utilization").map((s) =>
-          line(s, "Used"),
+          withHighest(s, "Used"),
         )}
         {...time}
         max={1}
@@ -160,6 +161,13 @@ function All({
         format={milliseconds}
       />
       <Chart
+        title="Longest delay"
+        about="The slowest answer of each minute. Calls and games stutter if it is high."
+        lines={targets(data, "ping.time.longest")}
+        {...time}
+        format={milliseconds}
+      />
+      <Chart
         title="Wi-Fi clients"
         lines={combined(named(data, "wifi.clients"), "Clients", add)}
         {...time}
@@ -220,5 +228,5 @@ const targets = (data: Metrics, name: string) =>
   Object.entries(TARGETS).flatMap(([target, label]) =>
     named(data, name)
       .filter((s) => s.attributes["ping.target"] === target)
-      .map((s) => line(s, label)),
+      .map((s) => withHighest(s, label)),
   );

@@ -19,8 +19,6 @@ Found by reading and checked in the code, but not reproduced. Each starts with a
       to the router itself, a WAN zone that accepts everything, and guests who reach the LAN.
 - [ ] **Links from alerts get lost** (S). The Google login ends on the router list, and a router of another org shows the list without a word.
       Keep the target through the login, put the org into the link, and say "This router is not here".
-- [ ] **Charts hide short problems** (S). A minute without any connection is 0.6% loss in the month view. Send the highest value too, which the query
-      has already, and draw it as a faint band. Show `ping.time.longest`, which we store and never use.
 
 ## 2. Killer features
 

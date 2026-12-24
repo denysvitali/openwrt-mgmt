@@ -508,4 +508,7 @@ message Series {
   repeated double value = 4;
   // The router that measured it.
   int64 device_id = 5;
+  // For each value the highest one in that time, as `value` is the average. Empty
+  // if they are the same, and for counters.
+  repeated double highest = 6;
 }

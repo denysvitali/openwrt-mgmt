@@ -227,7 +227,8 @@ the thing belongs to it. Queries for lists filter by org themselves. Updates of 
 ### Measurements
 
 The agent sends OpenTelemetry metrics (OTLP) over its connection, so they need no second login or port. The server uses its own
-clock, as routers may start in the past. Counters are stored as they are and turned into rates when read. Prometheus gets the
+clock, as routers may start in the past. Counters are stored as they are and turned into rates when read. Charts show averages,
+and the highest value of some as a band, as a minute without internet would not be seen in a month otherwise. Prometheus gets the
 current values, and the Helm chart has rules for alerts, so that the server does not have to send messages itself. An access point has
 no internet traffic of its own, so it shows what goes over its Wi-Fi, and only gateways count towards a total.
 
