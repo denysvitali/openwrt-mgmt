@@ -7,7 +7,7 @@ use crate::exposure::Firewall;
 use crate::fleet::{self, Plan};
 use crate::http::{self, Body, Proto, Result, refuse};
 use crate::{
-    App, awaited, clients, config, firmware, hex, metrics, orgs, outages, place, random, rollout, silent,
+    App, awaited, blueprint, clients, config, firmware, hex, metrics, orgs, outages, place, random, rollout, silent,
     updates, webhook,
 };
 use axum::Extension;
@@ -57,6 +57,7 @@ pub fn routes(app: App) -> Router<App> {
         .route("/api/devices/{id}/approve", post(approve))
         .route("/api/sites", post(add_site))
         .route("/api/sites/{id}/token", post(add_token))
+        .merge(blueprint::routes())
         .merge(clients::routes())
         .merge(config::routes())
         .merge(events::routes())

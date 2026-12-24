@@ -320,6 +320,7 @@ fn things(site: &str, device: &str) -> Vec<(Method, String)> {
         (Method::DELETE, site.into()),
         (Method::GET, format!("{site}/preview")),
         (Method::POST, format!("{site}/token")),
+        (Method::POST, format!("{site}/copy")),
         (Method::PUT, format!("{site}/auto-update")),
         (Method::DELETE, format!("{site}/auto-update")),
         (Method::PUT, format!("{site}/rolling-updates")),
@@ -459,7 +460,13 @@ async fn orgs_cannot_reach_each_other(db: PgPool) {
         let other = server.send(method.clone(), path, &eve, ours, ()).await;
         assert_eq!(other.status(), StatusCode::FORBIDDEN, "{method} {path}");
     }
-    use openwrt_mgmt_proto::portal::{ApplyRequest, apply_request::Item};
+    use openwrt_mgmt_proto::portal::{ApplyRequest, CopySettingsRequest, apply_request::Item};
+    let own = format!("/api/sites/{}/copy", overview.sites[0].id);
+    let copy = CopySettingsRequest {
+        from: site.rsplit('/').next().unwrap().parse().unwrap(),
+    };
+    let copy = server.send(Method::POST, &own, &eve, theirs, copy);
+    assert_eq!(copy.await.status(), StatusCode::NOT_FOUND);
     let device: i64 = device.rsplit('/').next().unwrap().parse().unwrap();
     let item = Item {
         device_id: device,
@@ -500,7 +507,7 @@ async fn orgs_cannot_reach_each_other(db: PgPool) {
 #[sqlx::test(migrator = "MIGRATOR")]
 async fn every_change_leaves_an_event_in_its_org(db: PgPool) {
     use openwrt_mgmt_proto::portal::{
-        AddSiteRequest, ApplyRequest, CreateApiKeyRequest, ImportRequest, Preview, RestoreRequest,
+        AddSiteRequest, ApplyRequest, CopySettingsRequest, CreateApiKeyRequest, ImportRequest, Preview, RestoreRequest,
         SaveOrgRequest, SaveSiteRequest, SaveWebhookRequest, apply_request::Item,
     };
     use openwrt_mgmt_proto::settings::{DeviceSettings, SiteSettings, WebhookFormat};
@@ -728,6 +735,13 @@ async fn every_change_leaves_an_event_in_its_org(db: PgPool) {
         version: 1,
     };
     ann(put(), &site, settings.encode_to_vec(), EventKind::SiteSaved).await;
+    let second = id_of("SELECT id FROM site WHERE name = 'Second'").await;
+    let copy = CopySettingsRequest { from: site_id }.encode_to_vec();
+    let path_of = format!("/api/sites/{second}/copy");
+    ann(post(), &path_of, copy, EventKind::SettingsCopied).await;
+    let copy = CopySettingsRequest { from: second }.encode_to_vec();
+    let path_of = path(&site, "copy");
+    ann(post(), &path_of, copy, EventKind::SettingsCopied).await;
     let settings = DeviceSettings {
         own_networks: vec![openwrt_mgmt_proto::settings::OwnNetwork {
             network: 0,

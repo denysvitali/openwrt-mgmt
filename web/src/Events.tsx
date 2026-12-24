@@ -39,6 +39,7 @@ export const WHAT: Record<EventKind, string> = {
   [EventKind.AUTO_UPDATE_OFF]: "Agent updates turned off",
   [EventKind.ROLLING_UPDATES_ON]: "Rolling updates turned on",
   [EventKind.ROLLING_UPDATES_OFF]: "Rolling updates turned off",
+  [EventKind.SETTINGS_COPIED]: "Settings of another site copied",
   [EventKind.ORG_ADDED]: "Organization added",
   [EventKind.ORG_RENAMED]: "Organization renamed",
   [EventKind.MEMBER_SAVED]: "Access given or changed",

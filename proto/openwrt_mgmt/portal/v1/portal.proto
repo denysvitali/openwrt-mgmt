@@ -433,6 +433,14 @@ message SaveSiteRequest {
   uint64 version = 3;
 }
 
+// POST /api/sites/{id}/copy adds the Wi-Fi, networks and country of another site.
+// What this one has already, by name, stays as it is. Networks get an address
+// that no other site has.
+message CopySettingsRequest {
+  // Id of the other site.
+  int64 from = 1;
+}
+
 // GET /api/sites/{id}/preview
 message Preview {
   repeated PlannedChange changes = 1;
@@ -746,6 +754,8 @@ enum EventKind {
   EVENT_KIND_AUTO_UPDATE_OFF = 35;
   EVENT_KIND_ROLLING_UPDATES_ON = 36;
   EVENT_KIND_ROLLING_UPDATES_OFF = 37;
+  // From the site in the detail.
+  EVENT_KIND_SETTINGS_COPIED = 38;
 
   // About who has access, only for admins. The detail says who or which key.
   EVENT_KIND_ORG_ADDED = 60;

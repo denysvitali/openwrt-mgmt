@@ -45,6 +45,7 @@ import * as api from "./api";
 import { RouterList } from "./Devices";
 import { Outages } from "./Outages";
 import { Rollout } from "./Rollout";
+import { Shared } from "./Shared";
 import {
   CanEdit,
   type Column,
@@ -88,6 +89,7 @@ type Editing =
 
 export function Site({
   site,
+  sites,
   devices,
   archived,
   rollingAgent,
@@ -96,7 +98,8 @@ export function Site({
   onAddRouter,
 }: {
   site: SiteInfo;
-  /** All of the organization. */
+  /** All of the organization, and all routers. */
+  sites: SiteInfo[];
   devices: Device[];
   archived: ArchivedDevice[];
   /** Empty if the server only offers releases. */
@@ -260,6 +263,7 @@ export function Site({
               { title: "MAC address", cell: (r) => r.mac },
             ]}
           />
+          <Shared site={site} sites={sites} act={act} onSaved={reload} />
         </>
       )}
 

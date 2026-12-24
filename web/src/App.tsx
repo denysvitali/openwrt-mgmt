@@ -306,6 +306,7 @@ function Portal({
           <SitePage
             key={site.id}
             site={site}
+            sites={sites}
             devices={devices}
             archived={archived}
             rollingAgent={rollingAgent}

@@ -5,6 +5,7 @@
 mod alerts;
 mod auth;
 mod awaited;
+mod blueprint;
 mod channels;
 mod clients;
 mod config;

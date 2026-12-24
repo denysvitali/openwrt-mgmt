@@ -96,6 +96,8 @@ the System tab for a single router.
 A router that was set up before can bring its Wi-Fi, networks and fixed addresses to the site: choose "Import to the site" on its page.
 Its own Wi-Fi and fixed addresses are replaced in one step once you apply it. Its networks stay as they are, and the site's access points can offer them too.
 
+"Copy from a site" on the page of a site adds the Wi-Fi, networks and country of another one, with the passwords. What a site has already stays as it is.
+
 The page of a router shows all of its config, and changes it one option at a time. What you do not touch stays as it is on the router.
 Undoing a change that was applied already does not bring back the old value. "History" does: there, a router goes back to any earlier
 state, also to the one before the first change. Only passwords cannot come back, because the server never gets to see them.

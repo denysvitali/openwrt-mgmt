@@ -11,6 +11,7 @@ import {
   ApiKeysSchema,
   ApplyRequestSchema,
   ClientsSchema,
+  CopySettingsRequestSchema,
   CreateApiKeyRequestSchema,
   CreatedApiKeySchema,
   DeviceDetailSchema,
@@ -131,6 +132,17 @@ export const saveSite = (
     toBinary(
       SaveSiteRequestSchema,
       create(SaveSiteRequestSchema, { name, settings, version }),
+    ),
+  );
+
+/** Adds what the site lacks. */
+export const copySettings = (site: bigint, from: bigint) =>
+  send(
+    "POST",
+    `sites/${site}/copy`,
+    toBinary(
+      CopySettingsRequestSchema,
+      create(CopySettingsRequestSchema, { from }),
     ),
   );
 
