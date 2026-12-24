@@ -34,8 +34,6 @@ Found by reading and checked in the code, but not reproduced. Each starts with a
       router with the newest revision in the database. If they differ, treat what the router has as unknown.
 - [ ] **Importing a Wi-Fi drops its protections silently** (S, agent). A MAC filter, passwords per device or a client limit are not even
       reported. Refuse the first two, and list the rest as not taken over.
-- [ ] **Edits made on the router while a config is staged get lost** (S, agent). `store.rs` reads a file, writes copies, then renames over it.
-      Compare again right before the first rename. If an edit came during the test and is reverted, keep a copy.
 - [ ] **"Devices cannot reach each other" promises too much** (S, agent). It only holds on one band of one router. Correct the text now, then
       add `bridge_isolate` for the other band.
 - [ ] **Links from alerts get lost** (S). The Google login ends on the router list, and a router of another org shows the list without a word.

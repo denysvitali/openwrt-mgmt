@@ -34,6 +34,15 @@ pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
     sync_parent(from)
 }
 
+/// Gives a file a second name, in place of what had it. Needs no space for the
+/// content.
+pub fn link(from: &Path, to: &Path) -> io::Result<()> {
+    remove_file(to)?;
+    crash_point()?;
+    fs::hard_link(from, to)?;
+    sync_parent(to)
+}
+
 pub fn remove_file(path: &Path) -> io::Result<()> {
     crash_point()?;
     match fs::remove_file(path) {

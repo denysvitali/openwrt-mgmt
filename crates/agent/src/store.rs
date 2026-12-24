@@ -7,10 +7,13 @@
 //! - `txn.new/`: being staged. Ignored and deleted on recovery.
 //! - `txn/`: live but unconfirmed. Recovery rolls it back.
 //! - `txn.done/`: confirmed. Recovery finishes it.
+//! - `edited/`: files that someone edited while a revision was live that got
+//!   reverted. Only the latest of each, for people to look at.
 //!
 //! Moving between those states is one rename. A transaction holds the new
-//! files (`new/`), the originals (`old/`), markers for files that did not exist
-//! (`absent/`), and `applied.pb` / `failed.pb` ready to be moved into place.
+//! files (`new/`) and their checksums (`sums/`), the originals (`old/`), markers
+//! for files that did not exist (`absent/`), and `applied.pb` / `failed.pb` ready
+//! to be moved into place.
 //! Everything is written before the config is touched; from then on, going
 //! forward or back is only renames and cannot fail because flash is full.
 
@@ -20,10 +23,14 @@ use openwrt_mgmt_proto::v1::{
     Apply, Failure, FailureKind, Section as PbSection, Tailscale, option,
 };
 use openwrt_mgmt_proto::{Message, policy};
+use ring::digest::{SHA256, digest};
 use std::collections::BTreeMap;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, TryLockError};
 use std::io;
 use std::path::{Path, PathBuf};
+
+const LOCKED: &str = "another agent is running";
 
 pub struct Store {
     state: PathBuf,
@@ -31,6 +38,13 @@ pub struct Store {
     applied: Apply,
     failed: Option<Failure>,
     _lock: File,
+}
+
+/// How a file changes.
+struct Planned {
+    /// `None` if there is no such file.
+    before: Option<String>,
+    after: String,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -47,7 +61,7 @@ impl Store {
         let lock = File::create(state.join("lock"))?;
         lock.try_lock().map_err(|e| match e {
             TryLockError::Error(e) => e,
-            TryLockError::WouldBlock => io::Error::other("another agent is running"),
+            TryLockError::WouldBlock => io::Error::other(LOCKED),
         })?;
         let mut store = Self {
             state: state.into(),
@@ -102,30 +116,44 @@ impl Store {
 
     /// Makes `apply` live but unconfirmed. On `Failure` the config is untouched
     /// and the failure is recorded. An outer error means the config is in an
-    /// unknown state and only `recover` can settle it.
-    pub fn begin(&mut self, apply: &Apply) -> io::Result<Result<(), Failure>> {
+    /// unknown state and only `recover` can settle it. `installing` is called
+    /// right before the first file changes.
+    pub fn begin(
+        &mut self,
+        apply: &Apply,
+        installing: impl FnOnce(&[&str]),
+    ) -> io::Result<Result<(), Failure>> {
         let staged = self.plan(apply).and_then(|files| {
             self.stage(apply, &files)
-                .map_err(|e| (FailureKind::Rejected, format!("cannot stage: {e}")))
+                .map_err(|e| (FailureKind::Rejected, format!("cannot stage: {e}")))?;
+            Ok(files)
         });
-        if let Err((kind, reason)) = staged {
-            let failure = failure(apply.revision, kind, reason);
-            let _ = fsops::remove_dir_all(&self.state.join("txn.new"));
-            // A stale revision must not hide the failure of a newer one.
-            if apply.revision > self.highest_revision() {
-                if let Err(e) = self.write_failure(&failure) {
-                    eprintln!("cannot record failure: {e}");
+        let files = match staged {
+            Ok(files) => files,
+            Err((kind, reason)) => {
+                let failure = failure(apply.revision, kind, reason);
+                let _ = fsops::remove_dir_all(&self.state.join("txn.new"));
+                // A stale revision must not hide the failure of a newer one.
+                if apply.revision > self.highest_revision() {
+                    self.set_failure(&failure);
                 }
-                self.failed = Some(failure.clone());
+                return Ok(Err(failure));
             }
-            return Ok(Err(failure));
+        };
+        installing(&files.keys().map(String::as_str).collect::<Vec<_>>());
+        match self.install(&files) {
+            Ok(None) => return Ok(Ok(())),
+            Ok(Some(name)) => {
+                self.recover()?;
+                let reason = format!("{name} was edited on the router at the same moment");
+                self.set_failure(&failure(apply.revision, FailureKind::LocalChanges, reason));
+            }
+            Err(e) => {
+                eprintln!("cannot install revision {}: {e}", apply.revision);
+                self.recover()?;
+            }
         }
-        if let Err(e) = self.install() {
-            eprintln!("cannot install revision {}: {e}", apply.revision);
-            self.recover()?;
-            return Ok(Err(self.failed.clone().unwrap_or_default()));
-        }
-        Ok(Ok(()))
+        Ok(Err(self.failed.clone().unwrap_or_default()))
     }
 
     /// Keeps the live revision.
@@ -151,10 +179,14 @@ impl Store {
         let txn = path("txn");
         if txn.exists() {
             for name in list(&txn.join("old"))? {
-                move_if_present(&txn.join("old").join(&name), &self.config.join(&name))?;
+                if self.prepare_restore(&name) {
+                    move_if_present(&txn.join("old").join(&name), &self.config.join(&name))?;
+                }
             }
             for name in list(&txn.join("absent"))? {
-                fsops::remove_file(&self.config.join(&name))?;
+                if self.prepare_restore(&name) {
+                    fsops::remove_file(&self.config.join(&name))?;
+                }
             }
             move_if_present(&txn.join("failed.pb"), &path("failed.pb"))?;
             fsops::remove_dir_all(&txn)?;
@@ -167,13 +199,42 @@ impl Store {
         Ok(outcome)
     }
 
+    /// Whether the original has to come back, because ours took its place. Then,
+    /// an edit made since is kept in `edited/`. That may fail, and restoring
+    /// must not.
+    fn prepare_restore(&self, name: &OsStr) -> bool {
+        let read = |path: PathBuf| fs::read(path.join(name)).ok();
+        let txn = self.state.join("txn");
+        let live = read(self.config.clone());
+        // Losing power can leave ours in both places.
+        let waiting = read(txn.join("new"));
+        if waiting.is_some() && waiting != live {
+            return false;
+        }
+        // Older agents left no checksums.
+        if let (Some(live), Some(sum)) = (live, read(txn.join("sums")))
+            && digest(&SHA256, &live).as_ref() != sum
+            && read(txn.join("old")).as_ref() != Some(&live)
+        {
+            let dir = self.state.join("edited");
+            let kept = dir.join(name);
+            let result =
+                fs::create_dir_all(&dir).and_then(|()| fsops::link(&self.config.join(name), &kept));
+            match result {
+                Ok(()) => eprintln!("what was edited meanwhile is in {}", kept.display()),
+                Err(e) => eprintln!("cannot keep the edited {}: {e}", kept.display()),
+            }
+        }
+        true
+    }
+
     fn highest_revision(&self) -> u64 {
         let failed = self.failed.as_ref().map_or(0, |f| f.revision);
         self.applied.revision.max(failed)
     }
 
     /// Computes the new content of every file that changes.
-    fn plan(&self, apply: &Apply) -> Result<BTreeMap<String, String>, (FailureKind, String)> {
+    fn plan(&self, apply: &Apply) -> Result<BTreeMap<String, Planned>, (FailureKind, String)> {
         let reject = |reason: String| (FailureKind::Rejected, reason);
         if apply.revision <= self.highest_revision() {
             return Err(reject(format!(
@@ -194,32 +255,32 @@ impl Store {
             let none = BTreeMap::new();
             let owned = owned.get(package).unwrap_or(&none);
             let wanted = wanted.get(package).unwrap_or(&none);
-            let text = self
+            let planned = self
                 .edit(package, owned, wanted, apply.overwrite_local_changes)
                 .map_err(|(kind, e)| (kind, format!("{package}: {e}")))?;
-            files.insert(package.to_string(), text);
+            files.insert(package.to_string(), planned);
         }
         Ok(files
             .into_iter()
-            .filter_map(|(name, text)| Some((name, text?)))
+            .filter_map(|(name, planned)| Some((name, planned?)))
             .collect())
     }
 
-    /// Returns the new text of one package, or `None` if it stays the same.
+    /// Returns how one package changes, or `None` if it stays the same.
     fn edit(
         &self,
         package: &str,
         owned: &BTreeMap<&str, &PbSection>,
         wanted: &BTreeMap<&str, &PbSection>,
         overwrite: bool,
-    ) -> Result<Option<String>, (FailureKind, String)> {
+    ) -> Result<Option<Planned>, (FailureKind, String)> {
         let reject = |reason: String| (FailureKind::Rejected, reason);
         let before = match fs::read_to_string(self.config.join(package)) {
-            Ok(text) => text,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
+            Ok(text) => Some(text),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
             Err(e) => return Err(reject(e.to_string())),
         };
-        let mut doc = Document::parse(before.clone()).map_err(reject)?;
+        let mut doc = Document::parse(before.clone().unwrap_or_default()).map_err(reject)?;
 
         for (name, section) in owned {
             let current = doc.get(name).map_err(reject)?;
@@ -286,28 +347,32 @@ impl Store {
             }
         }
         let after = doc.into_text();
-        Ok((after != before).then_some(after))
+        let changes = after != before.as_deref().unwrap_or_default();
+        Ok(changes.then_some(Planned { before, after }))
     }
 
     /// Writes the whole transaction to flash, then marks it live.
-    fn stage(&self, apply: &Apply, files: &BTreeMap<String, String>) -> io::Result<()> {
+    fn stage(&self, apply: &Apply, files: &BTreeMap<String, Planned>) -> io::Result<()> {
         let dir = self.state.join("txn.new");
-        for sub in ["new", "old", "absent"] {
+        for sub in ["new", "sums", "old", "absent"] {
             fs::create_dir_all(dir.join(sub))?;
         }
-        for (name, text) in files {
+        for (name, Planned { before, after }) in files {
             let live = self.config.join(name);
             let new = dir.join("new").join(name);
-            if live.exists() {
+            if let Some(before) = before {
                 let old = dir.join("old").join(name);
-                // Copies keep the permissions, for the new file as well.
+                // Copies keep the permissions. The content is what was read
+                // before, as it may have changed.
                 fs::copy(&live, &old)?;
-                fsops::sync(&old)?;
+                fsops::write(&old, before.as_bytes())?;
                 fs::copy(&live, &new)?;
             } else {
                 fsops::write(&dir.join("absent").join(name), b"")?;
             }
-            fsops::write(&new, text.as_bytes())?;
+            fsops::write(&new, after.as_bytes())?;
+            let sum = digest(&SHA256, after.as_bytes());
+            fsops::write(&dir.join("sums").join(name), sum.as_ref())?;
         }
         fsops::write(&dir.join("applied.pb"), &apply.encode_to_vec())?;
         let failure = failure(
@@ -316,18 +381,34 @@ impl Store {
             "not confirmed in time, or interrupted before that".into(),
         );
         fsops::write(&dir.join("failed.pb"), &failure.encode_to_vec())?;
-        for sub in ["new", "old", "absent", ""] {
+        for sub in ["new", "sums", "old", "absent", ""] {
             fsops::sync(&dir.join(sub))?;
         }
         fsops::rename(&dir, &self.state.join("txn"))
     }
 
-    fn install(&self) -> io::Result<()> {
+    /// Returns the name of a file that is not what the new one was made from.
+    fn install(&self, files: &BTreeMap<String, Planned>) -> io::Result<Option<String>> {
         let new = self.state.join("txn/new");
-        for name in list(&new)? {
-            fsops::rename(&new.join(&name), &self.config.join(&name))?;
+        for (name, planned) in files {
+            let live = self.config.join(name);
+            let now = match fs::read(&live) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+                result => Some(result?),
+            };
+            if now.as_deref() != planned.before.as_deref().map(str::as_bytes) {
+                return Ok(Some(name.clone()));
+            }
+            fsops::rename(&new.join(name), &live)?;
         }
-        Ok(())
+        Ok(None)
+    }
+
+    fn set_failure(&mut self, failure: &Failure) {
+        if let Err(e) = self.write_failure(failure) {
+            eprintln!("cannot record failure: {e}");
+        }
+        self.failed = Some(failure.clone());
     }
 
     fn write_failure(&self, failure: &Failure) -> io::Result<()> {
@@ -411,7 +492,7 @@ fn move_if_present(from: &Path, to: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn list(dir: &Path) -> io::Result<Vec<std::ffi::OsString>> {
+fn list(dir: &Path) -> io::Result<Vec<OsString>> {
     match fs::read_dir(dir) {
         Ok(entries) => entries.map(|e| Ok(e?.file_name())).collect(),
         // Recovery was interrupted while deleting the transaction.
@@ -425,6 +506,7 @@ mod tests {
     use super::*;
     use crate::fsops::crash_after;
     use openwrt_mgmt_proto::v1::{Option as PbOption, Package};
+    use std::time::{Duration, Instant};
     use tempfile::TempDir;
 
     const NETWORK: &str = "config interface 'wan'\n\toption proto 'dhcp'\n";
@@ -451,7 +533,17 @@ mod tests {
         }
 
         fn open(&self) -> (Store, Recovered) {
-            self.try_open().unwrap()
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                match self.try_open() {
+                    // A program that another test is starting right now has a
+                    // copy of the lock for a moment.
+                    Err(e) if e.to_string() == LOCKED && Instant::now() < deadline => {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    result => return result.unwrap(),
+                }
+            }
         }
 
         fn copy(&self) -> Self {
@@ -519,7 +611,10 @@ mod tests {
     fn commit_keeps_and_empty_apply_removes() {
         let router = Router::new();
         let (mut store, _) = router.open();
-        store.begin(&change(1, "10.0.0.1")).unwrap().unwrap();
+        store
+            .begin(&change(1, "10.0.0.1"), |_| {})
+            .unwrap()
+            .unwrap();
         store.commit().unwrap();
         assert_eq!(store.applied_revision(), 1);
         let files = router.files();
@@ -530,7 +625,7 @@ mod tests {
             revision: 2,
             ..Default::default()
         };
-        store.begin(&empty).unwrap().unwrap();
+        store.begin(&empty, |_| {}).unwrap().unwrap();
         store.commit().unwrap();
         assert_eq!(router.files()["network"], NETWORK);
         assert!(!router.files()["dhcp"].contains("tv"));
@@ -541,16 +636,27 @@ mod tests {
         let router = Router::new();
         let before = router.files();
         let (mut store, _) = router.open();
-        store.begin(&change(5, "10.0.0.1")).unwrap().unwrap();
+        store
+            .begin(&change(5, "10.0.0.1"), |_| {})
+            .unwrap()
+            .unwrap();
         assert_eq!(store.recover().unwrap(), Recovered::RolledBack);
         assert_eq!(router.files(), before);
         assert_eq!(store.last_failure().unwrap().revision, 5);
-        assert!(store.begin(&change(5, "10.0.0.1")).unwrap().is_err());
+        assert!(
+            store
+                .begin(&change(5, "10.0.0.1"), |_| {})
+                .unwrap()
+                .is_err()
+        );
         assert_eq!(
             store.last_failure().unwrap().kind(),
             FailureKind::RolledBack
         );
-        store.begin(&change(6, "10.0.0.1")).unwrap().unwrap();
+        store
+            .begin(&change(6, "10.0.0.1"), |_| {})
+            .unwrap()
+            .unwrap();
         store.commit().unwrap();
         assert!(store.last_failure().is_none());
     }
@@ -570,14 +676,14 @@ mod tests {
             }],
             ..Default::default()
         };
-        assert!(store.begin(&wan(1, false)).unwrap().is_err());
-        store.begin(&wan(2, true)).unwrap().unwrap();
+        assert!(store.begin(&wan(1, false), |_| {}).unwrap().is_err());
+        store.begin(&wan(2, true), |_| {}).unwrap().unwrap();
         store.commit().unwrap();
         let release = Apply {
             revision: 3,
             ..Default::default()
         };
-        store.begin(&release).unwrap().unwrap();
+        store.begin(&release, |_| {}).unwrap().unwrap();
         store.commit().unwrap();
         assert!(router.files()["network"].contains("'none'"));
     }
@@ -617,7 +723,7 @@ mod tests {
             ..Default::default()
         };
         let both = [patch.clone(), removal];
-        store.begin(&apply(1, &both)).unwrap().unwrap();
+        store.begin(&apply(1, &both), |_| {}).unwrap().unwrap();
         store.commit().unwrap();
         let now = router.files()["firewall"].clone();
         assert!(
@@ -628,7 +734,7 @@ mod tests {
         assert!(!store.owns("firewall", "mgxping"));
 
         // The same again changes nothing, although the fingerprints are old.
-        store.begin(&apply(2, &both)).unwrap().unwrap();
+        store.begin(&apply(2, &both), |_| {}).unwrap().unwrap();
         store.commit().unwrap();
         assert_eq!(router.files()["firewall"], now);
 
@@ -640,16 +746,16 @@ mod tests {
         fs::write(&path, &now).unwrap();
 
         // Letting go leaves things as they are.
-        store.begin(&apply(3, &[])).unwrap().unwrap();
+        store.begin(&apply(3, &[]), |_| {}).unwrap().unwrap();
         store.commit().unwrap();
         assert_eq!(router.files()["firewall"], now);
 
         // What is gone, or not what the admin saw, is left alone.
         patch.name = "mgxother".into();
-        let failure = store.begin(&apply(4, &[patch.clone()])).unwrap();
+        let failure = store.begin(&apply(4, &[patch.clone()]), |_| {}).unwrap();
         assert_eq!(failure.unwrap_err().kind(), FailureKind::LocalChanges);
         patch.name = "mgxping".into();
-        let failure = store.begin(&apply(5, &[patch])).unwrap();
+        let failure = store.begin(&apply(5, &[patch]), |_| {}).unwrap();
         assert_eq!(failure.unwrap_err().kind(), FailureKind::LocalChanges);
         assert_eq!(router.files()["firewall"], now);
     }
@@ -658,19 +764,25 @@ mod tests {
     fn local_changes_are_not_overwritten_silently() {
         let router = Router::new();
         let (mut store, _) = router.open();
-        store.begin(&change(1, "10.0.0.1")).unwrap().unwrap();
+        store
+            .begin(&change(1, "10.0.0.1"), |_| {})
+            .unwrap()
+            .unwrap();
         store.commit().unwrap();
         let path = router.0.path().join("config/dhcp");
         let edited = fs::read_to_string(&path).unwrap().replace("0.1", "0.9");
         fs::write(&path, edited).unwrap();
 
-        let failure = store.begin(&change(2, "10.0.0.2")).unwrap().unwrap_err();
+        let failure = store
+            .begin(&change(2, "10.0.0.2"), |_| {})
+            .unwrap()
+            .unwrap_err();
         assert_eq!(failure.kind(), FailureKind::LocalChanges);
         assert!(router.files()["dhcp"].contains("10.0.0.9"));
 
         let mut forced = change(3, "10.0.0.2");
         forced.overwrite_local_changes = true;
-        store.begin(&forced).unwrap().unwrap();
+        store.begin(&forced, |_| {}).unwrap().unwrap();
         assert!(router.files()["dhcp"].contains("10.0.0.2"));
     }
 
@@ -681,7 +793,10 @@ mod tests {
     fn power_loss_anywhere_leaves_old_or_new() {
         let before = Router::new();
         let (mut store, _) = before.open();
-        store.begin(&change(1, "10.0.0.1")).unwrap().unwrap();
+        store
+            .begin(&change(1, "10.0.0.1"), |_| {})
+            .unwrap()
+            .unwrap();
         store.commit().unwrap();
         let old = before.files();
 
@@ -691,7 +806,8 @@ mod tests {
                 let crashed = before.copy();
                 let (mut store, _) = crashed.open();
                 crash_after(Some(first));
-                let mut finished = matches!(store.begin(&change(2, "10.0.0.2")), Ok(Ok(())));
+                let mut finished =
+                    matches!(store.begin(&change(2, "10.0.0.2"), |_| {}), Ok(Ok(())));
                 if finished && confirm {
                     finished = store.commit().is_ok();
                 }
@@ -730,6 +846,81 @@ mod tests {
     }
 
     #[test]
+    fn edits_while_staging_stay() {
+        let router = Router::new();
+        let path = |name| router.0.path().join("config").join(name);
+        let (mut store, _) = router.open();
+        let edited = format!("{NETWORK}\toption metric '5'\n");
+        // One that is there already, and one that both create. Whatever comes
+        // first is taken back.
+        for (revision, name) in [(1, "network"), (2, "dhcp")] {
+            let mut before = router.files();
+            let result = store.begin(&change(revision, "10.0.0.1"), |files| {
+                assert_eq!(files, ["dhcp", "network"]);
+                fs::write(path(name), &edited).unwrap();
+            });
+            let failure = result.unwrap().unwrap_err();
+            assert_eq!(failure.kind(), FailureKind::LocalChanges);
+            assert!(failure.reason.starts_with(name), "{failure:?}");
+            before.insert(name.into(), edited.clone());
+            assert_eq!(router.files(), before);
+            let (_, recovered) = router.copy().open();
+            assert_eq!(recovered, Recovered::Nothing);
+            assert_eq!(store.last_failure(), Some(&failure));
+        }
+        assert!(!router.0.path().join("state/edited").exists());
+        // The next one takes them into account.
+        fs::write(path("dhcp"), "").unwrap();
+        store
+            .begin(&change(3, "10.0.0.1"), |_| {})
+            .unwrap()
+            .unwrap();
+        assert!(router.files()["network"].starts_with(&edited));
+    }
+
+    #[test]
+    fn edits_during_the_test_are_kept_apart() {
+        let begun = Router::new();
+        let before = begun.files();
+        let (mut store, _) = begun.open();
+        store
+            .begin(&change(1, "10.0.0.1"), |_| {})
+            .unwrap()
+            .unwrap();
+        let mut edited = begun.files();
+        for (name, content) in &mut edited {
+            content.push_str("# mine\n");
+            fs::write(begun.0.path().join("config").join(name), content).unwrap();
+        }
+        let kept = |router: &Router| -> BTreeMap<String, String> {
+            let entries = fs::read_dir(router.0.path().join("state/edited")).unwrap();
+            entries
+                .map(|e| e.unwrap())
+                .map(|e| (e.file_name().into_string().unwrap(), e.path()))
+                .map(|(name, path)| (name, fs::read_to_string(path).unwrap()))
+                .collect()
+        };
+        // Also if power is lost, and again while recovering from that.
+        for first in 0.. {
+            let router = begun.copy();
+            crash_after(Some(first));
+            let recovered = router.try_open().is_ok();
+            crash_after(None);
+            router.open();
+            assert_eq!(router.files(), before, "crash at {first}");
+            assert_eq!(kept(&router), edited, "crash at {first}");
+            if recovered {
+                assert!(first > 10);
+                break;
+            }
+        }
+        // Without room for them, the rollback works all the same.
+        fs::write(begun.0.path().join("state/edited"), "").unwrap();
+        assert_eq!(store.recover().unwrap(), Recovered::RolledBack);
+        assert_eq!(begun.files(), before);
+    }
+
+    #[test]
     fn refuses_two_entries_for_one_address() {
         let router = Router(scratch());
         let config = router.0.path().join("config");
@@ -747,7 +938,7 @@ mod tests {
                 packages,
                 ..Default::default()
             };
-            store.begin(&apply).unwrap()
+            store.begin(&apply, |_| {}).unwrap()
         };
         assert!(
             apply(1, "10.0.0.2")

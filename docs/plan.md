@@ -82,10 +82,12 @@ so a power cut before confirmation leaves the bad config in place. The agent run
 
 1. Refuse if owned sections changed locally since the last apply; report drift instead.
 2. Write new and original files to flash, fsync, and mark the transaction live with one rename.
-3. Move the new files into `/etc/config` and reload services. From here on, going forward or back is only renames, so a full flash cannot block a rollback.
+3. Move the new files into `/etc/config`, unless someone edited one since it was read, and reload services. From here on, going forward or back is only renames, so a full flash cannot block a rollback.
 4. Wait for services to settle, or the test would pass on the old config. Open a **new** connection to the server. An existing one can survive a config that blocks new ones.
 5. Server confirms the revision: delete the marker. Deadline passes (default 120 s): restore, reload, report failure.
 6. Marker found at boot: restore before the network starts.
+
+An edit made on the router during the test stays if the revision does. If it is reverted, `/etc/openwrt-mgmt/edited` keeps a copy of the edited file.
 
 A failed revision is refused if sent again; retrying takes a new revision. If the agent hangs, a watchdog restarts it, and it reverts on start.
 

@@ -191,7 +191,7 @@ impl Agent {
                 _ => continue,
             };
             eprintln!("applying revision {}", apply.revision);
-            match settled(self.store.begin(&apply)) {
+            match settled(self.store.begin(&apply, |_| {})) {
                 Ok(()) => {
                     drop(connection);
                     return Ok(self.confirm(&apply));
