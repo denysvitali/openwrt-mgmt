@@ -27,6 +27,7 @@ mod own;
 mod pace;
 mod place;
 mod portal;
+mod rekey;
 pub mod render;
 mod review;
 mod rollout;
@@ -110,6 +111,8 @@ pub struct Config {
     pub admin_emails: Vec<String>,
     pub sign_ups: bool,
     pub encryption_key: Option<String>,
+    /// The one before, for what is still encrypted with it.
+    pub old_encryption_key: Option<String>,
     /// The agent of the commit this server was built from, if there are packages of it.
     pub rolling_agent: Option<String>,
 }
@@ -135,6 +138,9 @@ impl App {
         if (config.rolling_agent.as_ref()).is_some_and(|v| parse_version(v).is_none()) {
             return Err("ROLLING_AGENT must be a version such as 1.2.3.4".into());
         }
+        if config.old_encryption_key.is_some() && config.encryption_key.is_none() {
+            return Err("ENCRYPTION_KEY_OLD needs the new one in ENCRYPTION_KEY".into());
+        }
         let key = hmac::Key::generate(hmac::HMAC_SHA256, &SystemRandom::new())
             .map_err(|_| "no randomness")?;
         let password = config.admin_password.as_ref();
@@ -157,7 +163,7 @@ impl App {
             handshakes: Default::default(),
             glances: Default::default(),
             vault: (config.encryption_key.as_deref())
-                .map(vault::Vault::new)
+                .map(|key| vault::Vault::new(key, config.old_encryption_key.as_deref()))
                 .transpose()?,
             rolling_agent: config.rolling_agent,
         })))
@@ -190,6 +196,7 @@ pub use alerts::watch as watch_alerts;
 pub use metrics::routes as metrics;
 pub use oidc::Provider;
 pub use outages::watch as watch_outages;
+pub use rekey::change_key;
 pub use rollout::watch as watch_rollouts;
 pub use telemetry::clean_up;
 

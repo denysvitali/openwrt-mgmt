@@ -422,6 +422,7 @@ A compromised server can reconfigure every router, so limit what it can ask for:
 - It could still open the firewall, ask for Wi-Fi passwords, or bring routers into a tailnet of its own. That is the price of managing these.
 - The agent has its own allowlist of UCI packages **and options**. Some UCI options run scripts (firewall includes, for example), so a package allowlist alone is not enough.
 - Settings and revisions contain passwords and keys. They are encrypted like webhooks, with `ENCRYPTION_KEY` held outside the database, and the portal never gets the keys back, not even in diffs.
+  The key can be changed while the server runs (`rekey.rs`), which knows every encrypted column.
 - Actions and images in CI are pinned by commit and digest, so nobody can change a build by moving a tag. Dependabot proposes new ones every month.
 - Agents get new versions from this repository's releases, not from the server. Signing the packages would also protect against someone with access to the releases.
 

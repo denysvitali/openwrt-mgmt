@@ -95,6 +95,9 @@ The server needs `ENCRYPTION_KEY` for this, from `openssl rand -hex 32`. It prot
 **Keep a copy: without it, the stored settings are lost.** Routers keep working either way.
 To start over without it: `UPDATE site SET settings = NULL, blueprint_id = NULL, blueprint_links = NULL; DELETE FROM blueprint; DELETE FROM webhook; UPDATE device SET sealed_settings = NULL; DELETE FROM revision;`
 
+To change the key, set the current one as `ENCRYPTION_KEY_OLD` next to a new `ENCRYPTION_KEY`, and restart. The server encrypts everything again while
+it runs, and says in its log once the old one can go. An older server needs the new key too then, and a backup from before the change needs the old one.
+
 1. Open a site, set its country, and add Wi-Fi networks, networks and fixed addresses.
 2. If the site has several routers, make all but one of them access points, on the page of each router.
 3. If a router has no network called `lan`, choose which one is the LAN of the site, on its Network tab. Nothing can be applied before that.

@@ -351,11 +351,11 @@ impl Taken {
     }
 }
 
-fn blueprint_place(id: i64) -> String {
+pub fn blueprint_place(id: i64) -> String {
     format!("blueprint {id}")
 }
 
-fn links_place(site: i64) -> String {
+pub fn links_place(site: i64) -> String {
     format!("{} blueprint", fleet::site_place(site))
 }
 

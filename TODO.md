@@ -55,7 +55,6 @@ What would make people choose this, in the order to build it.
 
 - [ ] **Sign releases** (M, agent). Package and checksum come from the same place, so whoever can write releases gets root on all routers. Ed25519 with `ring`, two keys in the agent, one of them offline. Publish signatures a release before the agent insists on them, also for Tailscale and the fallback.
 - [ ] **Update `golang.org/x/net` in `tailscale/go.mod`** (S). The weekly audit finds GO-2026-7051 in it, so it is red. Changes the image on small routers: try it with `mise run tailscale mips`.
-- [ ] **Change `ENCRYPTION_KEY`** (S). Also of `webhook.sealed`, `blueprint.settings` and `site.blueprint_links`. Today that means losing all settings. Accept the old one next to the new one, and encrypt again at the start.
 - [ ] **Limits set on the router** (M, agent). "Only monitor", "no Tailscale", "never send Wi-Fi passwords", which the server cannot change. Good for trying this out.
 - [ ] **Roles per site** (L). Once someone needs it, as it touches what keeps orgs apart.
 - [ ] **A NetworkPolicy in the Helm chart** (S). Off by default.

@@ -283,7 +283,7 @@ fn deliver(
     }
 }
 
-fn place(org: i64) -> String {
+pub fn place(org: i64) -> String {
     format!("webhook {org}")
 }
 

@@ -98,6 +98,12 @@ spec:
                   name: {{ .Values.secretName }}
                   key: encryption-key
                   optional: true
+            - name: ENCRYPTION_KEY_OLD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secretName }}
+                  key: encryption-key-old
+                  optional: true
             {{- if .Values.metrics.enabled }}
             - name: METRICS_LISTEN
               value: 0.0.0.0:9090

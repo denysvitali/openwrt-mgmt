@@ -324,7 +324,7 @@ pub fn open_revision(app: &App, device: i64, number: i64, config: &[u8]) -> Resu
 }
 
 /// Next to the config of the same revision.
-fn replaced_place(device: i64, number: i64) -> String {
+pub fn replaced_place(device: i64, number: i64) -> String {
     format!("{} replaced", revision_place(device, number))
 }
 

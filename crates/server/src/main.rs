@@ -1,6 +1,6 @@
 use openwrt_mgmt_server::{
-    App, Config, Provider, clean_up, metrics, migrate, router, watch_alerts, watch_outages,
-    watch_rollouts,
+    App, Config, Provider, change_key, clean_up, metrics, migrate, router, watch_alerts,
+    watch_outages, watch_rollouts,
 };
 use sqlx::PgPool;
 use std::error::Error;
@@ -28,6 +28,7 @@ The server is configured through environment variables:
   ADMIN_PASSWORD        without a provider: the login, at least 16 characters
   ENCRYPTION_KEY        protects stored Wi-Fi passwords, needed to configure routers:
                         openssl rand -hex 32
+  ENCRYPTION_KEY_OLD    the one before, to change it. The log says when it can go [none]
   LISTEN                address to listen on, plain HTTP [127.0.0.1:8080]
   METRICS_LISTEN        address for Prometheus metrics, without a login [none]
   ROLLING_AGENT         agent version for sites with rolling updates. The image built
@@ -80,6 +81,7 @@ fn config() -> Result<(String, Config), String> {
         admin_emails: emails.map(String::from).collect(),
         sign_ups: flag("SIGN_UPS")?,
         encryption_key: var("ENCRYPTION_KEY"),
+        old_encryption_key: var("ENCRYPTION_KEY_OLD"),
         rolling_agent: var("ROLLING_AGENT"),
     };
     Ok((need("DATABASE_URL")?, config))
@@ -95,11 +97,15 @@ async fn main() -> Result<(), Box<dyn Error>> {
     if config.encryption_key.is_none() {
         tracing::warn!("ENCRYPTION_KEY is not set, routers cannot be configured");
     }
+    let is_new_key = config.old_encryption_key.is_some();
     let listen = std::env::var("LISTEN").unwrap_or("127.0.0.1:8080".into());
 
     let db = PgPool::connect(&database).await?;
     migrate(&db).await?;
     let app = App::new(db, config)?;
+    if is_new_key {
+        tokio::spawn(change_key(app.clone()));
+    }
     tokio::spawn(clean_up(app.clone()));
     tokio::spawn(watch_rollouts(app.clone(), Duration::from_secs(5)));
     tokio::spawn(watch_outages(app.clone()));
