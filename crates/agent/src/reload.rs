@@ -4,7 +4,9 @@
 //! that differ, and writes the new checksums last. If it stops between the two,
 //! it sees nothing to announce once the old files are back, and the services
 //! keep running with the new ones. So this remembers which files may differ from
-//! what runs, and announces those itself if it cannot rely on `reload_config`.
+//! what runs, and announces those itself if it cannot rely on `reload_config`. That
+//! also says nothing about files it has no checksum of, such as those of a package
+//! that was just installed.
 //!
 //! The file for that survives the agent, but not a reboot, which reloads
 //! everything anyway. It has the number of attempts and then the packages.
@@ -17,6 +19,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+/// Of the config that `reload_config` has seen.
+const CHECKSUMS: &str = "/var/run/config.md5";
 /// Some routers are slow, but a hang must not keep a bad config for long.
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(60);
 const ANNOUNCE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -29,6 +33,7 @@ const MAX_RETRY: Duration = Duration::from_secs(3600);
 pub struct Reload {
     command: PathBuf,
     ubus: PathBuf,
+    checksums: PathBuf,
     timeout: Duration,
     file: PathBuf,
     owed: BTreeSet<String>,
@@ -47,6 +52,7 @@ impl Reload {
         Self {
             command: command.into(),
             ubus: "ubus".into(),
+            checksums: CHECKSUMS.into(),
             timeout: COMMAND_TIMEOUT,
             owed: lines.map(String::from).collect(),
             in_doubt: left.is_some(),
@@ -72,16 +78,26 @@ impl Reload {
         let owed: Vec<_> = self.owed.iter().map(String::as_str).collect();
         // First, as this is the one that works.
         let mut told = self.in_doubt && self.announce(&owed);
+        let new = self.without_checksum(&owed);
         let result = run(&mut Command::new(&self.command), self.timeout);
         if let Err(e) = &result {
             eprintln!("reload: {e}");
         }
         if !self.in_doubt {
-            told = result.is_ok() || self.announce(&owed);
+            told = self.announce(if result.is_ok() { &new } else { &owed });
         }
         self.in_doubt = result.is_err() || !told;
         self.retry = (!told).then(|| Instant::now() + delay(self.attempts));
         told
+    }
+
+    fn without_checksum<'a>(&self, packages: &[&'a str]) -> Vec<&'a str> {
+        let Ok(known) = fs::read_to_string(&self.checksums) else {
+            return Vec::new();
+        };
+        let known: BTreeSet<_> = known.lines().filter_map(|l| l.rsplit('/').next()).collect();
+        let new = packages.iter().filter(|p| !known.contains(*p));
+        new.copied().collect()
     }
 
     /// The files will stay as they are.
@@ -178,6 +194,7 @@ mod tests {
         fn open(&self) -> Reload {
             Reload {
                 ubus: self.path("ubus"),
+                checksums: self.path("checksums"),
                 timeout: Duration::from_millis(500),
                 ..Reload::open(&self.path("command"), &self.path("run"))
             }
@@ -207,6 +224,18 @@ mod tests {
         assert!(!router.path("run/reload").exists());
         assert_eq!(router.announced(), ["reload", "reload"]);
         assert!(router.open().retry.is_none());
+    }
+
+    #[test]
+    fn announces_what_the_command_does_not_know() {
+        let router = Router::new();
+        router.write("checksums", "ab  /var/run/config.check/network\n");
+        let mut reload = router.open();
+        reload.owe(&["network", "sqm"]);
+        assert!(reload.run());
+        assert_eq!(router.announced(), ["reload".into(), event("sqm")]);
+        reload.finish();
+        assert!(!router.path("run/reload").exists());
     }
 
     #[test]
