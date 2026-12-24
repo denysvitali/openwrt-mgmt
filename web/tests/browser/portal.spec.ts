@@ -23,6 +23,10 @@ const PAGES = [
   ["clients", "Clients"],
   ["sites", "Sites"],
   ["sites/1", "Office"],
+  ["sites/1/wifi", "Office"],
+  ["sites/1/networks", "Office"],
+  ["sites/1/addresses", "Office"],
+  ["sites/1/settings", "Office"],
   ["activity", "Activity"],
   ["settings", "Settings"],
   ["routers/10", "gateway"],
@@ -41,7 +45,12 @@ test("every page opens and fits on the screen", async ({ page }) => {
   for (const [view, title] of PAGES) {
     await page.goto(`/#${view}`);
     await expect(page.getByRole("heading", { level: 1 })).toHaveText(title);
-    await expect(page.locator("main .mantine-Skeleton-root")).toHaveCount(0);
+    // Empty at first, then with what it looks like.
+    await expect(
+      page.locator(
+        "main [role=status]:is(:empty, :has(.mantine-Skeleton-root))",
+      ),
+    ).toHaveCount(0);
     const tooWide = await page.evaluate(
       () => document.documentElement.scrollWidth - innerWidth,
     );
@@ -83,6 +92,7 @@ test("a new Wi-Fi network is reviewed and applied", async ({
   server,
 }) => {
   await page.goto("/#sites/1");
+  await page.getByRole("tab", { name: "Wi-Fi" }).click();
   await page.getByRole("button", { name: "Add Wi-Fi" }).click();
   const dialog = page.getByRole("dialog");
   await dialog.getByLabel("Name (SSID)").fill("Guests");
