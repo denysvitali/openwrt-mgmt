@@ -115,10 +115,7 @@ fn router_survives_bad_config_and_power_loss() {
     vm.ok("! uci show | grep -E '\\.mg[a-z]*1'");
     assert!(vm.run("uci get network.guest.ipaddr").contains("10.99.0.1"));
     assert!(vm.run("ifstatus guest").contains("\"up\": true"));
-    println!(
-        "{}",
-        vm.run("grep VmRSS /proc/$(pidof openwrt-mgmt-agent)/status")
-    );
+    needs_little_memory(&mut vm);
 
     // An upgrade keeps the settings and restarts the agent.
     let settings = vm.run("cat /etc/config/openwrt-mgmt");
@@ -403,6 +400,18 @@ fn sets_up_small_tailscale(vm: &mut Vm, server: &FakeServer) {
     );
 }
 
+/// The budget for an idle agent, see `docs/plan.md`.
+fn needs_little_memory(vm: &mut Vm) {
+    let status = vm.run("grep VmRSS /proc/$(pidof openwrt-mgmt-agent)/status");
+    println!("{status}");
+    let used = status
+        .split_whitespace()
+        .nth(1)
+        .and_then(|n| n.parse().ok());
+    let used: u32 = used.unwrap_or_else(|| panic!("no size: {status}"));
+    assert!(used <= 8 * 1024, "{used} kB");
+}
+
 /// Leaves that many MB.
 fn fill_storage(vm: &mut Vm, left: u32) {
     let free = "$(df -m / | awk 'END { print $4 }')";
@@ -537,10 +546,7 @@ fn measures_wifi() {
         surveys.any(|s| s.noise_dbm == Some(-92) && s.active_ms > Some(0))
     };
     server.wait_for_report(APPLY, |r| has_client(r) && is_measured(r));
-    println!(
-        "{}",
-        vm.run("grep VmRSS /proc/$(pidof openwrt-mgmt-agent)/status")
-    );
+    needs_little_memory(&mut vm);
 }
 
 fn install(vm: &mut Vm, root: &Path, server: &FakeServer, version: &str) {

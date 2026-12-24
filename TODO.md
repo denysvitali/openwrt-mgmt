@@ -137,7 +137,6 @@ What would make people choose this, in the order to build it. The first one make
 - [ ] **Do not plan all routers all the time** (M). Each open tab renders the config of the whole org every 5 s, and so does each scrape of `/metrics`, which does not need it. Previews and applying must stay fresh.
 - [ ] **A simulated fleet** (M). Nobody knows how many routers one server carries. 500 routers, a restart, the slowest confirmation, month charts. On demand, not before releases.
 - [ ] **Go back to the previous server** (M). It refuses to start after a newer migration. Allow it, and test old, new, old in CI.
-- [ ] **Check memory in the VM test** (S). The plan says that CI enforces 8 MB, but it only prints the number.
 - [ ] **A browser test** (S). The portal has none. One run through the main pages on phone and desktop with a fake API would do.
 
 ## Decisions for the owner
