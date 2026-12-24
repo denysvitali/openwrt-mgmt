@@ -510,8 +510,9 @@ async fn next(
     seen: i64,
     protocol_version: u32,
 ) -> Result<Option<Body>, Error> {
-    let found: Option<(i64, bool, Vec<u8>)> = sqlx::query_as(
-        "SELECT number, overwrite, config FROM revision r WHERE device_id = $1 AND number > $2
+    let found: Option<(i64, bool, Vec<u8>, bool)> = sqlx::query_as(
+        "SELECT number, overwrite, config, state = 'sent'
+         FROM revision r WHERE device_id = $1 AND number > $2
          AND state IN ('queued', 'sent')
          AND (first OR EXISTS (SELECT FROM revision f
              WHERE f.rollout = r.rollout AND f.first AND f.state = 'applied')
@@ -525,7 +526,7 @@ async fn next(
     let waits = found.is_some() && updates::is_running(app, device).await?;
     // If so, this is called again with the next news from the router.
     app.0.online.set_config_waits(device, waits);
-    let Some((number, overwrite, config)) = found.filter(|_| !waits) else {
+    let Some((number, overwrite, config, again)) = found.filter(|_| !waits) else {
         return Ok(None);
     };
     let config = match open_revision(app, device, number, &config) {
@@ -580,7 +581,7 @@ async fn next(
     .await?;
     drop_orphans(&mut *tx).await?;
     let report = app.0.online.report(device).unwrap_or_default();
-    awaited::remember(&mut tx, device, &report).await?;
+    awaited::remember(&mut tx, device, &report, again).await?;
     tx.commit().await?;
     tracing::info!(device, revision = number, "sending config");
     Ok(Some(Body::Apply(Apply {

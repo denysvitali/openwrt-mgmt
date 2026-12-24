@@ -35,14 +35,22 @@ fn clients(report: &Report) -> BTreeMap<&str, bool> {
     cable.chain(stations(report).map(|s| (s, true))).collect()
 }
 
-/// Remembers who is there right before the config changes.
-pub async fn remember(db: &mut PgConnection, device: i64, report: &Report) -> Result<(), Error> {
-    // Those that are missing since an earlier config still are.
+/// Remembers who is there right before the config changes. `again` if it was sent
+/// before, but the router did not say that it got it.
+pub async fn remember(
+    db: &mut PgConnection,
+    device: i64,
+    report: &Report,
+    again: bool,
+) -> Result<(), Error> {
+    // Those that are missing since an earlier config still are, unless that one
+    // never worked, as they could come back any time then.
     sqlx::query(
         "DELETE FROM awaited_client USING device WHERE device_id = $1 AND device.id = $1
-         AND (back OR awaited_since < now() - interval '1 day')",
+         AND (back OR awaited_since < now() - interval '1 day' OR awaited_since IS NULL AND NOT $2)",
     )
     .bind(device)
+    .bind(again)
     .execute(&mut *db)
     .await?;
     let (macs, wifi): (Vec<&str>, Vec<bool>) = clients(report).into_iter().unzip();
@@ -193,10 +201,12 @@ mod tests {
             Some((clients.here, clients.back, clients.before))
         };
         let missing = async |site| missing(&pool, site).await.unwrap();
-        let sending = async |macs: &[&str]| {
+        let send = async |macs: &[&str], again| {
             let mut db = pool.acquire().await.unwrap();
-            remember(&mut db, 1, &report(macs)).await.unwrap();
+            let report = report(macs);
+            remember(&mut db, 1, &report, again).await.unwrap();
         };
+        let sending = async |macs: &[&str]| send(macs, false).await;
         let works = async || {
             let mut db = pool.acquire().await.unwrap();
             config_works(&mut db, 1).await.unwrap();
@@ -233,6 +243,14 @@ mod tests {
         sending(&["e"]).await;
         works().await;
         assert_eq!(count(1).await, Some((0, 0, 1)), "the others are forgotten");
+
+        // One was cancelled, and the router never said what became of it.
+        sending(&["long gone"]).await;
+        sending(&["f"]).await;
+        // The next one was lost on its way.
+        send(&[], true).await;
+        works().await;
+        assert_eq!(count(1).await, Some((0, 0, 1)));
 
         // The router went back to what it had.
         sending(&["a"]).await;
