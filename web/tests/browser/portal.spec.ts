@@ -71,9 +71,18 @@ test("a login leads to where the link points", async ({ page, server }) => {
   );
 });
 
-test("the main navigation, a filter and the way back", async ({ page }) => {
+test("the main navigation, a filter and the way back", async ({
+  page,
+  server,
+}) => {
   await page.goto("/");
   await expect(page.locator("tbody tr")).toHaveCount(3);
+  // Three are easy to find without it.
+  await expect(page.getByPlaceholder("Search routers")).toHaveCount(0);
+  for (const id of [21n, 22n, 23n])
+    server.devices.push({ ...server.devices[0], id, hostname: `shop-${id}` });
+  await page.reload();
+  await expect(page.locator("tbody tr")).toHaveCount(6);
   await page.getByPlaceholder("Search routers").fill("garden");
   await expect(page.locator("tbody tr")).toHaveCount(1);
   await page.getByRole("link", { name: "ap-garden" }).click();
