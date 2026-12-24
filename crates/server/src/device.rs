@@ -1,6 +1,6 @@
 //! Connections from routers.
 
-use crate::{App, awaited, fleet, random, telemetry, updates};
+use crate::{App, awaited, fleet, outages, random, telemetry, updates};
 use axum::extract::State;
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade, close_code};
 use axum::response::Response;
@@ -253,17 +253,23 @@ async fn store_status(app: &App, device: i64, status: &Status) -> Result<(), Err
     if status.applied_revision.max(failed) > MAX_REVISION {
         return Err("implausible revision".into());
     }
-    sqlx::query(
+    let mut tx = app.0.db.begin().await?;
+    let away: Option<f64> = sqlx::query_scalar(
         "UPDATE device SET last_seen = now(), agent_version = $2, protocol_version = $3,
-         applied_revision = $4, failed_revision = $5 WHERE id = $1",
+         applied_revision = $4, failed_revision = $5
+         FROM (SELECT id, last_seen FROM device WHERE id = $1 FOR UPDATE) before
+         WHERE device.id = before.id
+         RETURNING extract(epoch FROM now() - before.last_seen)::float8",
     )
     .bind(device)
     .bind(clean(&status.agent_version))
     .bind(i64::from(status.protocol_version))
     .bind(i64::try_from(status.applied_revision)?)
     .bind(i64::try_from(failed)?)
-    .execute(&app.0.db)
+    .fetch_optional(&mut *tx)
     .await?;
+    outages::end(&mut tx, device, away.unwrap_or_default()).await?;
+    tx.commit().await?;
     Ok(())
 }
 
@@ -513,6 +519,8 @@ async fn serve(
     let mut scanning: Vec<oneshot::Sender<WifiScan>> = Vec::new();
     // Since the last tick of `seen`, which comes every minute.
     let mut reports = 0;
+    // Until its first report.
+    let mut unexplained = true;
     loop {
         if std::mem::take(&mut check)
             && let Some(body) = fleet::react(app, device, &status).await?
@@ -542,6 +550,10 @@ async fn serve(
                         reports += 1;
                         let report = sanitize(*report);
                         uplink.clone_from(&report.uplink_device);
+                        let uptime = report.system.as_ref().map(|s| s.uptime_secs as f64);
+                        if let Some(uptime) = uptime.filter(|_| std::mem::take(&mut unexplained)) {
+                            outages::explain(app, device, uptime).await?;
+                        }
                         updates::store_failure(app, device, report.upgrade_failure.as_ref())
                             .await?;
                         store_report(app, device, &status.agent_version, report).await?;
@@ -625,8 +637,13 @@ async fn serve(
             _ = seen.tick() => {
                 reports = 0;
                 let mut tx = telemetry::begin_unhurried(app).await?;
-                sqlx::query("UPDATE device SET last_seen = now() WHERE id = $1")
+                // It may be gone already, which takes a while to notice.
+                sqlx::query(
+                    "UPDATE device SET last_seen = greatest(last_seen, now() - make_interval(secs => $2))
+                     WHERE id = $1",
+                )
                     .bind(device)
+                    .bind(heard.elapsed().as_secs_f64())
                     .execute(&mut *tx)
                     .await?;
                 tx.commit().await?;

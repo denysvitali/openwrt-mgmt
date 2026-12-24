@@ -416,6 +416,8 @@ async fn orgs_cannot_reach_each_other(db: PgPool) {
         (Method::POST, format!("{device}/restart")),
         (Method::POST, format!("{device}/log")),
         (Method::GET, format!("{device}/metrics/1")),
+        (Method::GET, format!("{site}/outages/24")),
+        (Method::GET, format!("{device}/outages/24")),
         (
             Method::GET,
             format!("{site}/clients/02:00:00:00:00:01/metrics/1"),

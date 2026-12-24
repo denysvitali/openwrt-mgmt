@@ -707,6 +707,11 @@ tr:hover .list-name :is(a, button) {
   opacity: 0.25;
 }
 
+.chart-outage {
+  fill: var(--mantine-color-dimmed);
+  opacity: 0.18;
+}
+
 .chart line {
   stroke: var(--mantine-color-dimmed);
   vector-effect: non-scaling-stroke;

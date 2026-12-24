@@ -5,7 +5,7 @@ use crate::device::Event;
 use crate::exposure::Firewall;
 use crate::fleet::{self, Plan};
 use crate::http::{self, Body, Proto, Result, refuse};
-use crate::{App, awaited, clients, config, hex, metrics, orgs, random, rollout, updates};
+use crate::{App, awaited, clients, config, hex, metrics, orgs, outages, random, rollout, updates};
 use axum::Extension;
 use axum::Router;
 use axum::extract::{DefaultBodyLimit, Request, State};
@@ -56,6 +56,7 @@ pub fn routes(app: App) -> Router<App> {
         .merge(clients::routes())
         .merge(config::routes())
         .merge(orgs::org_routes())
+        .merge(outages::routes())
         .layer(middleware::from_fn_with_state(
             app.clone(),
             auth::require_org,

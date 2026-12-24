@@ -16,6 +16,7 @@ mod http;
 mod import;
 mod metrics;
 mod orgs;
+mod outages;
 mod own;
 mod portal;
 pub mod render;
@@ -168,6 +169,7 @@ pub fn router(app: App) -> Router {
 
 pub use google::Google;
 pub use metrics::routes as metrics;
+pub use outages::watch as watch_outages;
 pub use rollout::watch as watch_rollouts;
 pub use telemetry::clean_up;
 

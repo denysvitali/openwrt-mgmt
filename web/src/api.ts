@@ -21,6 +21,7 @@ import {
   MembersSchema,
   MetricsSchema,
   NeighborhoodSchema,
+  OutagesSchema,
   OverviewSchema,
   PreviewSchema,
   RestoreRequestSchema,
@@ -213,6 +214,10 @@ export const setRollingUpdates = (site: bigint, on: boolean) =>
 
 export const metrics = async (device: bigint, hours: number) =>
   read(MetricsSchema, await send("GET", `devices/${device}/metrics/${hours}`));
+
+/** `of` is a router or a site such as "sites/1", or empty for all routers. */
+export const outages = async (of: string, hours: number) =>
+  read(OutagesSchema, await send("GET", `${of && `${of}/`}outages/${hours}`));
 
 export const clientMetrics = async (site: bigint, mac: string, hours: number) =>
   read(

@@ -41,6 +41,7 @@ import {
 import { type Act, Loading } from "./App";
 import * as api from "./api";
 import { RouterList } from "./Devices";
+import { Outages } from "./Outages";
 import { Rollout } from "./Rollout";
 import {
   CanEdit,
@@ -87,6 +88,7 @@ export function Site({
   site,
   devices,
   rollingAgent,
+  loadedAt,
   act,
   onAddRouter,
 }: {
@@ -95,6 +97,7 @@ export function Site({
   devices: Device[];
   /** Empty if the server only offers releases. */
   rollingAgent: string;
+  loadedAt?: Date;
   act: Act;
   onAddRouter: () => void;
 }) {
@@ -256,6 +259,9 @@ export function Site({
         </>
       )}
 
+      {routers.some((d) => d.approved) && (
+        <Outages of={`sites/${id}`} devices={routers} loadedAt={loadedAt} />
+      )}
       <Updates site={site} rollingAgent={rollingAgent} act={act} />
 
       {dialog && editing.kind === "site" && <SiteForm {...dialog} />}

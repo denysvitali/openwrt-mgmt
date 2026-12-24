@@ -266,6 +266,7 @@ the thing belongs to it. Queries for lists filter by org themselves. Updates of 
 - `rollout`: what is still open about revisions that were created together. Without a row, nothing is.
 - `device`: applied and failed revision, last seen, model, OpenWrt version, and its radios and LAN as last reported.
 - Clients and leases are kept in memory for connected routers only, and put together when someone looks: the gateway knows names and addresses, an access point who is on its Wi-Fi.
+- `outage`: when a router was away for more than three minutes, for a year. `ended_at IS NULL` while it is. `server_run` says when the server was there to notice.
 - `sample`: one row per router and minute with all its measurements, kept for 30 days, about 20 MB per router. `series` says what they are.
 - `client_sample`: the same for its Wi-Fi clients, about 70 MB for 30 of them. Apart, so that the charts of a router need not read through them.
 
@@ -296,6 +297,12 @@ no internet traffic of its own, so it shows what goes over its Wi-Fi, and only g
   there and when, for 30 days.
 - **The way out:** 30 pings a minute to the gateway, the DNS server and our server. Routers talk to these anyway, so nobody else learns about
   them. Who never answers is left out. Results only arrive while the router is connected, so an outage is a gap and not a loss of 100%.
+
+### Outages
+
+A router says since when it is running once it is back. If it started in the meantime, it had no power. Otherwise its line did not work, or, if the server
+was not running for most of that time, nobody can tell, and it does not count against the router's availability. After a start of the server, an outage
+only opens after five minutes, as all routers have to come back first.
 
 ### Portal
 

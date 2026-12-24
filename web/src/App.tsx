@@ -291,6 +291,7 @@ function Portal({
             site={site}
             devices={devices}
             rollingAgent={rollingAgent}
+            loadedAt={loadedAt}
             act={act}
             onAddRouter={() => setAdding({ site })}
           />

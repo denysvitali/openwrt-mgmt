@@ -9,15 +9,16 @@ use openwrt_mgmt_e2e::{section, tls_config};
 use openwrt_mgmt_proto::portal::apply_request::Item;
 use openwrt_mgmt_proto::portal::{
     AddSiteRequest, AgentUpdate, ApplyRequest, ConfigState, Device, DeviceDetail, EnrollmentToken,
-    Import, ImportRequest, LoginRequest, Metrics, Neighborhood, Overview, Preview, RestoreRequest,
-    RevisionDetail, RevisionState, RolloutState, SaveSiteRequest, Series, SiteDetail,
+    Import, ImportRequest, LoginRequest, Metrics, Neighborhood, OutageCause, Outages, Overview,
+    Preview, RestoreRequest, RevisionDetail, RevisionState, RolloutState, SaveSiteRequest, Series,
+    SiteDetail,
 };
 use openwrt_mgmt_proto::settings::{
     Action, Band, DeviceSettings, Edit, OwnNetwork, Radio, Security, SiteSettings, Wifi,
 };
 use openwrt_mgmt_proto::v1::{
     AccessPoint, AgentMessage, Hello, Option as UciOption, Report, ServerMessage, Station, Status,
-    SystemLog, UpgradeFailure, UpgradeProgress, UpgradeStep, agent_message, option::Value,
+    System, SystemLog, UpgradeFailure, UpgradeProgress, UpgradeStep, agent_message, option::Value,
     server_message,
 };
 use openwrt_mgmt_proto::{Message, signed_content};
@@ -2314,4 +2315,54 @@ async fn agents_update_one_after_the_other(db: PgPool) {
     assert_eq!(new().await, latest);
     a.stop();
     b.stop();
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn a_router_tells_why_it_was_away(db: PgPool) {
+    let (server, ca) = setup(db.clone()).await;
+    let run = "INSERT INTO server_run (started_at) VALUES (now() - interval '1 day')";
+    sqlx::query(run).execute(&db).await.unwrap();
+    let status = Status {
+        protocol_version: 4,
+        agent_version: env!("CARGO_PKG_VERSION").into(),
+        ..Default::default()
+    };
+    let report = |uptime_secs| Report {
+        system: Some(System {
+            uptime_secs,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let token = server.add_site_and_token().await;
+    let mut router = Scripted::connect(&server, &ca, &token, status.clone());
+    let id = server.wait_for_device("pending", true, false).await;
+    let approve = format!("/api/devices/{id}/approve");
+    server.change(Method::POST, &approve, ()).await;
+
+    // It was running for longer than it was away, and then for less.
+    for (uptime, cause) in [(5000, OutageCause::Line), (60, OutageCause::Power)] {
+        drop(router);
+        server.wait_for_device("offline", false, true).await;
+        let earlier = "UPDATE device SET last_seen = now() - interval '10 minutes';
+            UPDATE outage SET started_at = started_at - interval '1 hour',
+                ended_at = ended_at - interval '1 hour'";
+        sqlx::raw_sql(earlier).execute(&db).await.unwrap();
+        router = Scripted::connect(&server, &ca, "", status.clone());
+        server.wait_for_device("back", true, true).await;
+        let report = agent_message::Body::Report(Box::new(report(uptime)));
+        router.say(report);
+        let path = format!("/api/devices/{id}/outages/24");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let found: Outages = decode(server.send(Method::GET, &path, ()).await).await;
+            let last = found.outages[0];
+            if last.cause() == cause {
+                assert!((595..=620).contains(&(last.ended_at.unwrap() - last.started_at)));
+                break;
+            }
+            assert!(Instant::now() < deadline, "not {cause:?}: {last:?}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
 }

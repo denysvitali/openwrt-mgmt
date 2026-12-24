@@ -28,6 +28,10 @@ export const percent = (value: number) => {
   return `${isSmall ? Number(hundredths.toFixed(1)) : Math.round(hundredths)}%`;
 };
 
+/** Never says 100% if there was an outage. */
+export const availability = (share: number) =>
+  `${Math.floor(share * 10_000) / 100}%`;
+
 export const dbm = (value: number) => `${Math.round(value)} dBm`;
 
 export const milliseconds = (seconds: number) => {

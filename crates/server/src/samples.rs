@@ -280,3 +280,20 @@ pub fn defaults() -> Report {
         ..Default::default()
     }
 }
+
+/// A server whose only router is approved.
+pub async fn app_with_router(db: &sqlx::PgPool) -> (crate::App, i64) {
+    let device = sqlx::query_scalar(
+        "WITH home AS (INSERT INTO site (org_id, name)
+             SELECT id, 'Home' FROM org RETURNING id, org_id)
+         INSERT INTO device (org_id, site_id, public_key, approved, hostname)
+         SELECT org_id, id, '', true, 'router' FROM home RETURNING id",
+    );
+    let device = device.fetch_one(db).await.unwrap();
+    let config = crate::Config {
+        public_url: "https://portal.example".into(),
+        admin_password: Some("correct horse battery".into()),
+        ..Default::default()
+    };
+    (crate::App::new(db.clone(), config).unwrap(), device)
+}

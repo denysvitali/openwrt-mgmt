@@ -12,7 +12,13 @@ import {
   useId,
   useState,
 } from "react";
-import type { Metrics, Series } from "../gen/openwrt_mgmt/portal/v1/portal_pb";
+import type {
+  Metrics,
+  Outage,
+  Outages,
+  Series,
+} from "../gen/openwrt_mgmt/portal/v1/portal_pb";
+import { availability } from "./format";
 import { ErrorNotice, Section, useLoad } from "./ui";
 
 const RANGES = [
@@ -30,6 +36,8 @@ export type Time = {
   /** What is pointed at in any of them, in Unix time. */
   hovered?: number;
   setHovered: (at?: number) => void;
+  /** When the router was away. */
+  outages: Outage[];
 };
 
 export type Line = {
@@ -48,6 +56,7 @@ export function Measurements({
   title,
   about,
   load,
+  loadOutages,
   subject,
   loadedAt,
   cols = { base: 1, md: 2 },
@@ -56,6 +65,8 @@ export function Measurements({
   title: string;
   about?: string;
   load: (hours: number) => Promise<Metrics>;
+  /** Of the router, to show why there are no measurements. */
+  loadOutages?: (hours: number) => Promise<Outages>;
   /** What is loaded. Loads again if it changes. */
   subject: string | bigint;
   loadedAt?: Date;
@@ -67,10 +78,20 @@ export function Measurements({
   // Routers send once a minute.
   const minute = Math.floor((loadedAt?.getTime() ?? 0) / 60_000);
   const { data, error } = useLoad(() => load(hours), [subject, hours, minute]);
+  const { data: away } = useLoad(
+    async () => loadOutages?.(hours),
+    [subject, hours, minute],
+  );
+  const outages = away?.outages ?? [];
+  const online = away?.availability[0]?.share;
   return (
     <Section
       title={title}
-      about={about}
+      about={
+        outages.length > 0 && online !== undefined
+          ? `Online ${availability(online)} of the time. It was away where the charts are gray.`
+          : about
+      }
       action={
         <SegmentedControl
           size="xs"
@@ -90,7 +111,13 @@ export function Measurements({
       )}
       {data && data.series.length > 0 && (
         <SimpleGrid cols={cols} spacing="xl" verticalSpacing="lg">
-          {children(data, { step: data.step, hours, hovered, setHovered })}
+          {children(data, {
+            step: data.step,
+            hours,
+            hovered,
+            setHovered,
+            outages,
+          })}
         </SimpleGrid>
       )}
     </Section>
@@ -185,6 +212,7 @@ export function Chart({
   hours,
   hovered,
   setHovered,
+  outages,
   about,
   max = 0,
   min = 0,
@@ -365,6 +393,20 @@ export function Chart({
               onPointerDown={hover}
               onPointerLeave={() => setHovered(undefined)}
             >
+              {outages.map(({ startedAt, endedAt }) => {
+                const from = x(Math.max(Number(startedAt), start));
+                const to = x(Math.min(Number(endedAt ?? end), end));
+                // Short ones stay visible in a month.
+                return (
+                  <rect
+                    key={startedAt}
+                    className="chart-outage"
+                    x={from}
+                    width={Math.max(to - from, 1.5)}
+                    height={HEIGHT}
+                  />
+                );
+              })}
               {lines.map((l, i) => (
                 <g key={l.label} style={color(i)}>
                   <linearGradient id={`${id}-${i}`} x2="0" y2="1">

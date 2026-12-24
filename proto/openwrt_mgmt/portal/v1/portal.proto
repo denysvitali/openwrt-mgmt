@@ -565,6 +565,43 @@ message Metrics {
   repeated Series series = 2;
 }
 
+// GET /api/outages/{hours}, /api/sites/{id}/outages/{hours} and
+// /api/devices/{id}/outages/{hours}: when routers were away for more than three
+// minutes, the newest first. The last 500 of up to 30 days.
+message Outages {
+  repeated Outage outages = 1;
+  // Of each approved router.
+  repeated Availability availability = 2;
+}
+
+message Outage {
+  int64 device_id = 1;
+  // Unix time. When the server heard from it last.
+  int64 started_at = 2;
+  // Unset while it lasts.
+  optional int64 ended_at = 3;
+  OutageCause cause = 4;
+}
+
+// The likely one, as the router tells once it is back.
+enum OutageCause {
+  // It is not back yet, or its agent is too old to tell.
+  OUTAGE_CAUSE_UNSPECIFIED = 0;
+  // It started again in the meantime.
+  OUTAGE_CAUSE_POWER = 1;
+  // It was running, but could not reach the server.
+  OUTAGE_CAUSE_LINE = 2;
+  // This server was not running itself.
+  OUTAGE_CAUSE_SERVER = 3;
+}
+
+message Availability {
+  int64 device_id = 1;
+  // From 0 to 1, in the hours that were asked for, or since the router is there.
+  // Time when the server was not running does not count against it.
+  double share = 2;
+}
+
 // Named as in OpenTelemetry. Counters are rates per second.
 message Series {
   string name = 1;

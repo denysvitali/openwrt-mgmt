@@ -476,6 +476,8 @@ pub async fn clean_up(app: App) {
             "DELETE FROM sample WHERE at < now() - make_interval(days => $1)",
             "DELETE FROM client_sample WHERE at < now() - make_interval(days => $1)",
             "DELETE FROM series WHERE last_used < current_date - $1 - 1",
+            // One longer than needed, so that it is clear since when it is known.
+            "DELETE FROM server_run WHERE alive_at < now() - make_interval(days => $1 + 1)",
         ] {
             let result = sqlx::query(query).bind(KEEP_DAYS).execute(&app.0.db).await;
             if let Err(e) = result {
@@ -486,6 +488,10 @@ pub async fn clean_up(app: App) {
             "DELETE FROM session WHERE expires_at < now()",
             "DELETE FROM awaited_client USING device
              WHERE device.id = device_id AND awaited_since < now() - interval '1 day'",
+            // An unstable line has many, and a year of them says nothing new.
+            "DELETE FROM outage WHERE ended_at < now() - interval '1 year' OR id IN (
+                 SELECT id FROM (SELECT id, row_number() OVER (PARTITION BY device_id ORDER BY id DESC)
+                     FROM outage) o WHERE row_number > 500)",
             "DELETE FROM rollout WHERE NOT EXISTS (SELECT FROM revision WHERE rollout = rollout.id)",
         ] {
             if let Err(e) = sqlx::query(query).execute(&app.0.db).await {
@@ -544,21 +550,7 @@ mod tests {
 
     #[sqlx::test]
     async fn series_are_looked_up_at_once(db: sqlx::PgPool) {
-        let device: i64 = sqlx::query_scalar(
-            "WITH home AS (INSERT INTO site (org_id, name)
-                 SELECT id, 'Home' FROM org RETURNING id, org_id)
-             INSERT INTO device (org_id, site_id, public_key)
-             SELECT org_id, id, '' FROM home RETURNING id",
-        )
-        .fetch_one(&db)
-        .await
-        .unwrap();
-        let config = crate::Config {
-            public_url: "https://portal.example".into(),
-            admin_password: Some("correct horse battery".into()),
-            ..Default::default()
-        };
-        let app = App::new(db.clone(), config).unwrap();
+        let (app, device) = crate::samples::app_with_router(&db).await;
         let record = async |names: &[String]| {
             let metrics = names.iter().map(|name| Metric {
                 name: name.clone(),
