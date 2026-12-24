@@ -65,6 +65,32 @@ if [[ $action == package ]]; then
   install -D -m 755 "$bin" "$stage/usr/sbin/$name"
   chmod -R u=rwX,go=rX "$stage"
   (cd "$stage" && find . -type f -printf '/%P\n' | sort) >"$stage/lib/apk/packages/$name.list"
+
+  # For OpenWrt before 25.12. The last name is what Qualcomm's variant of it uses, for example
+  # on routers of GL.iNet.
+  control=$(mktemp -d)
+  trap 'rm -rf "$stage" "$control"' EXIT
+  pack() { tar -C "$1" --format=gnu --numeric-owner --owner=0 --group=0 --sort=name --mtime=@0 -cf - "${@:2}" | gzip -n; }
+  mkdir "$control/meta"
+  install -m 755 "$root/openwrt/scripts/post-install" "$control/meta/postinst"
+  install -m 755 "$root/openwrt/scripts/pre-deinstall" "$control/meta/prerm"
+  echo /etc/config/openwrt-mgmt >"$control/meta/conffiles"
+  chmod 644 "$control/meta/conffiles"
+  echo 2.0 >"$control/debian-binary"
+  pack "$stage" . >"$control/data.tar.gz"
+  ipks=("${packages[@]}")
+  [[ $arch != aarch64 ]] || ipks+=(aarch64_cortex-a53_neon-vfpv4)
+  for name_of_arch in "${ipks[@]}"; do
+    printf '%s\n' "Package: $name" "Version: $version" "Depends: ca-bundle" "Section: admin" \
+      "Architecture: $name_of_arch" "Installed-Size: $(du -sb "$stage" | cut -f1)" \
+      "Description: Lets an openwrt-mgmt server watch this router" >"$control/meta/control"
+    chmod 644 "$control/meta/control"
+    pack "$control/meta" . >"$control/control.tar.gz"
+    out=$dist/$name-$version-$name_of_arch.ipk
+    pack "$control" ./debian-binary ./data.tar.gz ./control.tar.gz >"$out"
+    echo "$out"
+  done
+
   # In a container, because the package records who owns the files.
   docker run --rm -i -v "$stage:/stage:ro" -v "$root/openwrt/scripts:/scripts:ro" -v "$dist:/dist" \
     "$ALPINE" sh -eu -s "$name" "$version" "$(id -u):$(id -g)" "${packages[@]}" <<'EOF'

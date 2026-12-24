@@ -3,10 +3,11 @@
 
 use crate::report::scalar;
 use crate::store::Store;
+use crate::system::has_opkg;
 use openwrt_mgmt_proto::v1::{Apply, Limits};
 
 const FILE: &str = "openwrt-mgmt";
-pub const ONLY_MONITOR: &str = "The router only allows monitoring, see /etc/config/openwrt-mgmt";
+pub const ONLY_MONITOR: &str = "The router only allows monitoring: its OpenWrt is older than 25.12, or /etc/config/openwrt-mgmt says so";
 const NO_TAILSCALE: &str = "The router does not allow Tailscale, see /etc/config/openwrt-mgmt";
 
 pub fn read(store: &Store) -> Limits {
@@ -20,6 +21,13 @@ pub fn read(store: &Store) -> Limits {
 
 /// `None` if the file cannot be read.
 pub fn known(store: &Store) -> Option<Limits> {
+    let mut limits = configured(store)?;
+    // No config was ever tried on these.
+    limits.only_monitor |= has_opkg();
+    Some(limits)
+}
+
+fn configured(store: &Store) -> Option<Limits> {
     if !store.config().join(FILE).exists() {
         return Some(Limits::default());
     }

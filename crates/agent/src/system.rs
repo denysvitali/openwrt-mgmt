@@ -43,7 +43,16 @@ pub fn collect(store: &Store, report: &mut Report) {
     let running = ubus("service", "list");
     report.services = services(&running);
     report.https = luci::https(store, &running).into();
-    report.packages = packages(&read("/lib/apk/db/installed"));
+    report.packages = match has_opkg() {
+        true => packages(&read("/usr/lib/opkg/status"), "Package: ", "Version: "),
+        false => packages(&read("/lib/apk/db/installed"), "P:", "V:"),
+    };
+}
+
+/// OpenWrt before 25.12, and what vendors build on it. The agent only watches these.
+pub fn has_opkg() -> bool {
+    // Settings of the old system may survive an upgrade, programs do not.
+    Path::new("/bin/opkg").exists() && !Path::new("/etc/apk/arch").exists()
 }
 
 pub fn ubus(object: &str, method: &str) -> Value {
@@ -288,13 +297,13 @@ fn services(list: &Value) -> Vec<Service> {
 }
 
 /// Entries with lines such as `P:name` and `V:version`, separated by empty lines.
-fn packages(database: &str) -> Vec<InstalledPackage> {
+fn packages(database: &str, name_key: &str, version_key: &str) -> Vec<InstalledPackage> {
     let mut found: Vec<InstalledPackage> = Vec::new();
     let mut name = "";
     for line in database.lines() {
-        if let Some(value) = line.strip_prefix("P:") {
+        if let Some(value) = line.strip_prefix(name_key) {
             name = value;
-        } else if let Some(value) = line.strip_prefix("V:") {
+        } else if let Some(value) = line.strip_prefix(version_key) {
             found.push(InstalledPackage {
                 name: name.into(),
                 version: value.into(),
@@ -407,7 +416,13 @@ mod tests {
         );
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].device, "br-lan");
-        let found = packages("C:x\nP:tailscale\nV:1.2-r1\nF:usr\n\nP:busybox\nV:3\n");
+        let found = packages(
+            "C:x\nP:tailscale\nV:1.2-r1\nF:usr\n\nP:busybox\nV:3\n",
+            "P:",
+            "V:",
+        );
+        let opkg = "Package: tailscale\nVersion: 1.2-r1\nStatus: install user installed\n\nPackage: busybox\nVersion: 3\n";
+        assert_eq!(packages(opkg, "Package: ", "Version: "), found);
         assert_eq!(
             (found[0].name.as_str(), found[1].version.as_str()),
             ("busybox", "1.2-r1")

@@ -973,12 +973,83 @@ fn keeps_a_device_off_the_wifi(vm: &mut Vm, server: &FakeServer, report: &Report
     ));
 }
 
+/// OpenWrt before 25.12 has another package manager, and the agent only watches it.
+#[test]
+#[ignore = "needs QEMU and an image, use `mise run e2e`"]
+fn watches_older_versions() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let images = root.join(".cache/openwrt");
+    let dir = tempfile::tempdir().unwrap();
+    let disk = dir.path().join("disk.img");
+    fs::copy(images.join("rootfs-opkg.img"), &disk).unwrap();
+    let file = File::options().write(true).open(&disk).unwrap();
+    file.set_len(DISK_SIZE).unwrap();
+    let boot = || Vm::boot(Some(&images.join("kernel-opkg")), &disk);
+    let has = |v: &str| format!("opkg list-installed | grep -x 'openwrt-mgmt-agent - {v}-r1'");
+    let settled = "! ls /etc/openwrt-mgmt/fallback.*";
+
+    let server = FakeServer::start(HOST);
+    let mut vm = boot();
+    vm.download("/etc/mgmt-ca.pem", server.ca_pem.clone().into_bytes());
+    vm.ok("grep \"DISTRIB_ARCH='x86_64'\" /etc/openwrt_release");
+    let first = fs::read(root.join("target/dist").join(ipk(RELEASE))).unwrap();
+    vm.download("/tmp/agent.ipk", first);
+    vm.ok("opkg install /tmp/agent.ipk");
+    configure(&mut vm, &root, &server, RELEASE);
+    vm.eventually("[ \"$(readlink /overlay/.fs_state)\" = 2 ]");
+    vm.run("sync; poweroff");
+    vm.process.wait().unwrap();
+
+    // It starts on its own.
+    let mut vm = boot();
+    server.wait_for(APPLY, |s| s.agent_version == RELEASE);
+    let report = server.wait_for_report(APPLY, |r| {
+        let mut packages = r.packages.iter();
+        packages.any(|p| p.name == "openwrt-mgmt-agent" && p.version == format!("{RELEASE}-r1"))
+    });
+    assert!(report.limits.unwrap().only_monitor);
+    assert_eq!(report.lan_device, "br-lan");
+    let network = vm.run("cat /etc/config/network");
+    server.desire(apply(1, false), true);
+    server.wait_for(APPLY, |s| {
+        (s.last_failure.as_ref()).is_some_and(|f| f.reason.contains("only allows monitoring"))
+    });
+    assert_eq!(vm.run("cat /etc/config/network"), network);
+
+    // It goes back if the power is cut before a new one has shown that it works.
+    let settings = vm.run("cat /etc/config/openwrt-mgmt");
+    server.upgrade("99.0.0");
+    vm.eventually(&has(ROLLING));
+    vm.ok("ls /etc/openwrt-mgmt/fallback.ipk && sync");
+    drop(vm);
+    let mut vm = boot();
+    vm.eventually(&format!("{} && {settled}", has(RELEASE)));
+    server.wait_for(APPLY, |s| s.agent_version == RELEASE);
+    server.wait_for_report(APPLY, |r| r.upgrade_failure.is_some());
+
+    // It updates itself, and keeps its settings.
+    server.upgrade(ROLLING);
+    vm.eventually(&format!("{} && {settled}", has(ROLLING)));
+    server.wait_for(APPLY, |s| s.agent_version == ROLLING);
+    assert_eq!(vm.run("cat /etc/config/openwrt-mgmt"), settings);
+    vm.ok("! ls /etc/config/*-opkg && [ ! -f /etc/openwrt-mgmt/upgrade-failed ]");
+    vm.ok("ls /etc/rc.d/S99openwrt-mgmt /etc/rc.d/S11openwrt-mgmt-recover");
+}
+
+fn ipk(version: &str) -> String {
+    format!("openwrt-mgmt-agent-{version}-r1-x86_64.ipk")
+}
+
 fn install(vm: &mut Vm, root: &Path, server: &FakeServer, version: &str) {
     // The first boot formats the overlay, and the network is up long after the prompt.
     vm.download("/etc/mgmt-ca.pem", server.ca_pem.clone().into_bytes());
     // Where the README sends people to pick a package.
     vm.ok("grep -x x86_64 /etc/apk/arch");
     vm.add_package(package(root, version, 1));
+    configure(vm, root, server, version);
+}
+
+fn configure(vm: &mut Vm, root: &Path, server: &FakeServer, version: &str) {
     vm.ok("uci set openwrt-mgmt.agent.enabled=1");
     vm.ok("uci set openwrt-mgmt.agent.ca=/etc/mgmt-ca.pem");
     vm.ok(&format!(
@@ -1021,6 +1092,10 @@ fn serve_releases(root: &Path, old: &str) -> u16 {
     ] {
         let name = format!("openwrt-mgmt-agent-{version}-r1-x86_64.apk");
         publish(dir, sums, name, package(root, content, 1));
+        // Only this build has these.
+        if let Ok(content) = fs::read(root.join("target/dist").join(ipk(content))) {
+            publish(dir, sums, ipk(version), content);
+        }
     }
     let image = |version: &str| format!("openwrt-mgmt-tailscale-{version}-r1-x86_64.img");
     let mut content = fs::read(root.join("target/dist").join(image(RELEASE))).unwrap();

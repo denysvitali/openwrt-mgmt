@@ -24,6 +24,10 @@ const RELEASES = "https://github.com/denysvitali/openwrt-mgmt/releases";
 export const installCommand = (version: string) =>
   `wget -O /tmp/agent.apk "${RELEASES}/download/v${version}/openwrt-mgmt-agent-${version}-r1-$(cat /etc/apk/arch).apk" && apk add --allow-untrusted /tmp/agent.apk`;
 
+/** The same for OpenWrt before 25.12, which has another package manager. */
+export const oldInstallCommand = (version: string) =>
+  `. /etc/openwrt_release; wget -O /tmp/agent.ipk "${RELEASES}/download/v${version}/openwrt-mgmt-agent-${version}-r1-$DISTRIB_ARCH.ipk" && opkg install /tmp/agent.ipk`;
+
 const BADGES = {
   [AgentUpdate.UNSPECIFIED]: undefined,
   [AgentUpdate.AVAILABLE]: ["blue", "Agent update"],

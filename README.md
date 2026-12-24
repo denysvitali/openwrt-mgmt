@@ -238,7 +238,7 @@ say so in the log. They do not know its new settings though, and saving a site o
 
 ## Installing the agent
 
-Needs OpenWrt 25.12. "Add router" in the portal shows the commands to run. To do it by hand, copy the package for the
+Needs OpenWrt 25.12, or 23.05 and 24.10 for [monitoring only](#older-versions). "Add router" in the portal shows the commands to run. To do it by hand, copy the package for the
 architecture in `/etc/apk/arch` from the [releases](https://github.com/denysvitali/openwrt-mgmt/releases) to the router's `/tmp`, then:
 
 ```sh
@@ -254,6 +254,18 @@ The agent survives an upgrade of OpenWrt that keeps the settings, also from LuCI
 are free. Otherwise, only the settings and the router's identity stay, so install it again. `apk` does not know the agent
 afterwards, until its next update. To remove it before that, install it again first.
 
+### Older versions
+
+On OpenWrt 23.05 and 24.10, and on what vendors such as GL.iNet build on these, the agent shows how the router is doing and updates
+itself, but refuses every change. Those versions get no fixes anymore, and no config was ever tried on them. Their package ends in `.ipk`:
+
+```sh
+. /etc/openwrt_release && echo $DISTRIB_ARCH # which one to copy to /tmp
+opkg install /tmp/openwrt-mgmt-agent-*.ipk
+```
+
+### Limits
+
 To try this out, or if you do not want to trust the server with everything, set limits on the router. They are options of
 `openwrt-mgmt.agent`, count at once, and nothing the server sends can change them:
 
@@ -267,4 +279,4 @@ uci commit openwrt-mgmt
 The agent still updates itself, unless that is turned off for the site. The server still sees the config without passwords, and who is connected.
 
 Within a release line, a router can also be upgraded from the portal, on its page under "System". It then asks OpenWrt's build
-service for an image with its packages. To use another one, set `openwrt-mgmt.agent.builds` on the router to its address.
+service for an image with its packages. Not if a disk extends its flash (extroot): that has to be done by hand. To use another one, set `openwrt-mgmt.agent.builds` on the router to its address.

@@ -7,7 +7,8 @@ version=25.12.7
 cache=$MISE_PROJECT_ROOT/.cache/openwrt
 mkdir -p "$cache"
 
-fetch() { # url-suffix sha256 output
+fetch() { # url-suffix sha256 output [version]
+  local version=${4:-$version}
   if ! echo "$2  $cache/$3" | sha256sum --check --status 2>/dev/null; then
     curl -fsSL -o "$cache/$3" "https://downloads.openwrt.org/releases/$version/targets/x86/64/openwrt-$version-x86-64-generic-$1"
     echo "$2  $cache/$3" | sha256sum --check --quiet
@@ -18,8 +19,11 @@ fetch kernel.bin e8d544aff217850dfefda7eb653ea2840660d89cccabf36bf7100dc6bb98a48
 fetch squashfs-rootfs.img.gz 31e57a8288e8a5c97d0e6305cadde4f718a7ecd1571f3d2025ff010ab9215d8f rootfs.img.gz
 # With a boot loader, for sysupgrade.
 fetch squashfs-combined.img.gz 3507d285d44b0f48edcedfad97f6c8d967f59be848abf23821b7898b86ba6039 combined.img.gz
+# The last one with opkg that vendors still build on.
+fetch kernel.bin 1e29a64350e357da4b665c249ad13ccfd46c108d41aab2a61a617ee98bb9a853 kernel-opkg 23.05.6
+fetch squashfs-rootfs.img.gz 129a487bb9fcb7a0d7a6f15690f696833c0c0854f338f860a789ea0df9c091a1 rootfs-opkg.img.gz 23.05.6
 # The images carry trailing metadata that gzip warns about (exit code 2).
-for image in rootfs combined; do
+for image in rootfs rootfs-opkg combined; do
   gunzip -c "$cache/$image.img.gz" >"$cache/$image.img" || [ $? -eq 2 ]
 done
 

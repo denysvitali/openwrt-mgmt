@@ -12,13 +12,15 @@
 //! In the state directory, both are there from before the installation until the
 //! new agent has reported:
 //!
-//! - `fallback.apk`: the old version. The boot script installs it.
+//! - `fallback.apk`: the old version, or `fallback.ipk` with opkg. The boot script installs it.
 //! - `upgrade-failed`: the version, whether it was rolled back, and the reason.
 
 use crate::agent::VERSION;
 use crate::fsops;
+use crate::identity::release_field;
+use crate::report::read;
 use crate::store::is_applying;
-use crate::system::free_storage;
+use crate::system::{free_storage, has_opkg};
 use openwrt_mgmt_proto::parse_version;
 use openwrt_mgmt_proto::v1::{UpgradeFailure, UpgradeStep};
 use ring::digest::{Context, SHA256};
@@ -120,7 +122,7 @@ impl Source {
     }
 
     fn fallback(&self) -> PathBuf {
-        self.state.join("fallback.apk")
+        self.state.join(format!("fallback.{}", extension()))
     }
 
     /// What the old version takes on flash until the new one has proved that it works.
@@ -211,7 +213,7 @@ impl Source {
         let (new, old) = match prepared {
             Ok(packages) => packages,
             Err(e) => {
-                let _ = fs::remove_file(self.temporary("new.apk"));
+                let _ = fs::remove_file(self.temporary(&format!("new.{}", extension())));
                 eprintln!("cannot upgrade to {version}: {e}");
                 return self.write_failure(version, false, &e.to_string());
             }
@@ -254,10 +256,12 @@ impl Source {
     /// Gets both packages. The old one ends up on flash.
     fn prepare(&self, version: &str) -> Result<(PathBuf, PathBuf)> {
         fs::create_dir_all(&self.run_dir)?;
-        let arch = fs::read_to_string("/etc/apk/arch")?;
-        let arch = arch.lines().next().unwrap_or_default().trim();
-        let package = |version: &str| format!("openwrt-mgmt-agent-{version}-r1-{arch}.apk");
-        let (old, new) = (self.temporary("old.apk"), self.temporary("new.apk"));
+        let (arch, kind) = (package_arch()?, extension());
+        let package = |version: &str| format!("openwrt-mgmt-agent-{version}-r1-{arch}.{kind}");
+        let (old, new) = (
+            self.temporary("old"),
+            self.temporary(&format!("new.{kind}")),
+        );
         self.set_step(UpgradeStep::SavingCurrent);
         self.find_own(package)?.download(&old)?;
         self.set_step(UpgradeStep::Downloading);
@@ -414,13 +418,33 @@ fn fetch(url: &str, to: &Path) -> Result<()> {
     })
 }
 
+fn extension() -> &'static str {
+    if has_opkg() { "ipk" } else { "apk" }
+}
+
+/// What OpenWrt calls the processor. Packages are only for one of these.
+fn package_arch() -> Result<String> {
+    if has_opkg() {
+        return Ok(release_field(&read("/etc/openwrt_release"), "DISTRIB_ARCH"));
+    }
+    let arch = fs::read_to_string("/etc/apk/arch")?;
+    Ok(arch.lines().next().unwrap_or_default().trim().into())
+}
+
 /// The package's own script restarts the agent. The checksum was compared, so
 /// the missing signature does not matter.
 fn install(package: &Path) -> Result<()> {
-    let mut apk = Command::new("apk");
-    apk.args(["add", "--allow-untrusted", "--no-network"])
-        .arg(package);
-    run(&mut apk, INSTALL_TIMEOUT).map_err(|e| format!("cannot install the package: {e}").into())
+    let mut command = match has_opkg() {
+        true => Command::new("opkg"),
+        false => Command::new("apk"),
+    };
+    match has_opkg() {
+        // Also for going back, even to a version that was only installed in part.
+        true => command.args(["install", "--force-downgrade", "--force-reinstall"]),
+        false => command.args(["add", "--allow-untrusted", "--no-network"]),
+    };
+    run(command.arg(package), INSTALL_TIMEOUT)
+        .map_err(|e| format!("cannot install the package: {e}").into())
 }
 
 pub fn run(command: &mut Command, timeout: Duration) -> Result<()> {

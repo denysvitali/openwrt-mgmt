@@ -174,7 +174,7 @@ function Limits({ limits }: { limits?: RouterLimits }) {
   return (
     <Section
       title="Limits"
-      about="Set on the router itself, and only to be changed there"
+      about="Set on the router itself, or because its OpenWrt is older than 25.12"
     >
       {all.map((limit) => (
         <Status key={String(limit)} color="gray">

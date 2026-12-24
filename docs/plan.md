@@ -38,7 +38,10 @@ an FPU (`arm_cortex-a7`, `arm_cortex-a9`), and MIPS before release 2 (`mips_mips
 
 ## Supported OpenWrt
 
-**25.12 only, apk only.** 24.10 was announced as unsupported after September 2026, so an ipk pipeline would be new work for a dead branch.
+**25.12, and older ones only to watch.** Vendors such as GL.iNet still ship 23.05. There, the agent comes as an ipk and updates itself with `opkg`,
+but always behaves as if `only_monitor` was set: neither the rendered config nor its way back was ever tried on these, and their drivers and
+settings differ. The agent decides that itself (`limits.rs`), so no server can change it. One test in the VM runs on 23.05.
+OpenWrt is not upgraded on routers with extroot: the packages on the disk would stay those of the old kernel.
 The portal flags anything below 25.12.7, which fixes an unauthenticated root RCE in uhttpd's `/ubus`
 ([GHSA-788h-w5m4-j5xv](https://github.com/openwrt/uhttpd/security/advisories/GHSA-788h-w5m4-j5xv)).
 

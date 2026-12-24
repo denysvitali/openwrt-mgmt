@@ -18,7 +18,7 @@ import type {
   EnrollmentToken,
   Site,
 } from "../gen/openwrt_mgmt/portal/v1/portal_pb";
-import { installCommand } from "./Agent";
+import { installCommand, oldInstallCommand } from "./Agent";
 import type { Act } from "./App";
 import * as api from "./api";
 import {
@@ -118,7 +118,8 @@ export function AddRouter({
             <Text size="sm">
               You need a router with OpenWrt 25.12 that is connected to the
               internet, and a shell on it, for example over SSH. You run two
-              commands there, and then approve the router here.
+              commands there, and then approve the router here. Routers with
+              OpenWrt 23.05 or 24.10 can only be monitored.
             </Text>
             <NativeSelect
               label="Site"
@@ -180,6 +181,13 @@ export function AddRouter({
               Run this in a shell on the router:
             </Text>
             <Code label="Install command" text={installCommand(latest)} />
+            <Text size="sm" c="dimmed">
+              With OpenWrt 23.05 or 24.10, run this instead:
+            </Text>
+            <Code
+              label="Command for OpenWrt 23.05 and 24.10"
+              text={oldInstallCommand(latest)}
+            />
             <Text size="sm" c="dimmed">
               If the download fails with error 404, the architecture of the
               router is not supported. There are packages for 64-bit x86 and

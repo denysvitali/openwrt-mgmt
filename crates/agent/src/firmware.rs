@@ -287,6 +287,11 @@ impl Service {
         fs::create_dir_all(&self.run_dir)?;
         let router = Router::read();
         router.check()?;
+        if has_extroot(&crate::report::run("uci", &["-q", "show", "fstab"])) {
+            return Err("This router keeps its programs on a disk (extroot). They are for the \
+                old system, so it might not come back from an upgrade. Do it by hand, next to the router"
+                .into());
+        }
         let latest: Value = serde_json::from_str(&self.get("json/v1/latest.json")?)?;
         let Some(version) = newest(&latest, &router.release)? else {
             return Ok(News::Newest);
@@ -466,6 +471,18 @@ impl Router {
         }
         Ok(())
     }
+}
+
+/// Whether a disk takes the place of the flash. An upgrade only replaces what is on flash.
+fn has_extroot(fstab: &str) -> bool {
+    let is_root = |line: &str| {
+        let (option, value) = line.split_once('=')?;
+        let section = option.strip_suffix(".target")?;
+        let is_root = ["/", "/overlay"].contains(&value.trim_matches('\''));
+        let is_off = fstab.lines().any(|l| l == format!("{section}.enabled='0'"));
+        Some(is_root && !is_off)
+    };
+    fstab.lines().any(|line| is_root(line) == Some(true))
 }
 
 /// PCs and virtual machines all share one.
@@ -704,6 +721,17 @@ mod tests {
             other[key] = value.into();
             assert!(choose(&other, &router()).is_err(), "{key}");
         }
+    }
+
+    #[test]
+    fn notices_a_disk_in_place_of_the_flash() {
+        let mount = |target: &str, enabled: &str| {
+            let name = "fstab.@mount[0]";
+            format!("{name}=mount\n{name}.target='{target}'\n{name}.enabled='{enabled}'\n")
+        };
+        assert!(has_extroot(&mount("/overlay", "1")) && has_extroot(&mount("/", "1")));
+        assert!(!has_extroot(&mount("/overlay", "0")) && !has_extroot(&mount("/mnt/sda1", "1")));
+        assert!(!has_extroot(""));
     }
 
     #[test]

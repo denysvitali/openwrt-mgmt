@@ -8,8 +8,10 @@ export pkgname=openwrt-mgmt-agent
 for new in "$IPKG_INSTROOT"/etc/init.d/openwrt-mgmt*.apk-new; do
 	[ ! -f "$new" ] || mv -f "$new" "${new%.apk-new}"
 done
-rm -f "$IPKG_INSTROOT/etc/config/openwrt-mgmt.apk-new"
+# opkg does the same with settings that were changed.
+rm -f "$IPKG_INSTROOT"/etc/config/openwrt-mgmt.apk-new "$IPKG_INSTROOT"/etc/config/openwrt-mgmt-opkg
 # Enables and starts the init scripts named in the package's file list.
-default_postinst
+# OpenWrt 23.05 takes the name of the package from that of the script.
+default_postinst "$pkgname.postinst"
 # An upgrade leaves the old agent running.
 [ -n "$IPKG_INSTROOT" ] || /etc/init.d/openwrt-mgmt restart
