@@ -607,6 +607,19 @@ also works on an emulated big-endian MIPS with 128 MB of RAM and 8 MB of JFFS2, 
 
 **Not now:** 802.11v (the default `wpad` cannot do it), WireGuard mesh, RADIUS, captive portal, OpenWISP import.
 
+**Left out: LuCI without a warning in the browser.** An authority for each org, which admins install once, would sign a certificate for each router. It
+would fit into the agent, which makes certificates already. But the risk is not worth it:
+
+- Private addresses are not unique, and that cannot be limited. People open LuCI at `192.168.1.1`, so whoever takes the key of one router can pose as
+  that address to these admins in any other network, until the certificate ends.
+- Whoever has the server could pose as any private service to the computers of the admins, such as their storage or the intranet of a customer. Today, they
+  only get at the routers. With sign-ups on, strangers would have to install an authority of whoever runs the server.
+- For all who did not install it, it gets worse: a browser can remember an exception for one certificate, but not for those that are renewed again and again.
+  Routers that were offline for long come back with one that has ended.
+- A mistake in replacing the certificate takes away LuCI, which is the way in if all else fails.
+
+If it is needed after all, then with certificates that browsers know already, for names below a domain of the server. Nobody would have to install anything.
+
 ## Testing
 
 - Portal: type checks, API tests and a few unit tests (`web/tests`), and the main paths in Chromium as wide as a desktop and in WebKit, which iPhones have, as wide as a phone (`web/tests/browser`). Its server is a fake one, so the API tests have to show that the real one answers like that.
