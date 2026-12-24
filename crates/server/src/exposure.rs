@@ -254,7 +254,8 @@ impl<'a> Firewall<'a> {
 
         let everyone = !to_router && (to.is_empty() || to.iter().any(is_wide));
         let sensitive = [22, 53, 80, 443].iter().any(|p| covers(&ports, *p));
-        let level = match everyone || to_router && protocols.have_ports() && sensitive {
+        let many = everyone || !to_router && to.iter().any(|ip| is_many(ip));
+        let level = match many || to_router && protocols.have_ports() && sensitive {
             true => Level::Risky,
             false => Level::Port,
         };
@@ -503,6 +504,18 @@ fn covers(ports: &[&str], port: u16) -> bool {
         })
 }
 
+/// Whether it is a range or a network, and not a single device. IPv6 can also
+/// have a mask for the end of an address (`::20/-64`), which is about one.
+fn is_many(address: &str) -> bool {
+    let Some((ip, mask)) = address.split_once('/') else {
+        return address.contains('-');
+    };
+    match mask.parse::<u8>() {
+        Ok(bits) => bits < if ip.contains(':') { 128 } else { 32 },
+        Err(_) => mask.contains('.') && mask != "255.255.255.255",
+    }
+}
+
 fn has(section: &Section, option: &str) -> bool {
     section.options.iter().any(|o| o.name == option)
 }
@@ -705,6 +718,32 @@ mod tests {
         for from in ["0.0.0.0/0", "!192.0.2.7"] {
             let rule = [("src", "wan"), ssh[0], ssh[1], ("src_ip", from), accept];
             assert_eq!(dangers(&router, &[("rule", &rule)]).len(), 1, "{from}");
+        }
+    }
+
+    #[test]
+    fn a_whole_network_is_more_than_a_device() {
+        let router = defaults();
+        for (to, warned) in [
+            ("192.168.1.0/24", true),
+            ("192.168.1.0/255.255.255.0", true),
+            ("192.168.1.20-192.168.1.90", true),
+            ("2001:db8::/64", true),
+            ("192.168.1.20", false),
+            ("192.168.1.20/32", false),
+            ("2001:db8::20/128", false),
+            ("::20/-64", false),
+            ("::20/::ffff:ffff:ffff:ffff", false),
+        ] {
+            let options = [
+                ("src", "wan"),
+                ("dest", "lan"),
+                ("proto", "tcp"),
+                ("dest_ip", to),
+                ("target", "ACCEPT"),
+            ];
+            let found = dangers(&router, &[("rule", &options)]);
+            assert_eq!(!found.is_empty(), warned, "{to}: {found:?}");
         }
     }
 

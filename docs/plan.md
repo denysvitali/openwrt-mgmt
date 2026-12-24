@@ -145,7 +145,8 @@ review, test and rollback as anything else.
 The portal says what the firewall of each router lets in, with the same rules as the warnings of the review (`exposure.rs`). It reads the reported
 config like OpenWrt's `fw4` does, also where a missing option means "all", and looks at one rule at a time. It says that it cannot tell if
 an option that matters came without a value. Port forwards are listed, but only what hardly anyone wants is orange: SSH, DNS or the web interface
-of the router, or all devices of a network. It does not see scripts, UPnP, or what a router in front of this one does. So "nothing found" is
+of the router, or all devices of a network. It only looks at the zone called `wan`, or else the one that leads to the internet, so not at
+a second line in a zone of its own. It does not see scripts, UPnP, or what a router in front of this one does. So "nothing found" is
 never shown as "safe". Access points without a way out of their own are left out.
 
 ### Going back
