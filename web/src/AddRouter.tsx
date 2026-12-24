@@ -1,4 +1,5 @@
 import {
+  Anchor,
   Badge,
   Button,
   Card,
@@ -218,7 +219,17 @@ export function AddRouter({
               {approved && (
                 <Text size="sm">
                   You are all set. If the router already has its own Wi-Fi and
-                  networks, you can bring them to the site.
+                  networks, you can bring them to the site. The page of{" "}
+                  <Anchor
+                    href={`#sites/${created.site.id}`}
+                    inherit
+                    underline="always"
+                    // It may be the page below.
+                    onClick={() => setAdding(undefined)}
+                  >
+                    {created.site.name}
+                  </Anchor>{" "}
+                  says what comes next.
                 </Text>
               )}
               {expired && found.length === 0 && (

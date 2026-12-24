@@ -148,17 +148,39 @@ test("a new Wi-Fi network is reviewed and applied", async ({
   await expect(page.getByText("Changes wait for")).toHaveCount(0);
 });
 
-test("a new router is approved", async ({ page, server }) => {
-  await page.goto("/#sites/1");
-  await page.getByRole("button", { name: "Add router" }).click();
+test("a new site is set up", async ({ page, server }) => {
+  await page.goto("/#sites/2");
+  await expect(page.getByRole("button", { name: "Add router" })).toBeVisible();
+  await page.goto("/#sites");
+  await page.getByRole("button", { name: "Add router to Warehouse" }).click();
   await page.getByRole("button", { name: "Create token" }).click();
   await expect(page.getByText("Waiting for the router")).toBeVisible();
   server.devices.push({
     ...server.devices[0],
     id: 13n,
+    siteId: 2n,
+    site: "Warehouse",
     hostname: "OpenWrt",
     approved: false,
   });
   await page.getByRole("button", { name: "Approve OpenWrt" }).click();
   await expect(page.getByText("You are all set")).toBeVisible();
+  await page
+    .getByRole("dialog")
+    .getByRole("link", { name: "Warehouse", exact: true })
+    .click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+
+  await expect(page.getByText("OpenWrt looks like a gateway")).toBeVisible();
+  await expect(
+    page.getByRole("link", { name: "Import from OpenWrt" }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "New Wi-Fi" }).click();
+  await page.getByLabel("Name (SSID)").fill("Warehouse");
+  await page.getByRole("textbox", { name: "Password" }).fill("correct horse");
+  await page.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByText("Set up this site")).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "Review changes" }),
+  ).toBeVisible();
 });

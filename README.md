@@ -118,6 +118,8 @@ it runs, and says in its log once the old one can go. An older server needs the 
 3. If a router has no network called `lan`, choose which one is the LAN of the site, on its Network tab. Nothing can be applied before that.
 4. Choose "Review changes" and apply them. Saving alone changes no router.
 
+The page of a site without any settings leads through this.
+
 The settings of a site never touch the networks a router has, or anything set up in LuCI, with three exceptions: some options of the
 radios that carry a site's Wi-Fi, such as the country, open Wi-Fi networks that would come on air when such a radio is turned on, which
 are turned off, and HTTPS for LuCI.

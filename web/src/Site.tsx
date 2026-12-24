@@ -56,6 +56,7 @@ import { type Act, Loading } from "./App";
 import { Archive } from "./Archived";
 import * as api from "./api";
 import { RouterList } from "./Devices";
+import { Guide, useGuide } from "./Guide";
 import { Outages } from "./Outages";
 import { Rollout } from "./Rollout";
 import { Shared } from "./Shared";
@@ -151,6 +152,7 @@ export function Site({
   // With what it was opened on, so that saving notices changes by others.
   const [editing, setEditing] = useState<Editing & { detail: SiteDetail }>();
 
+  const { guided, hide } = useGuide(id, detail);
   const { tab } = useView();
   const wide = useMediaQuery("(min-width: 62em)", undefined, {
     getInitialValueInEffect: false,
@@ -285,7 +287,17 @@ export function Site({
       default:
         return (
           <>
-            <Routers devices={routers} onAdd={onAddRouter} />
+            {guided && (
+              <Guide
+                devices={routers}
+                onAddRouter={onAddRouter}
+                onAddWifi={() => edit({ kind: "wifi", item: newWifi() })}
+                onHide={hide}
+              />
+            )}
+            {(routers.length > 0 || !guided) && (
+              <Routers devices={routers} onAdd={onAddRouter} />
+            )}
             {routers.some((d) => d.approved) && (
               <Outages
                 of={`sites/${id}`}
@@ -382,6 +394,12 @@ export function Site({
   );
 }
 
+const newWifi = () =>
+  create(WifiSchema, {
+    security: Security.WPA2_WPA3,
+    bands: [Band.BAND_2G, Band.BAND_5G],
+  });
+
 type ItemsProps = {
   detail: SiteDetail;
   ofBlueprint?: boolean;
@@ -410,15 +428,7 @@ export function WifiItems({ detail, ofBlueprint, edit }: ItemsProps) {
       }
       empty={`Wi-Fi networks you add here go to every router of ${of}.`}
       add="Add Wi-Fi"
-      onAdd={() =>
-        edit({
-          kind: "wifi",
-          item: create(WifiSchema, {
-            security: Security.WPA2_WPA3,
-            bands: [Band.BAND_2G, Band.BAND_5G],
-          }),
-        })
-      }
+      onAdd={() => edit({ kind: "wifi", item: newWifi() })}
       badge={(w) => <FromAbove detail={detail} item={w} />}
       items={settings.wifi}
       onEdit={(item) => edit({ kind: "wifi", item })}
