@@ -147,8 +147,8 @@ export function Dhcp(props: TabProps) {
           ],
         }}
         columns={[
-          { title: "IP address", cell: (e) => one(e, "ip") },
-          { title: "MAC address", cell: (e) => one(e, "mac") },
+          { title: "IP address", plain: true, cell: (e) => one(e, "ip") },
+          { title: "MAC address", plain: true, cell: (e) => one(e, "mac") },
         ]}
       />
       <EntryList
@@ -177,7 +177,9 @@ export function Dhcp(props: TabProps) {
             },
           ],
         }}
-        columns={[{ title: "IP address", cell: (e) => one(e, "ip") }]}
+        columns={[
+          { title: "IP address", plain: true, cell: (e) => one(e, "ip") },
+        ]}
       />
       <EntryCard
         {...props}

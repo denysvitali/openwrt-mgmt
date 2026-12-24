@@ -32,6 +32,7 @@ export function Sites({
   const add = (
     <Button
       className="edits"
+      variant={sites.length > 0 ? "default" : "filled"}
       leftSection={<IconPlus size={18} />}
       onClick={() => setAdding("site")}
     >
@@ -97,6 +98,7 @@ export function Sites({
               },
               {
                 title: "Internet",
+                plain: true,
                 cell: ({ devices }) =>
                   devices.some(isGateway) &&
                   downUp(
@@ -109,6 +111,7 @@ export function Sites({
               },
               {
                 title: "Agent updates",
+                minor: true,
                 cell: (s) =>
                   `${s.autoUpdate ? "Automatic" : "By hand"}${s.rollingUpdates ? ", rolling" : ""}`,
               },

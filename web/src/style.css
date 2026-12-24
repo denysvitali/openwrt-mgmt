@@ -286,7 +286,7 @@ body {
 
 .status {
   display: inline-flex;
-  align-items: center;
+  align-items: baseline;
   gap: 7px;
   font-size: var(--mantine-font-size-sm);
 }
@@ -298,6 +298,7 @@ body {
   height: 7px;
   border-radius: 50%;
   background: var(--color);
+  transform: translateY(-1px);
 }
 
 .back {
@@ -324,6 +325,12 @@ body {
 .stats > div {
   padding: 12px var(--mantine-spacing-md);
   box-shadow: 0 0 0 1px var(--line);
+}
+
+@media (max-width: 48em) {
+  .stats:has(> :nth-child(3):last-child) {
+    grid-template-columns: auto auto auto;
+  }
 }
 
 /* Lists: a table, and where that is too wide a list with the facts below the name */
@@ -415,7 +422,18 @@ body {
   cursor: pointer;
 }
 
-.list tbody tr:hover {
+/* On a touch screen, it would stay after a tap. */
+@media (hover: hover) {
+  .list tbody tr:hover {
+    background: var(--hover);
+  }
+
+  tr[data-open]:hover .list-name :is(a, button) {
+    color: var(--mantine-color-brand-light-color);
+  }
+}
+
+.list tr[data-open]:active {
   background: var(--hover);
 }
 
@@ -446,10 +464,6 @@ body {
   text-align: left;
   text-decoration: none;
   cursor: pointer;
-}
-
-tr:hover .list-name :is(a, button) {
-  color: var(--mantine-color-brand-light-color);
 }
 
 .list-icon {
@@ -490,25 +504,56 @@ tr:hover .list-name :is(a, button) {
 
   .list-sort {
     display: block;
-    padding: 12px var(--mantine-spacing-md) 0;
+    padding: 2px var(--mantine-spacing-md);
+    border-bottom: 1px solid var(--line);
   }
 
   .list tr {
+    position: relative;
     display: flex;
     flex-wrap: wrap;
-    /* Counts twice where the line breaks. */
-    gap: 3px 14px;
+    align-items: baseline;
+    gap: 2px 14px;
     padding: 12px var(--mantine-spacing-md);
     border-top: 1px solid var(--line);
+    color: var(--mantine-color-dimmed);
+  }
+
+  /* All text starts next to the icon. */
+  .list tr:has(.list-icon) {
+    padding-left: calc(var(--mantine-spacing-md) + 30px);
   }
 
   .list tbody tr:first-child {
     border-top: 0;
   }
 
+  .list-title > .list-icon {
+    width: 20px;
+    margin-left: -30px;
+  }
+
+  /* It leads somewhere. */
+  .list tr[data-open]:not(:has(.list-actions)) {
+    padding-right: 36px;
+  }
+
+  .list tr[data-open]:not(:has(.list-actions))::before {
+    content: "";
+    position: absolute;
+    top: calc(50% - 4px);
+    right: 18px;
+    width: 7px;
+    height: 7px;
+    border: solid var(--mantine-color-dimmed);
+    border-width: 1.5px 1.5px 0 0;
+    transform: rotate(45deg);
+  }
+
   .list td {
     padding: 0;
     display: block;
+    min-width: 0;
   }
 
   .list td:is(:empty, [data-minor]) {
@@ -517,11 +562,14 @@ tr:hover .list-name :is(a, button) {
 
   .list .list-name {
     flex: 1 1 50%;
-    font-size: var(--mantine-font-size-md);
+    align-self: center;
+    color: var(--mantine-color-text);
+    font-size: 15px;
   }
 
   /* Behind the name, before a line break and the facts. */
   .list .list-actions {
+    align-self: center;
     order: 1;
   }
 
@@ -531,34 +579,24 @@ tr:hover .list-name :is(a, button) {
     order: 2;
   }
 
-  /* In columns, each below its label. */
+  /* One after the other, like a sentence. */
   .list td:not(.list-name, .list-actions) {
-    flex: 0 0 calc(50% - 7px);
     order: 4;
-    min-width: 0;
-    margin-top: 3px;
   }
 
-  .list td[data-label]::before {
+  .list td[data-label]:not([data-plain])::before {
     content: attr(data-label);
-    display: block;
-    color: var(--mantine-color-dimmed);
-    font-size: var(--mantine-font-size-xs);
+    margin-right: 5px;
   }
 
-  /* Right below the name. The dot says what it is. */
+  /* First. The dot says what it is. */
   .list td:is([data-label="Status"], [data-label="Link"]) {
-    flex-basis: 100%;
     order: 3;
-    margin-top: 0;
+    color: var(--mantine-color-text);
   }
 
   .list td:is([data-label="Status"], [data-label="Link"])::before {
     display: none;
-  }
-
-  .list td:has(.key) {
-    flex-basis: 100%;
   }
 
   .used {
@@ -611,12 +649,6 @@ tr:hover .list-name :is(a, button) {
 
   .list .list-group + tr {
     border-top: 0;
-  }
-}
-
-@container (min-width: 480px) and (max-width: 760px) {
-  .list td:not(.list-name, .list-actions) {
-    flex-basis: calc(33.3% - 10px);
   }
 }
 

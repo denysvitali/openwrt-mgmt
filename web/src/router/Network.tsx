@@ -382,7 +382,7 @@ export function Network(props: TabProps) {
                 ? `${one(e, "ifname")}, VLAN ${one(e, "vid")}`
                 : one(e, "ports"),
           },
-          { title: "MAC address", cell: (e) => one(e, "macaddr") },
+          { title: "MAC address", plain: true, cell: (e) => one(e, "macaddr") },
         ]}
       />
       <EntryList
@@ -466,7 +466,7 @@ export function Network(props: TabProps) {
               },
               { title: "Received", cell: (d) => bytes(Number(d.rxBytes)) },
               { title: "Sent", cell: (d) => bytes(Number(d.txBytes)) },
-              { title: "MAC address", cell: (d) => d.mac },
+              { title: "MAC address", plain: true, cell: (d) => d.mac },
               { title: "Members", cell: (d) => d.members.join(", ") },
             ]}
           />

@@ -111,6 +111,7 @@ export function Scan({
                 },
                 {
                   title: "Security",
+                  plain: true,
                   cell: (n) => (n.encrypted ? "Encrypted" : "Open"),
                 },
               ]}

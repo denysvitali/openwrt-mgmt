@@ -344,11 +344,17 @@ export function ClientList({
             by: ({ wifi }) => wifi?.signalDbm,
           },
           ...(devices.length > 1
-            ? [{ title: "Router", cell: name, by: name }]
+            ? [{ title: "Router", plain: true, cell: name, by: name }]
             : []),
-          { title: "Network", cell: (c) => c.network, by: (c) => c.network },
+          {
+            title: "Network",
+            plain: true,
+            cell: (c) => c.network,
+            by: (c) => c.network,
+          },
           {
             title: "IP address",
+            plain: true,
             cell: ({ addresses }) => {
               const v4 = addresses.filter(isV4);
               return (v4.length ? v4 : addresses.slice(0, 1)).join(", ");
@@ -357,6 +363,7 @@ export function ClientList({
           },
           {
             title: "Traffic",
+            plain: true,
             cell: traffic,
             minor: true,
             by: ({ wifi }) =>
@@ -371,6 +378,7 @@ export function ClientList({
           },
           {
             title: "MAC address",
+            plain: true,
             cell: (c) => (
               <Text span size="xs" c="dimmed">
                 {c.mac}

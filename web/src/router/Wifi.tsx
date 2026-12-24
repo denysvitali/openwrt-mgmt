@@ -176,6 +176,7 @@ export function Wifi(props: TabProps & { loadedAt?: Date }) {
           { title: "Network", cell: (e) => one(e, "network") },
           {
             title: "Security",
+            plain: true,
             cell: (e) =>
               ["", "none"].includes(one(e, "encryption")) ? (
                 <Status color="orange">Open</Status>

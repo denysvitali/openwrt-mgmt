@@ -158,6 +158,7 @@ export function Events({
   }
   const about: Column<Event> = {
     title: "About",
+    plain: true,
     cell: (event) => {
       const { deviceId, siteId, name } = event;
       if (siteId === undefined) return name;
@@ -191,10 +192,11 @@ export function Events({
         icon={(e) => <EventIcon event={e} />}
         group={(e) => dayTitle(e.at)}
         columns={[
-          { title: "Time", cell: (e) => time(e.at) },
+          { title: "Time", plain: true, cell: (e) => time(e.at) },
           ...(known ? [about] : []),
           {
             title: "Details",
+            plain: true,
             cell: (e) =>
               hasFailed(e) ? (
                 <Status color="red">{e.detail || "Failed"}</Status>

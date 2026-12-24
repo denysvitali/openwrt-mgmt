@@ -400,6 +400,8 @@ export type Column<T> = {
   cell: (item: T) => ReactNode;
   /** Left out on small screens, unless the list is sorted by it. */
   minor?: boolean | ((item: T) => boolean);
+  /** The value says what it is, so small screens leave out the title. */
+  plain?: boolean;
   /** Lets people sort by this. */
   by?: (item: T) => Sortable;
   /** The highest first. */
@@ -408,6 +410,9 @@ export type Column<T> = {
 
 /** Browsers forget what a table is once CSS turns it into something else. */
 const role = (role: string) => ({ role });
+
+/** With fewer items, finding one is easy, and controls are only in the way. */
+const MANY = 6;
 
 /** More rows make the page slow, as it changes every few seconds. */
 const ROWS = 100;
@@ -495,10 +500,11 @@ export function List<T>({
   };
   return (
     <div className="list-box">
-      {sortable.length > 0 && items.length > 1 && (
+      {sortable.length > 0 && (items.length >= MANY || sort) && (
         // Where the list has no headings.
         <NativeSelect
           className="list-sort"
+          variant="unstyled"
           aria-label="Sort by"
           leftSection={<IconArrowsSort size={16} />}
           value={sort ? chosen : ""}
@@ -588,6 +594,7 @@ export function List<T>({
                       {...role("cell")}
                       key={c.title}
                       data-label={c.title}
+                      data-plain={c.plain}
                       data-minor={
                         ((typeof c.minor === "function"
                           ? c.minor(item)
@@ -660,7 +667,8 @@ export function Filters<T>({
         {filters.map((filter, i) => {
           const count = items.filter(filter.test).length;
           // The rest would only be noise.
-          if (!count && i > 0 && filter !== chosen) return null;
+          if ((!count || count === items.length) && i > 0 && filter !== chosen)
+            return null;
           return (
             <Chip
               key={filter.label}
@@ -707,6 +715,8 @@ export function Toolbar<T>({
   items: T[];
 }) {
   const { filter, search, site } = useFilters(filters);
+  const isUsed = search || site || filter !== filters[0];
+  if (!isUsed && items.length < MANY) return null;
   return (
     <div className="toolbar">
       <TextInput

@@ -51,6 +51,7 @@ import {
   Toolbar,
   useAction,
   useFilters,
+  useIsMobile,
 } from "./ui";
 
 /** In a way that hardly anyone wants. Port forwards alone are fine. */
@@ -102,6 +103,8 @@ export function Devices({
   const add = (
     <Button
       className="edits"
+      // Something for once in a while, unless there is nothing else to do.
+      variant={devices.length > 0 ? "default" : "filled"}
       leftSection={<IconPlus size={18} />}
       onClick={onAddRouter}
     >
@@ -130,10 +133,15 @@ export function Devices({
             name={nameOf}
             icon={() => <IconRouter size={20} stroke={1.6} />}
             columns={[
-              { title: "Model", cell: (d) => d.model || "Unknown" },
-              { title: "Site", cell: (d) => d.site },
+              {
+                title: "Model",
+                plain: true,
+                cell: (d) => d.model || "Unknown",
+              },
+              { title: "Site", plain: true, cell: (d) => d.site },
               {
                 title: "Key",
+                plain: true,
                 cell: (d) => <Key id={`key-${d.id}`} value={d.fingerprint} />,
               },
             ]}
@@ -207,6 +215,7 @@ export function Devices({
 
 /** All routers together. */
 function Totals({ devices }: { devices: Device[] }) {
+  const mobile = useIsMobile();
   const online = devices.filter((d) => d.online).length;
   // What access points pass on is counted at the gateway.
   const gateways = devices.filter((d) => !d.accessPoint);
@@ -214,6 +223,8 @@ function Totals({ devices }: { devices: Device[] }) {
     devices: Device[],
     value: (summary: Summary) => number | undefined,
   ) => devices.reduce((n, d) => n + ((d.summary && value(d.summary)) ?? 0), 0);
+  const down = bitRate(sum(gateways, (s) => s.receivedPerSec));
+  const up = bitRate(sum(gateways, (s) => s.sentPerSec));
   return (
     <Stats>
       <Stat
@@ -228,18 +239,23 @@ function Totals({ devices }: { devices: Device[] }) {
         }
       />
       <Stat label="Wi-Fi clients" value={sum(devices, (s) => s.wifiClients)} />
-      {gateways.length > 0 && (
-        <>
+      {gateways.length > 0 &&
+        (mobile ? (
           <Stat
-            label="Download"
-            value={bitRate(sum(gateways, (s) => s.receivedPerSec))}
+            label="Internet"
+            value={
+              <Text span size="sm" fw={600} display="block" lh="14px">
+                ↓ {down}
+                <br />↑ {up}
+              </Text>
+            }
           />
-          <Stat
-            label="Upload"
-            value={bitRate(sum(gateways, (s) => s.sentPerSec))}
-          />
-        </>
-      )}
+        ) : (
+          <>
+            <Stat label="Download" value={down} />
+            <Stat label="Upload" value={up} />
+          </>
+        ))}
     </Stats>
   );
 }
@@ -351,14 +367,8 @@ export function urgency(device: Device) {
 /** Small screens only show how much is used from here on. */
 const SCARCE = 0.9;
 
-export function RouterList({
-  devices,
-  inSite,
-}: {
-  devices: Device[];
-  /** On the page of their site. */
-  inSite?: boolean;
-}) {
+export function RouterList({ devices }: { devices: Device[] }) {
+  const oneSite = new Set(devices.map((d) => d.siteId)).size === 1;
   // Between a phone and a large screen, names and warnings need its room.
   const narrow = useMediaQuery(
     "(min-width: 48em) and (max-width: 75em)",
@@ -402,16 +412,18 @@ export function RouterList({
           : [
               {
                 title: "Model",
+                plain: true,
                 cell: (d: Device) => d.model,
                 by: (d: Device) => d.model,
                 minor: true,
               },
             ]),
-        ...(inSite
+        ...(oneSite
           ? []
           : [
               {
                 title: "Site",
+                plain: true,
                 cell: (d: Device) => d.site,
                 by: (d: Device) => d.site,
               },
@@ -449,6 +461,7 @@ export function RouterList({
         },
         {
           title: "Traffic",
+          plain: true,
           cell: (d) => {
             const [down, up] = rates(d);
             return (

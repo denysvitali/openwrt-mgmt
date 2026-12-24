@@ -38,7 +38,7 @@ export function Archive({
         name={label}
         href={(r) => `#routers/${r.id}`}
         columns={[
-          { title: "Model", cell: (r) => r.model },
+          { title: "Model", plain: true, cell: (r) => r.model },
           { title: "Replaced", cell: (r) => day(r.archivedAt) },
           {
             title: "By",

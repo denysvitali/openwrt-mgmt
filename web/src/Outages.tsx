@@ -60,6 +60,7 @@ export function Outages({
   );
   const router: Column<Outage> = {
     title: "Router",
+    plain: true,
     cell: (o) => (
       <Anchor href={`#routers/${o.deviceId}`} size="sm">
         {name(o.deviceId)}
@@ -121,6 +122,7 @@ export function Outages({
           },
           {
             title: "Likely cause",
+            plain: true,
             cell: (o) => (o.endedAt === undefined ? "" : CAUSES[o.cause]),
           },
         ]}

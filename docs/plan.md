@@ -410,7 +410,7 @@ did. Only admins see events about who has access. Removing an organization remov
 A React app in TypeScript, built with Vite and included in the server binary, so there is still one thing to deploy.
 Its API is protobuf over plain HTTP: one schema gives both sides their types. The page polls every few seconds.
 For that, a site is only planned again once something it depends on is different in the database (`glance.rs`). Reviews and applying always plan anew.
-Mantine draws it, with charts of our own and no other library for routes or state. It is dense and calm like UniFi: a narrow rail of icons, tables, a panel at the side to edit, a bar for what is waiting to be applied, gray with one blue. On phones, the navigation is at the bottom, rows show their facts below the name, and dialogs fill the screen. Routers and sites have tabs, which are in the URL. People log in with Google or another provider, or with one password if none is set up.
+Mantine draws it, with charts of our own and no other library for routes or state. It is dense and calm like UniFi: a narrow rail of icons, tables, a panel at the side to edit, a bar for what is waiting to be applied, gray with one blue. On phones, the navigation is at the bottom, rows show their facts in a line below the name, and dialogs fill the screen. Routers and sites have tabs, which are in the URL. People log in with Google or another provider, or with one password if none is set up.
 
 The view is in the hash of the URL, also through a login with a provider, and only what `view.ts` can parse is ever opened. Links from alerts name the
 org, as people can belong to several. What is not in the org looks the same whether it exists elsewhere or not.

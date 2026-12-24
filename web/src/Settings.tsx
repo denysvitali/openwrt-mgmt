@@ -129,7 +129,7 @@ export function Settings({
           title="Person"
           name={(p) => p.name}
           columns={[
-            { title: "Role", cell: (p) => roleName(p.role) },
+            { title: "Role", plain: true, cell: (p) => roleName(p.role) },
             { title: "Last login", cell: (p) => p.seen },
           ]}
           onOpen={(p) => () => setEditing(p.edit)}
@@ -148,7 +148,7 @@ export function Settings({
           title="Name"
           name={(k) => k.name}
           columns={[
-            { title: "Role", cell: (k) => roleName(k.role) },
+            { title: "Role", plain: true, cell: (k) => roleName(k.role) },
             { title: "Created by", cell: (k) => k.createdBy },
             {
               title: "Last used",

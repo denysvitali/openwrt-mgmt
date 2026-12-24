@@ -205,7 +205,9 @@ export function Site({
                 items={settings.blocked}
                 onEdit={(item) => edit({ kind: "blocked", item })}
                 label={(b) => b.name || b.mac}
-                columns={[{ title: "MAC address", cell: (b) => b.mac }]}
+                columns={[
+                  { title: "MAC address", plain: true, cell: (b) => b.mac },
+                ]}
               />
             )}
           </>
@@ -230,10 +232,11 @@ export function Site({
             columns={[
               {
                 title: "IP address",
+                plain: true,
                 cell: (r) => r.ip,
                 by: (r) => ipNumber(r.ip),
               },
-              { title: "MAC address", cell: (r) => r.mac },
+              { title: "MAC address", plain: true, cell: (r) => r.mac },
             ]}
           />
         );
@@ -451,6 +454,7 @@ export function WifiItems({ detail, ofBlueprint, edit }: ItemsProps) {
         },
         {
           title: "Bands",
+          plain: true,
           cell: (w) =>
             BANDS.filter(([b]) => w.bands.includes(b))
               .map(([, name]) => name)
@@ -459,6 +463,7 @@ export function WifiItems({ detail, ofBlueprint, edit }: ItemsProps) {
         { title: "Network", cell: (w) => networkName(w.network) },
         {
           title: "Security",
+          plain: true,
           cell: (w) =>
             w.security === Security.OPEN ? (
               <Status color="orange">Open</Status>
@@ -565,7 +570,7 @@ function Routers({ devices, onAdd }: { devices: Device[]; onAdd: () => void }) {
           </Anchor>
         </Status>
       )}
-      <RouterList devices={approved} inSite />
+      <RouterList devices={approved} />
     </Section>
   );
 }
