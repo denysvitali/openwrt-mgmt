@@ -34,10 +34,6 @@ What would make people choose this, in the order to build it.
 - [ ] **Update `golang.org/x/net` in `tailscale/go.mod`** (S). The weekly audit finds GO-2026-7051 in it, so it is red. Changes the image on small routers: try it with `mise run tailscale mips`.
 - [ ] **Roles per site** (L). Once someone needs it, as it touches what keeps orgs apart.
 
-## 9. Engineering
-
-- [ ] **Test going back to the previous server** (S). Old, new, old on one database in CI, once a release is out that starts after newer migrations (0.5.0 does not).
-
 ## Left out on purpose
 
 - A remote shell, or a tunnel to LuCI: a compromised server would be root everywhere.

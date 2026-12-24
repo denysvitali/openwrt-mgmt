@@ -24,6 +24,7 @@ mise run tailscale x86_64   # the small Tailscale for routers without room for O
 mise run image              # build the server image and check that it starts, needs Docker
 mise run audit              # look for known holes in what we use, also done every week
 mise run fleet              # how much one server carries, with 500 simulated routers, needs Postgres like the tests
+mise run previous -- ...    # go from the previous server, run by this command, to this one and back, on an empty database
 mise run e2e                # OpenWrt in QEMU: upgrade the last release and OpenWrt, lose WAN, lose power, recover
 ```
 

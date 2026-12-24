@@ -72,6 +72,41 @@ jobs:
           name: console-${{ strategy.job-index }}
           path: target/e2e.log
 
+  # Whoever has trouble with a new server has to be able to go back to the last release.
+  # Nothing waits for this, and a release leaves it out, until it has run for a while.
+  previous:
+    if: github.ref_type != 'tag'
+    runs-on: namespace-profile-basic
+    permissions:
+      contents: read
+      packages: read
+    services:
+      postgres:
+        image: postgres:18-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5 # as in mise.toml
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 2s --health-retries 30
+    env:
+      DATABASE_URL: postgres://postgres:postgres@localhost/postgres
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: |
+          echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          # The commit of a release has its tag already, but no image yet.
+          release=$(git tag --list 'v*' --sort=-v:refname --no-contains HEAD | head -n 1)
+          image=ghcr.io/$GITHUB_REPOSITORY:${release#v}
+          docker pull --quiet "$image"
+          mise run previous -- docker run --rm --init --network host -e DATABASE_URL -e PUBLIC_URL \
+            -e ADMIN_PASSWORD -e ENCRYPTION_KEY -e LISTEN "$image"
+        timeout-minutes: 20
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+
   # Sites with rolling updates get the agent of every commit on main.
   rolling:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'

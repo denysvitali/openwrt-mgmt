@@ -583,6 +583,8 @@ also works on an emulated big-endian MIPS with 128 MB of RAM and 8 MB of JFFS2, 
 
 - Portal: type checks, API tests and a few unit tests (`web/tests`), and the main paths in Chromium as wide as a desktop and in WebKit, which iPhones have, as wide as a phone (`web/tests/browser`). Its server is a fake one, so the API tests have to show that the real one answers like that.
 - Renderer: golden files, settings in and UCI out.
+- Going back to the last release: CI starts it on an empty database, then the server of the commit, then the last release again (`mise-tasks/previous`). Each has to show
+  the sites that were added so far. There are no routers in it.
 - Transaction: fault injection at every step, in CI against an OpenWrt VM.
 - Wi-Fi: simulated radios on the VM show what the tools print. Drivers need real hardware.
 

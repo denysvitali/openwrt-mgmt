@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+#MISE description="Go from the previous server to this one and back again, on one database"
+#MISE depends=["web"]
+# Takes the command that runs the previous server. Needs a Postgres in DATABASE_URL with an
+# empty database, which it leaves changed.
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+previous=("$@")
+((${#previous[@]} > 0)) || { echo "How to run the previous server?" >&2; exit 2; }
+cargo build --locked -p openwrt-mgmt-server
+this=("${CARGO_TARGET_DIR:-target}/debug/openwrt-mgmt-server")
+
+# The previous one may run in a container, which gets these by name.
+export DATABASE_URL PUBLIC_URL=https://localhost ADMIN_PASSWORD="only for this test" LISTEN=127.0.0.1:8099
+ENCRYPTION_KEY=$(printf '5a%.0s' {1..32})
+export ENCRYPTION_KEY
+
+server=
+trap '[[ -z $server ]] || kill "$server" 2>/dev/null || true' EXIT
+
+api() {
+  curl -fsS --max-time 20 -H "Origin: $PUBLIC_URL" -H 'Accept: application/json' \
+    -H 'Content-Type: application/json' "${@:2}" "http://$LISTEN/api/$1"
+}
+
+# try <name of a new site> <command>: starts the server, uses it and stops it
+sites=()
+try() {
+  echo "== $1"
+  "${@:2}" &
+  server=$!
+  for ((i = 0; ; i++)); do
+    curl -fs -o /dev/null "http://$LISTEN/" && break
+    # Also if it went over its own migrations and gave up.
+    if ((i == 60)) || ! kill -0 "$server" 2>/dev/null; then
+      echo "$1: the server does not start" >&2
+      exit 1
+    fi
+    sleep 1
+  done
+  # curl keeps the cookie to itself without HTTPS.
+  cookie=$(api login -D - -o /dev/null -d "{\"password\": \"$ADMIN_PASSWORD\"}" |
+    sed -n 's/^set-cookie: \([^;]*\).*/\1/Ip')
+  api sites -o /dev/null -H "Cookie: $cookie" -d "{\"name\": \"$1\"}"
+  sites+=("$1")
+  overview=$(api overview -H "Cookie: $cookie")
+  for site in "${sites[@]}"; do
+    grep -qF "\"$site\"" <<<"$overview" || { echo "$1: no $site in $overview" >&2; exit 1; }
+  done
+  kill "$server"
+  wait "$server" || true
+  server=
+}
+
+try Previous "${previous[@]}"
+try This "${this[@]}"
+try "Previous again" "${previous[@]}"
+echo "It works"
