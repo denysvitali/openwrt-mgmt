@@ -47,6 +47,7 @@ import {
 } from "../Devices";
 import { configText } from "../Review";
 import { ErrorNotice, nameOf, useAction, useLoad } from "../ui";
+import { replaceView } from "../view";
 import { Clients } from "./Clients";
 import { Dhcp } from "./Dhcp";
 import { Firewall } from "./Firewall";
@@ -84,7 +85,7 @@ export function Router({
   act,
 }: {
   device: Device;
-  /** From the URL. There, "import" opens that dialog. */
+  /** From the URL. A link to "import" opens that dialog. */
   tab: string;
   /** When the device list was loaded. The details are loaded with it. */
   loadedAt?: Date;
@@ -98,11 +99,18 @@ export function Router({
     getInitialValueInEffect: false,
   });
   const [removing, setRemoving] = useState(false);
+  const [importing, setImporting] = useState(false);
   const active = TABS.find((t) => t.id === tab) ?? TABS[0];
   const open = (id: string) => {
     location.hash = `#routers/${device.id}/${id}`;
   };
   const list = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (tab !== "import") return;
+    setImporting(true);
+    // Or the way back would lead to the dialog again.
+    replaceView(`#routers/${device.id}`);
+  }, [tab, device.id]);
 
   // On small screens, the tab may be out of sight.
   // biome-ignore lint/correctness/useExhaustiveDependencies: when it changes
@@ -157,7 +165,7 @@ export function Router({
                 <Menu.Item
                   leftSection={<IconDatabaseImport size={16} />}
                   disabled={!data?.fullControl}
-                  onClick={() => open("import")}
+                  onClick={() => setImporting(true)}
                 >
                   Import to the site
                 </Menu.Item>
@@ -207,7 +215,7 @@ export function Router({
                 <ImportOffer
                   device={device}
                   detail={data}
-                  onOpen={() => open("import")}
+                  onOpen={() => setImporting(true)}
                 />
               )}
             {data && !data.fullControl && !BASICS.includes(active.id) ? (
@@ -235,12 +243,12 @@ export function Router({
           </Stack>
         </Tabs.Panel>
       </Tabs>
-      {tab === "import" && data && (
+      {importing && data && (
         <Import
           device={device}
           detail={data}
           act={act}
-          onClose={() => open("overview")}
+          onClose={() => setImporting(false)}
         />
       )}
       {removing && (

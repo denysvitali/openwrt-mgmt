@@ -225,12 +225,7 @@ export function AddRouter({
               </Text>
             )}
             {found.map((device) => (
-              <Found
-                key={device.id}
-                device={device}
-                act={act}
-                onOpen={() => setAdding(undefined)}
-              />
+              <Found key={device.id} device={device} act={act} />
             ))}
           </Stack>
         </Timeline.Item>
@@ -267,15 +262,7 @@ export function AddRouter({
   );
 }
 
-function Found({
-  device,
-  act,
-  onOpen,
-}: {
-  device: Device;
-  act: Act;
-  onOpen: () => void;
-}) {
+function Found({ device, act }: { device: Device; act: Act }) {
   const { busy, error, run } = useAction();
   const keyId = useId();
   return (
@@ -294,11 +281,7 @@ function Found({
           </Text>
         </div>
         {device.approved ? (
-          <Button
-            component="a"
-            href={`#routers/${device.id}/import`}
-            onClick={onOpen}
-          >
+          <Button component="a" href={`#routers/${device.id}/import`}>
             Import its config
           </Button>
         ) : (

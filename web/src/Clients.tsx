@@ -48,6 +48,7 @@ import {
   useAction,
   useLoad,
 } from "./ui";
+import { setParams, useView } from "./view";
 import { ClientCharts } from "./WifiCharts";
 
 const ALL: Filter<Client> = { label: "All", test: () => true };
@@ -88,12 +89,12 @@ export function Clients({
   act: Act;
 }) {
   const { data, error } = useLoad(api.clients, [loadedAt]);
-  const [filter, setFilter] = useState(ALL);
-  const [search, setSearch] = useState("");
-  const [chosenSite, setSite] = useState("");
-  const site = sites.some((s) => String(s.id) === chosenSite) ? chosenSite : "";
+  const { params } = useView();
+  const filter = FILTERS.find((f) => f.label === params.get("filter")) ?? ALL;
+  const search = params.get("search") ?? "";
+  const site = sites.find((s) => String(s.id) === params.get("site"));
   const found = (data?.clients ?? []).filter(
-    (c) => (!site || String(c.siteId) === site) && matches(c, search),
+    (c) => (!site || c.siteId === site.id) && matches(c, search),
   );
   const shown = found.filter(filter.test);
   return (
@@ -114,13 +115,13 @@ export function Clients({
               aria-label="Search by name, address, Wi-Fi or network"
               placeholder="Search clients"
               value={search}
-              onChange={(event) => setSearch(event.target.value)}
+              onChange={(event) => setParams({ search: event.target.value })}
             />
             {sites.length > 1 && (
               <NativeSelect
                 aria-label="Site"
-                value={site}
-                onChange={(event) => setSite(event.target.value)}
+                value={String(site?.id ?? "")}
+                onChange={(event) => setParams({ site: event.target.value })}
                 data={[
                   { value: "", label: "All sites" },
                   ...sites.map((s) => ({ value: String(s.id), label: s.name })),
@@ -132,7 +133,9 @@ export function Clients({
             filters={FILTERS}
             items={found}
             chosen={filter}
-            onChange={setFilter}
+            onChange={({ label }) =>
+              setParams({ filter: label === ALL.label ? "" : label })
+            }
           />
         </Stack>
       )}

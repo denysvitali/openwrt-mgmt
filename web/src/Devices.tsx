@@ -49,6 +49,7 @@ import {
   Status,
   useAction,
 } from "./ui";
+import { setParams, useView } from "./view";
 
 /** In a way that hardly anyone wants. Port forwards alone are fine. */
 function isExposed({ openings }: Device) {
@@ -85,18 +86,18 @@ export function Devices({
   act: Act;
   onAddRouter: () => void;
 }) {
-  const [filter, setFilter] = useState(ALL);
-  const [search, setSearch] = useState("");
-  const [chosenSite, setSite] = useState("");
+  const { params } = useView();
+  const filter = FILTERS.find((f) => f.label === params.get("filter")) ?? ALL;
+  const search = params.get("search") ?? "";
   // An id, so the dialog goes away with its router, whoever removed it.
   const [rejecting, setRejecting] = useState<bigint>();
   const searchInput = useRef<HTMLInputElement>(null);
 
   const pending = devices.filter((d) => !d.approved);
   const approved = devices.filter((d) => d.approved);
-  const site = sites.some((s) => s.name === chosenSite) ? chosenSite : "";
+  const site = sites.find((s) => String(s.id) === params.get("site"));
   const found = approved.filter(
-    (d) => (!site || d.site === site) && matches(d, search),
+    (d) => (!site || d.siteId === site.id) && matches(d, search),
   );
   const shown = found.filter(filter.test);
   const target = pending.find((d) => d.id === rejecting);
@@ -187,16 +188,19 @@ export function Devices({
                 aria-label="Search by name, model, key or target"
                 placeholder="Search routers"
                 value={search}
-                onChange={(event) => setSearch(event.target.value)}
+                onChange={(event) => setParams({ search: event.target.value })}
               />
               {sites.length > 1 && (
                 <NativeSelect
                   aria-label="Site"
-                  value={site}
-                  onChange={(event) => setSite(event.target.value)}
+                  value={String(site?.id ?? "")}
+                  onChange={(event) => setParams({ site: event.target.value })}
                   data={[
                     { value: "", label: "All sites" },
-                    ...sites.map((s) => ({ value: s.name, label: s.name })),
+                    ...sites.map((s) => ({
+                      value: String(s.id),
+                      label: s.name,
+                    })),
                   ]}
                 />
               )}
@@ -205,7 +209,9 @@ export function Devices({
               filters={FILTERS}
               items={found}
               chosen={filter}
-              onChange={setFilter}
+              onChange={({ label }) =>
+                setParams({ filter: label === ALL.label ? "" : label })
+              }
             />
           </Stack>
           {shown.length > 0 ? (
@@ -219,9 +225,7 @@ export function Devices({
                   <Button
                     variant="default"
                     onClick={() => {
-                      setFilter(ALL);
-                      setSearch("");
-                      setSite("");
+                      setParams({ filter: "", search: "", site: "" });
                       searchInput.current?.focus();
                     }}
                   >

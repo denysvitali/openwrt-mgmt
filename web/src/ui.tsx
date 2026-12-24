@@ -29,6 +29,7 @@ import {
   createContext,
   type ReactNode,
   type SubmitEvent,
+  useCallback,
   useContext,
   useEffect,
   useRef,
@@ -36,6 +37,7 @@ import {
 } from "react";
 import type { Device } from "../gen/openwrt_mgmt/portal/v1/portal_pb";
 import type { Act } from "./App";
+import { useBackButton } from "./back";
 
 /** Mantine's breakpoint `sm`, from which the navigation is on the side. */
 export const useIsMobile = () =>
@@ -64,6 +66,7 @@ export function Dialog({
   children: ReactNode;
 }) {
   const mobile = useIsMobile();
+  useBackButton(onClose);
   // Mantine only gives the focus back if a dialog closes before it goes away.
   const [opener] = useState(() => document.activeElement);
   useEffect(
@@ -97,6 +100,18 @@ export const Actions = ({ children }: { children: ReactNode }) => (
   </Group>
 );
 
+/** What is in the fields of a form. Tags are in a hidden one. */
+const contents = (form: HTMLFormElement | null) =>
+  JSON.stringify(
+    [...(form?.querySelectorAll("input, select, textarea") ?? [])].map(
+      (field) =>
+        field instanceof HTMLInputElement &&
+        ["checkbox", "radio"].includes(field.type)
+          ? field.checked
+          : (field as HTMLInputElement).value,
+    ),
+  );
+
 /** A dialog that changes something, or asks before it does. */
 export function FormDialog({
   title,
@@ -120,46 +135,73 @@ export function FormDialog({
   children: ReactNode;
 }) {
   const { busy, error, run } = useAction();
-  const close = () => busy || onClose();
+  const form = useRef<HTMLFormElement>(null);
+  const before = useRef("");
+  const onForm = useCallback((element: HTMLFormElement | null) => {
+    form.current = element;
+    if (element) before.current = contents(element);
+  }, []);
+  const [asking, setAsking] = useState(false);
+  function close() {
+    if (busy) return;
+    if (contents(form.current) === before.current) onClose();
+    else setAsking(true);
+  }
   const perform = async (what: () => Promise<unknown>) => {
     if (await run(() => act(what))) onSaved();
   };
   return (
     <Dialog title={title} kind={danger ? "question" : "side"} onClose={close}>
       <form
+        ref={onForm}
         onSubmit={(event: SubmitEvent) => {
           event.preventDefault();
+          setAsking(false);
           perform(action);
         }}
       >
         <Stack gap="md">
           {children}
           {error && <ErrorNotice>{error}</ErrorNotice>}
-          <Actions>
-            {remove && (
-              <Button
-                variant="subtle"
-                color="red"
-                mr="auto"
-                px="xs"
-                leftSection={<IconTrash size={18} />}
-                disabled={busy}
-                onClick={() => perform(remove.action)}
-              >
-                {remove.label ?? "Remove"}
+          {asking ? (
+            <Actions>
+              <Text role="alert" size="sm" fw={600} w="100%">
+                Discard changes?
+              </Text>
+              <Button variant="default" onClick={onClose}>
+                Discard
               </Button>
-            )}
-            <Button variant="default" disabled={busy} onClick={close}>
-              Cancel
-            </Button>
-            <Button
-              type="submit"
-              color={danger ? "red" : undefined}
-              loading={busy}
-            >
-              {save}
-            </Button>
-          </Actions>
+              <Button autoFocus onClick={() => setAsking(false)}>
+                Keep editing
+              </Button>
+            </Actions>
+          ) : (
+            <Actions>
+              {remove && (
+                <Button
+                  variant="subtle"
+                  color="red"
+                  mr="auto"
+                  px="xs"
+                  leftSection={<IconTrash size={18} />}
+                  disabled={busy}
+                  onClick={() => perform(remove.action)}
+                >
+                  {remove.label ?? "Remove"}
+                </Button>
+              )}
+              <Button variant="default" disabled={busy} onClick={onClose}>
+                Cancel
+              </Button>
+              <Button
+                type="submit"
+                color={danger ? "red" : undefined}
+                loading={busy}
+              >
+                {save}
+              </Button>
+            </Actions>
+          )}
         </Stack>
       </form>
     </Dialog>

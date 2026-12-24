@@ -28,15 +28,28 @@ const current = () =>
     params: new URLSearchParams(),
   };
 
+/** The browser only has an event for what it changes itself. */
+const REPLACED = "viewreplaced";
+
 export function useView() {
   useSyncExternalStore(
     (changed) => {
       addEventListener("hashchange", changed);
-      return () => removeEventListener("hashchange", changed);
+      addEventListener(REPLACED, changed);
+      return () => {
+        removeEventListener("hashchange", changed);
+        removeEventListener(REPLACED, changed);
+      };
     },
     () => location.hash,
   );
   return current();
+}
+
+/** Goes there without a new entry in the browser's history. */
+export function replaceView(hash: string) {
+  history.replaceState(history.state, "", hash);
+  dispatchEvent(new Event(REPLACED));
 }
 
 /** Changes parameters of this view, for the back button too. Empty ones go. */
@@ -45,9 +58,7 @@ export function setParams(changes: Record<string, string>) {
   for (const [name, value] of Object.entries(changes))
     if (value) params.set(name, value);
     else params.delete(name);
-  const query = params.size ? `?${params}` : "";
-  history.replaceState(history.state, "", path + query);
-  dispatchEvent(new Event("hashchange"));
+  replaceView(params.size ? `${path}?${params}` : path);
 }
 
 const TARGET = "target";
