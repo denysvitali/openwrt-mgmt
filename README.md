@@ -188,6 +188,7 @@ helm install openwrt-mgmt oci://ghcr.io/denysvitali/charts/openwrt-mgmt --set ho
 The chart in `charts/openwrt-mgmt` runs `ghcr.io/denysvitali/openwrt-mgmt:main`, which every push to `main` that passes CI
 publishes. Set `hostname`, create the Secret named in
 `secretName` with the keys described in `values.yaml`, and bring your own reverse proxy: point it at the Service, or run it in the pod through `sidecars`.
+`networkPolicy` limits who reaches the server, and what it reaches. It is off by default, as only you know where your proxy runs.
 
 If a new version causes trouble, run the one before it again, on the same database. Versions after 0.5.0 accept what a newer one has added there and
 say so in the log. They do not know its new settings though, and saving a site or router in the portal drops them. Routers keep their newer agent.

@@ -65,6 +65,24 @@ metrics:
   # Of these two, if your Prometheus only looks for certain ones.
   labels: {}
 
+# Limits who reaches the server's pod, and what it reaches: its database, DNS and
+# public addresses. Only works if the network plugin of the cluster supports it.
+# Routers lose the server if this is wrong, so check that they are back.
+networkPolicy:
+  enabled: false
+  # Where the reverse proxy runs, required with `service`. Entries as in `from`
+  # of a NetworkPolicy, for example:
+  #   - namespaceSelector:
+  #       matchLabels:
+  #         kubernetes.io/metadata.name: ingress-nginx
+  proxy: []
+  # The same for Prometheus, required with `metrics`.
+  prometheus: []
+  # More rules of a NetworkPolicy, such as for `sidecars`, or for a login
+  # provider with a private address.
+  extraIngress: []
+  extraEgress: []
+
 # Added to the server's pod.
 initContainers: []
 sidecars: []

@@ -57,7 +57,6 @@ What would make people choose this, in the order to build it.
 - [ ] **Update `golang.org/x/net` in `tailscale/go.mod`** (S). The weekly audit finds GO-2026-7051 in it, so it is red. Changes the image on small routers: try it with `mise run tailscale mips`.
 - [ ] **Limits set on the router** (M, agent). "Only monitor", "no Tailscale", "never send Wi-Fi passwords", which the server cannot change. Good for trying this out.
 - [ ] **Roles per site** (L). Once someone needs it, as it touches what keeps orgs apart.
-- [ ] **A NetworkPolicy in the Helm chart** (S). Off by default.
 
 ## 9. Engineering
 

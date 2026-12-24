@@ -131,6 +131,7 @@ jobs:
         with:
           install_args: helm
       - run: helm lint --strict charts/openwrt-mgmt --set hostname=example.com,metrics.enabled=true,metrics.operator=true
+      - run: helm lint --strict charts/openwrt-mgmt --set 'hostname=example.com,networkPolicy.enabled=true,networkPolicy.proxy[0].podSelector.matchLabels.app=proxy'
       - run: mise run image
         timeout-minutes: 30
         env:

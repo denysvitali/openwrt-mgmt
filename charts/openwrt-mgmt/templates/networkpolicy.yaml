@@ -1,0 +1,66 @@
+{{- with .Values.networkPolicy }}
+{{- if .enabled }}
+{{- /* An empty list would let everyone in. */}}
+{{- if and $.Values.service.enabled (not .proxy) }}
+{{- fail "networkPolicy.proxy says where your reverse proxy runs, or no router gets through" }}
+{{- end }}
+{{- if and $.Values.metrics.enabled (not .prometheus) }}
+{{- fail "networkPolicy.prometheus says who may read the metrics" }}
+{{- end }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $.Release.Name }}
+  namespace: {{ $.Release.Namespace }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: openwrt-mgmt
+      app.kubernetes.io/instance: {{ $.Release.Name }}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    {{- if $.Values.service.enabled }}
+    - from:
+        {{- toYaml .proxy | nindent 8 }}
+      ports:
+        - port: 8080
+    {{- end }}
+    {{- if $.Values.metrics.enabled }}
+    - from:
+        {{- toYaml .prometheus | nindent 8 }}
+      ports:
+        - port: 9090
+    {{- end }}
+    {{- with .extraIngress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              cnpg.io/cluster: {{ $.Release.Name }}-postgres
+      ports:
+        - port: 5432
+    # Wherever the DNS server runs.
+    - ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+    # The login provider and notifications, which can use any port.
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: [10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16]
+        - ipBlock:
+            cidr: ::/0
+            except: ["::1/128", "fc00::/7", "fe80::/10"]
+      ports:
+        - port: 1
+          endPort: 65535
+          protocol: TCP
+    {{- with .extraEgress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+{{- end }}
+{{- end }}
