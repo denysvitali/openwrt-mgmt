@@ -7,24 +7,21 @@ Collected on 2026-12-23 by reading the code and comparing with UniFi, Omada, Mer
 **Size:** S is hours, M is days, L is more. **Agent** means that routers need a new agent, so it helps them later. Changes to
 the transaction, `agent.rs` or the init scripts need the e2e job.
 
-## 2. Killer features
+## Killer features
 
 What would make people choose this, in the order to build it.
 
 - [ ] **Try OpenWrt upgrades on real routers** (S). The VM only has a fake build service. First by hand, on one with little flash, then from the portal.
 
-## 3. Wi-Fi
+## Wi-Fi
 
 - [ ] **A network for each password** (L, agent). Several passwords on one Wi-Fi are there, but all lead to the same network. Try them on real hardware first, so far only simulated radios have them.
 
-## 4. Networks and security of the routers
-
-
-## 7. The portal
+## The portal
 
 - [ ] **Accessibility** (S). Try the portal with a real screen reader and on an iPhone, the charts most of all. WebKit and a checker for the usual mistakes are fine with the rest.
 
-## 8. Security of the server and the releases
+## Security of the server and the releases
 
 - [ ] **Insist on signed releases** (S, agent). Whoever can write releases gets root on all routers. All is there but the keys, which only the owner should make: "Signing releases" in the README. It takes a release between the two steps.
 - [ ] **Roles per site** (L). Once someone needs it, as it touches what keeps orgs apart.

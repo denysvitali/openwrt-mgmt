@@ -170,7 +170,11 @@ pub fn defaults() -> Report {
     let interface = |name, device, proto| {
         let mut options = vec![("device", device), ("proto", proto)];
         if proto == "static" {
-            options.push(("ipaddr", "192.168.1.1/24"));
+            let address = match name {
+                "loopback" => "127.0.0.1/8",
+                _ => "192.168.1.1/24",
+            };
+            options.push(("ipaddr", address));
         }
         section("interface", name, &options)
     };
