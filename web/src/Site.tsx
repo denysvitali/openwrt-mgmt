@@ -10,6 +10,7 @@ import {
   Group,
   NativeSelect,
   PasswordInput,
+  Radio,
   Stack,
   Switch,
   Tabs,
@@ -23,6 +24,7 @@ import {
   IconGauge,
   IconMapPin,
   IconMapPin2,
+  IconPlayerPause,
   IconPlus,
   IconSettings,
   IconSitemap,
@@ -125,7 +127,7 @@ export type Editing =
   | { kind: "wifi"; item: Wifi }
   | { kind: "network"; item: Network }
   | { kind: "reservation"; item: Reservation }
-  | { kind: "blocked"; item: BlockedDevice };
+  | { kind: "limited"; item: BlockedDevice };
 
 export function Site({
   site,
@@ -174,6 +176,7 @@ export function Site({
   if (!detail) return error ? <ErrorNotice>{error}</ErrorNotice> : <Loading />;
 
   const settings = settingsOf(detail);
+  const limited = [...settings.paused, ...settings.blocked];
   const edit = (what: Editing) => setEditing({ ...what, detail });
 
   const dialog = editing && {
@@ -196,20 +199,31 @@ export function Site({
         return (
           <>
             <WifiItems detail={detail} edit={edit} />
-            {settings.blocked.length > 0 && (
+            {limited.length > 0 && (
               <Items
-                title="Blocked devices"
-                about="They cannot join the Wi-Fi of this site"
-                icon={() => <IconBan size={18} />}
-                add="Block a device"
-                onAdd={() =>
-                  edit({ kind: "blocked", item: create(BlockedDeviceSchema) })
+                title="Paused and blocked devices"
+                about="Paused ones do not reach the internet, blocked ones cannot join the Wi-Fi"
+                icon={(d) =>
+                  d && settings.paused.includes(d) ? (
+                    <IconPlayerPause size={18} />
+                  ) : (
+                    <IconBan size={18} />
+                  )
                 }
-                items={settings.blocked}
-                onEdit={(item) => edit({ kind: "blocked", item })}
-                label={(b) => b.name || b.mac}
+                add="Pause or block"
+                onAdd={() =>
+                  edit({ kind: "limited", item: create(BlockedDeviceSchema) })
+                }
+                items={limited}
+                onEdit={(item) => edit({ kind: "limited", item })}
+                label={(d) => d.name || d.mac}
                 columns={[
-                  { title: "MAC address", plain: true, cell: (b) => b.mac },
+                  {
+                    title: "Status",
+                    cell: (d) =>
+                      settings.paused.includes(d) ? "Paused" : "Blocked",
+                  },
+                  { title: "MAC address", plain: true, cell: (d) => d.mac },
                 ]}
               />
             )}
@@ -405,8 +419,8 @@ export function Site({
       {dialog && editing.kind === "reservation" && (
         <ReservationForm {...dialog} item={editing.item} />
       )}
-      {dialog && editing.kind === "blocked" && (
-        <BlockedForm {...dialog} item={editing.item} />
+      {dialog && editing.kind === "limited" && (
+        <LimitForm {...dialog} item={editing.item} routers={routers} />
       )}
     </>
   );
@@ -1202,30 +1216,82 @@ export function ReservationForm({
   );
 }
 
-export function BlockedForm({
+/** Keeps a device from the internet or the Wi-Fi. It is on one list at most. */
+export function LimitForm({
   item,
+  routers,
   ...props
-}: FormProps & { item: BlockedDevice }) {
-  const settings = settingsOf(props.detail);
+}: FormProps & {
+  item: BlockedDevice;
+  /** Of the site. */
+  routers: Device[];
+}) {
+  const { detail, save } = props;
+  const settings = settingsOf(detail);
+  const isBlocked = settings.blocked.some((b) => b.id === item.id);
+  const [block, setBlock] = useState(isBlocked);
   const [entry, setEntry] = useState(item);
   const set = (change: Partial<BlockedDevice>) =>
     setEntry({ ...entry, ...change });
+  const others = (items: BlockedDevice[]) =>
+    items.filter((i) => i.id !== item.id);
+  const lists = {
+    paused: others(settings.paused),
+    blocked: others(settings.blocked),
+  };
+  const isGateway = (d: Device) => d.approved && !d.accessPoint;
   return (
     <FormDialog
-      {...saving(props, () => ({
-        settings: { ...settings, blocked: put(settings.blocked, entry) },
-      }))}
-      title={item.id ? `Blocked: ${item.name || item.mac}` : "Block a device"}
-      remove={removal(props, settings.blocked, item, (blocked) => ({
-        blocked,
-      }))}
+      {...saving(props, () => {
+        const list = block ? "blocked" : "paused";
+        // On the other list, it is a new one.
+        const stays = item.id !== 0 && block === isBlocked;
+        const items = stays
+          ? put(settings[list], entry)
+          : [...lists[list], { ...entry, id: 0 }];
+        return { settings: { ...settings, ...lists, [list]: items } };
+      })}
+      title={
+        item.id
+          ? `${isBlocked ? "Blocked" : "Paused"}: ${item.name || item.mac}`
+          : "Pause or block a device"
+      }
+      remove={
+        item.id
+          ? {
+              label: isBlocked ? "Stop blocking it" : "End the pause",
+              action: () =>
+                save({ ...detail, settings: { ...settings, ...lists } }),
+            }
+          : undefined
+      }
     >
-      <Text size="sm">
-        It cannot join any Wi-Fi of this site anymore, once you apply that.
-        Wi-Fi that belongs to a router itself still lets it in.
-      </Text>
+      <Radio.Group
+        label="Once you apply this"
+        value={block ? "block" : "pause"}
+        onChange={(value) => setBlock(value === "block")}
+      >
+        <Stack gap="sm" mt="xs">
+          <Radio
+            value="pause"
+            label="Pause: no internet"
+            description="It stays connected, by Wi-Fi or cable, and still reaches the devices around it. What it is doing already, such as playing a video, can go on for a while."
+          />
+          <Radio
+            value="block"
+            label="Block: not on the Wi-Fi"
+            description="It cannot join any Wi-Fi of this site. Wi-Fi that belongs to a router itself still lets it in, and so does a cable."
+          />
+        </Stack>
+      </Radio.Group>
+      {!block && !routers.some(isGateway) && (
+        <Status color="orange">
+          A pause does nothing here, because no router of this site is its
+          gateway.
+        </Status>
+      )}
       <Text size="sm" c="dimmed">
-        This is no protection: phones can change their address, and are a new
+        Neither is a protection: phones can change their address, and are a new
         device then. To keep someone out, change the password.
       </Text>
       <TextInput

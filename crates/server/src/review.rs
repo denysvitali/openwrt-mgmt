@@ -241,18 +241,21 @@ impl<'a> Reviewer<'a> {
         self.duplicates();
     }
 
-    /// The same devices are kept off each Wi-Fi of the site.
-    fn blocked(&mut self) {
+    /// Which devices are not on this list anymore, and which are new on it. The
+    /// same ones are kept off each Wi-Fi of the site.
+    fn devices(&self, option: &str) -> [Option<String>; 2] {
         let of = |sections: &Sections<'a>| -> BTreeSet<&'a str> {
             let sites = sections.iter().filter(|((_, name), _)| is_from_site(name));
-            sites.flat_map(|(_, s)| values(s, "maclist")).collect()
+            sites.flat_map(|(_, s)| values(s, option)).collect()
         };
         let (old, new) = (of(&self.old), of(&self.new));
-        let site = self.site;
-        let names = |macs: BTreeSet<&'a str>| {
+        let known: Vec<_> = (self.site.blocked.iter())
+            .chain(&self.site.paused)
+            .collect();
+        [&old - &new, &new - &old].map(|macs| {
             let names: Vec<&str> = (macs.into_iter())
-                .map(|mac| match site.blocked.iter().find(|b| b.mac == mac) {
-                    Some(blocked) if !blocked.name.is_empty() => &blocked.name,
+                .map(|mac| match known.iter().find(|b| b.mac == mac) {
+                    Some(device) if !device.name.is_empty() => &device.name,
                     _ => mac,
                 })
                 .collect();
@@ -260,9 +263,11 @@ impl<'a> Reviewer<'a> {
                 ..=4 => and(&names),
                 n => format!("{n} devices"),
             })
-        };
-        let added = names(&new - &old);
-        let gone = names(&old - &new);
+        })
+    }
+
+    fn blocked(&mut self) {
+        let [gone, added] = self.devices("maclist");
         // With the last Wi-Fi, there is nothing left to block.
         let has_wifi = self
             .new
@@ -273,6 +278,13 @@ impl<'a> Reviewer<'a> {
         }
         if let Some(names) = gone.filter(|_| has_wifi) {
             self.say(format!("Lets {names} on its Wi-Fi again"));
+        }
+        let [gone, added] = self.devices("src_mac");
+        if let Some(names) = added {
+            self.say(format!("Pauses the internet for {names}"));
+        }
+        if let Some(names) = gone {
+            self.say(format!("Lets {names} reach the internet again"));
         }
     }
 
@@ -1077,6 +1089,17 @@ mod tests {
         site.blocked.pop();
         let summary = of(&site, &device, &router, &now).summary;
         assert_eq!(summary, ["Lets 02:00:00:00:00:02 on its Wi-Fi again"]);
+
+        let (router, device) = (defaults(), DeviceSettings::default());
+        let now = wanted(&site, &device, &router, &NEW);
+        site.paused = vec![blocked(7, "console", "02:00:00:00:00:03")];
+        let review = of(&site, &device, &router, &now);
+        assert_eq!(review.summary, ["Pauses the internet for console"]);
+        assert!(review.warnings.is_empty(), "{:?}", review.warnings);
+        let now = wanted(&site, &device, &router, &now);
+        site.paused.clear();
+        let summary = of(&site, &device, &router, &now).summary;
+        assert_eq!(summary, ["Lets 02:00:00:00:00:03 reach the internet again"]);
     }
 
     #[test]

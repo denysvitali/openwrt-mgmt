@@ -296,6 +296,7 @@ fn join(
             client.site_id = site;
             client.missing &= client.away;
             client.blocked = settings.blocked.iter().any(|b| b.mac == mac);
+            client.paused = settings.paused.iter().any(|p| p.mac == mac);
             client.mac = mac;
             client
         })

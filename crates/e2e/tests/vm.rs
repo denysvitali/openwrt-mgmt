@@ -2,7 +2,7 @@
 //! image and the agent binary.
 
 use openwrt_mgmt_e2e::{FakeServer, section};
-use openwrt_mgmt_proto::settings::{Network, Reservation, SiteSettings};
+use openwrt_mgmt_proto::settings::{BlockedDevice, Network, Reservation, SiteSettings};
 use openwrt_mgmt_proto::v1::{
     Apply, DisconnectClient, FailureKind, FindFirmware, FirmwareStep, Https, InstallFirmware,
     Option as UciOption, Package, Report, Section, StringList, Tailscale, TailscaleStatus,
@@ -109,6 +109,7 @@ fn router_survives_bad_config_and_power_loss() {
     vm.eventually("grep -r 'dhcp-range=.*10.0.20.102,10.0.20.229' /var/etc/");
     vm.eventually("grep -r 'dhcp-host=02:00:00:aa:bb:cc,192.168.1.20,tv' /var/etc/");
     keeps_guests_out_over_ipv6(&mut vm);
+    vm.ok("nft list chain inet fw4 forward | grep 'ether saddr 02:00:00:aa:bb:cc .*reject_to_wan'");
     // Whoever asks another DNS service gets the one of the network.
     vm.eventually("grep -r 'dhcp-option=.*mg2,6,9.9.9.9' /var/etc/");
     vm.eventually("nft list chain inet fw4 dstnat_mg2 | grep 'dport 53 .*dnat .*9.9.9.9:53'");
@@ -128,7 +129,7 @@ fn router_survives_bad_config_and_power_loss() {
     // A harmless change stays, and what is no longer wanted goes.
     server.desire(apply(6, false), true);
     server.wait_for(APPLY, |s| s.applied_revision == 6);
-    vm.ok("! uci show | grep -E '\\.mg[a-z]*[12]'");
+    vm.ok("! uci show | grep -E '\\.mg[a-z]*[0-9][.=]'");
     assert!(vm.run("uci get network.guest.ipaddr").contains("10.99.0.1"));
     assert!(vm.run("ifstatus guest").contains("\"up\": true"));
     needs_little_memory(&mut vm);
@@ -469,6 +470,10 @@ fn guest_network(router: &Report) -> Vec<Package> {
             name: "tv".into(),
             mac: "02:00:00:aa:bb:cc".into(),
             ip: "192.168.1.20".into(),
+            ..Default::default()
+        }],
+        paused: vec![BlockedDevice {
+            mac: "02:00:00:aa:bb:cc".into(),
             ..Default::default()
         }],
         ..Default::default()

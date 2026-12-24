@@ -19,6 +19,9 @@ message SiteSettings {
   bool without_https = 6;
   // They cannot join the Wi-Fi of the site.
   repeated BlockedDevice blocked = 10;
+  // They stay in their network, but do not reach the internet. None of them is
+  // blocked too.
+  repeated BlockedDevice paused = 30;
 }
 
 message BlockedDevice {

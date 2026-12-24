@@ -39,7 +39,7 @@ import {
 import { type Act, Loading } from "./App";
 import * as api from "./api";
 import { band, bitRate, bytes, dbm, downUp, duration, inMac } from "./format";
-import { BlockedForm, ReservationForm } from "./Site";
+import { LimitForm, ReservationForm } from "./Site";
 import {
   Dialog,
   ErrorNotice,
@@ -65,7 +65,7 @@ const FILTERS: Filter<Client>[] = [
   { label: "Cable", test: (c) => !c.wifi && !c.away },
   { label: "Away", test: (c) => c.away },
   { label: "Lost after a change", test: (c) => c.missing },
-  { label: "Blocked", test: (c) => c.blocked },
+  { label: "Paused or blocked", test: (c) => c.paused || c.blocked },
 ];
 
 const isV4 = (address: string) => /^\d+\./.test(address);
@@ -144,7 +144,12 @@ export function Clients({
           />
           {shown.length > 0 ? (
             <Card padding={0}>
-              <ClientList clients={shown} devices={devices} act={act} />
+              <ClientList
+                clients={shown}
+                devices={devices}
+                routers={devices}
+                act={act}
+              />
             </Card>
           ) : (
             <NoMatches what="clients" />
@@ -260,14 +265,15 @@ function Traffic({
 
 /** Where a client is, in a few words. */
 function Place({ client }: { client: Client }) {
-  const { wifi, port, away, missing, blocked } = client;
+  const { wifi, port, away, missing, blocked, paused } = client;
   // Until it is applied, it can still be there.
   if (blocked && (away || missing))
     return <Status color="gray">Blocked</Status>;
   if (missing) return <Status color="orange">Lost after a change</Status>;
   if (away) return <Status color="gray">Away</Status>;
   return (
-    <Status color="green">
+    <Status color={paused ? "gray" : "green"}>
+      {paused && "Paused, "}
       {wifi
         ? `${wifi.ssid}, ${band(wifi.frequencyMhz)}`
         : `Cable${port && `, ${port}`}`}
@@ -299,11 +305,14 @@ const since = ({ wifi }: Client) =>
 export function ClientList({
   clients,
   devices,
+  routers,
   act,
 }: {
   clients: Client[];
   /** To name the router of each. */
   devices: Device[];
+  /** Of the organization. */
+  routers: Device[];
   act: Act;
 }) {
   // Keeps up with the list, for as long as the client is in it.
@@ -394,6 +403,7 @@ export function ClientList({
           client={client}
           router={routerOf(client)}
           devices={devices}
+          routers={routers}
           act={act}
           onClose={() => setShown("")}
         />
@@ -410,12 +420,14 @@ function Details({
   client,
   router,
   devices,
+  routers,
   act,
   onClose,
 }: {
   client: Client;
   router?: Device;
   devices: Device[];
+  routers: Device[];
   act: Act;
   onClose: () => void;
 }) {
@@ -424,7 +436,7 @@ function Details({
     detail: SiteDetail;
     item: Reservation;
   }>();
-  const [blocking, setBlocking] = useState<{
+  const [limiting, setLimiting] = useState<{
     detail: SiteDetail;
     item: BlockedDevice;
   }>();
@@ -442,21 +454,23 @@ function Details({
       setReserving({ detail, item });
     });
 
-  const block = () =>
+  const limit = () =>
     run(async () => {
       const detail = await api.site(siteId);
       if (detail.unavailable) throw new Error(detail.unavailable);
-      const known = detail.settings?.blocked.find((b) => b.mac === mac);
+      const { paused = [], blocked = [] } = detail.settings ?? {};
+      const known = [...paused, ...blocked].find((d) => d.mac === mac);
       const item = known ?? create(BlockedDeviceSchema, { name, mac });
-      setBlocking({ detail, item });
+      setLimiting({ detail, item });
     });
 
-  if (blocking)
+  if (limiting)
     return (
-      <BlockedForm
+      <LimitForm
         save={(detail) => api.saveSite(siteId, detail)}
-        detail={blocking.detail}
-        item={blocking.item}
+        detail={limiting.detail}
+        item={limiting.item}
+        routers={routers.filter((d) => d.siteId === siteId)}
         act={act}
         onClose={onClose}
         onSaved={onClose}
@@ -552,9 +566,13 @@ function Details({
           variant="default"
           leftSection={<IconBan size={18} />}
           loading={busy}
-          onClick={block}
+          onClick={limit}
         >
-          {client.blocked ? "Blocked" : "Block"}
+          {client.blocked
+            ? "Blocked"
+            : client.paused
+              ? "Paused"
+              : "Pause or block"}
         </Button>
       </Group>
       {(wifi || client.away) && (

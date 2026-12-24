@@ -473,6 +473,8 @@ message Client {
   bool missing = 11;
   // The site does not let it on its Wi-Fi, once that is applied.
   bool blocked = 12;
+  // The site does not let it reach the internet, once that is applied.
+  bool paused = 30;
 }
 
 message WifiLink {

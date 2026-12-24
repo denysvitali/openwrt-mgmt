@@ -41,6 +41,7 @@ pub fn check_site(mut new: SiteSettings, old: &SiteSettings) -> Result<SiteSetti
         new.networks.len(),
         new.reservations.len(),
         new.blocked.len(),
+        new.paused.len(),
     ];
     if (lengths.into_iter()).any(|n| n > MAX_ITEMS) {
         return Err(format!("At most {MAX_ITEMS} entries of each kind"));
@@ -75,6 +76,10 @@ pub fn check_site(mut new: SiteSettings, old: &SiteSettings) -> Result<SiteSetti
     for b in &mut new.blocked {
         number(&mut b.id, old.blocked.iter().map(|o| o.id).collect())?;
         ids.insert(b.id);
+    }
+    for p in &mut new.paused {
+        number(&mut p.id, old.paused.iter().map(|o| o.id).collect())?;
+        ids.insert(p.id);
     }
     new.last_id = last;
     if ids.len() != lengths.iter().sum::<usize>() {
@@ -168,14 +173,14 @@ pub fn check_site(mut new: SiteSettings, old: &SiteSettings) -> Result<SiteSetti
     }
 
     let mut macs = BTreeSet::new();
-    for b in &mut new.blocked {
-        b.name = b.name.trim().into();
-        if b.name.len() > 128 || b.name.chars().any(char::is_control) {
-            return Err("The name of a blocked device is too long".into());
+    for device in new.blocked.iter_mut().chain(&mut new.paused) {
+        device.name = device.name.trim().into();
+        if device.name.len() > 128 || device.name.chars().any(char::is_control) {
+            return Err("The name of a device is too long".into());
         }
-        b.mac = mac(&b.mac).ok_or("A MAC address looks like 02:00:00:aa:bb:cc")?;
-        if !macs.insert(b.mac.clone()) {
-            return Err(format!("{} is blocked already", b.mac));
+        device.mac = mac(&device.mac).ok_or("A MAC address looks like 02:00:00:aa:bb:cc")?;
+        if !macs.insert(device.mac.clone()) {
+            return Err(format!("{} is paused or blocked already", device.mac));
         }
     }
     Ok(new)
@@ -377,6 +382,7 @@ pub fn render(
             let options = options.map(|(k, v)| (k, one(v)));
             out.add("dhcp", "host", format!("mgh{}", r.id), options);
         }
+        add_pause(&mut out, site, &own)?;
     }
     for radio in &router.radios {
         add_radio(&mut out, radio, site, owned, &own)?;
@@ -639,6 +645,28 @@ fn add_dns(out: &mut Output, network: &Network, internet: &str) {
         ("target", one("REJECT")),
     ];
     out.add("firewall", "rule", format!("mgs{id}"), options);
+}
+
+/// Keeps devices from the internet, whichever network they are in.
+fn add_pause(out: &mut Output, site: &SiteSettings, own: &Own) -> Result<()> {
+    if site.paused.is_empty() {
+        return Ok(());
+    }
+    let internet = own.way_out()?;
+    if own.lan_zone() == Ok(internet) {
+        // What its devices send does not pass its firewall.
+        return Ok(());
+    }
+    let options = [
+        ("name", one("Paused devices")),
+        ("src", one("*")),
+        ("dest", one(internet)),
+        ("src_mac", list(site.paused.iter().map(|p| &p.mac))),
+        ("proto", one("all")),
+        ("target", one("REJECT")),
+    ];
+    out.add("firewall", "rule", "mgp0".into(), options);
+    Ok(())
 }
 
 /// Lets through what Tailscale's own rules do. They cannot overrule the firewall.
@@ -1252,6 +1280,38 @@ mod tests {
         assert_eq!(changes.len(), 2 * new.wifi.len(), "{changes:?}");
         assert!(changes[0].ends_with(".macfilter='deny'"));
         assert!(changes[1].ends_with(".maclist='02:00:00:00:00:0a'"));
+    }
+
+    #[test]
+    fn a_pause_is_a_rule_of_the_gateway() {
+        let old = site();
+        let mut new = old.clone();
+        new.blocked = vec![blocked("02-00-00-00-00-0A")];
+        new.paused = vec![blocked("02-00-00-00-00-0A")];
+        let error = check_site(new.clone(), &old).unwrap_err();
+        assert!(error.contains("paused or blocked already"), "{error}");
+        new.blocked.clear();
+        let new = check_site(new, &old).unwrap();
+        let changes = |device: &DeviceSettings, router: &Report| {
+            let render = |site| render(site, device, router, &[], 1).unwrap();
+            let changes = diff(&config(&render(&old)), &config(&render(&new)));
+            changes.into_iter().map(|(_, l)| l).collect::<Vec<_>>()
+        };
+        let mut device = DeviceSettings::default();
+        assert_eq!(
+            changes(&device, &router()),
+            [
+                "firewall.mgp0=rule",
+                "firewall.mgp0.dest='wan'",
+                "firewall.mgp0.name='Paused devices'",
+                "firewall.mgp0.proto='all'",
+                "firewall.mgp0.src='*'",
+                "firewall.mgp0.src_mac='02:00:00:00:00:0a'",
+                "firewall.mgp0.target='REJECT'",
+            ]
+        );
+        device.access_point = true;
+        assert!(changes(&device, &router()).is_empty());
     }
 
     #[test]
