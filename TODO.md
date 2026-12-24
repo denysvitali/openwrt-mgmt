@@ -64,7 +64,6 @@ What would make people choose this, in the order to build it. The first one make
 
 - [ ] **Notice Wi-Fi that should be on the air but is not** (S). Compare the applied revision with what is reported, after 12 minutes for the radar check. With an alert.
 - [ ] **Fast roaming** (S). 802.11r and k, one switch per Wi-Fi, off by default. The policy allows them already. Not 802.11v: OpenWrt's default `wpad` seems to lack it.
-- [ ] **Choose which routers a Wi-Fi is on, and the transmit power** (S). Store what is left out, so that new Wi-Fi still goes everywhere.
 - [ ] **Block or disconnect a client** (M, agent). Say that phones change their address, so it is no security.
 - [ ] **Several passwords on one Wi-Fi** (L, agent). Take access from one person without a new password for all. WPA2 only. Later, each with its own network. Try on real hardware first.
 

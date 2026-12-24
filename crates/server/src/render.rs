@@ -173,6 +173,9 @@ pub fn check_device(
         0 => o.interface != "lan",
         id => site.networks.iter().any(|n| n.id == id),
     });
+    (settings.left_out_wifi).retain(|id| site.wifi.iter().any(|w| w.id == *id));
+    settings.left_out_wifi.sort();
+    settings.left_out_wifi.dedup();
     let (mut ids, mut interfaces) = (BTreeSet::new(), BTreeSet::new());
     for own in &settings.own_networks {
         let name = &own.interface;
@@ -192,6 +195,11 @@ pub fn check_device(
         }
         if ![0, 20, 40, 80, 160, 320].contains(&radio.width) {
             return Err("The channel width is not valid".into());
+        }
+        let power: std::result::Result<u8, _> = radio.transmit_power.parse();
+        let known = ["", "max"].contains(&radio.transmit_power.as_str());
+        if !known && !power.is_ok_and(|p| (1..=36).contains(&p)) {
+            return Err("The transmit power is not valid".into());
         }
         if !names.insert(&radio.name) || names.len() > 16 {
             return Err("The list of radios is not valid".into());
@@ -574,9 +582,13 @@ fn add_radio(
     let wanted = device.radios.iter().find(|r| r.name == radio.name);
     let wanted = wanted.unwrap_or(&none);
     let wifi: Vec<&Wifi> = (site.wifi.iter())
-        .filter(|w| !w.disabled && !device.without_wifi && w.bands().any(|b| b == band))
+        .filter(|w| !w.disabled && w.bands().any(|b| b == band))
+        .filter(|w| !device.without_wifi && !device.left_out_wifi.contains(&w.id))
         .collect();
-    let untouched = wanted.channel.is_empty() && wanted.width == 0 && !wanted.disabled;
+    let untouched = Radio {
+        name: String::new(),
+        ..wanted.clone()
+    } == none;
     if wifi.is_empty() && untouched {
         return Ok(());
     }
@@ -590,6 +602,12 @@ fn add_radio(
     }
     if wanted.width != 0 {
         options.push(("htmode", Some(one(mode(radio, band, wanted.width)?))));
+    }
+    match wanted.transmit_power.as_str() {
+        "" => {}
+        // Without it, the driver takes what the country allows.
+        "max" => options.push(("txpower", None)),
+        power => options.push(("txpower", Some(one(power)))),
     }
     if wanted.disabled {
         options.push(("disabled", Some(one(1))));
@@ -1082,6 +1100,38 @@ mod tests {
             diff(&old, &render(&device)),
             [line(false, 100), line(true, 36)]
         );
+    }
+
+    #[test]
+    fn a_router_can_leave_out_wifi_and_be_quieter() {
+        let site = site();
+        let guests = site.wifi[1].id;
+        let mut device = DeviceSettings {
+            left_out_wifi: vec![guests, 99, guests],
+            radios: vec![Radio {
+                name: "radio1".into(),
+                transmit_power: "10".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        check_device(&mut device, &Default::default(), &site).unwrap();
+        assert_eq!(device.left_out_wifi, [guests]);
+        let show = |device: &DeviceSettings| {
+            text(&render(&site, device, &router(), &[], 1).unwrap()).replace(UNSET, "unset")
+        };
+        let config = show(&device);
+        assert!(config.contains("mgw2_radio1") && !config.contains("mgw4_radio1"));
+        assert!(config.contains("wireless.radio1.txpower='10'"), "{config}");
+        device.radios[0].transmit_power = "max".into();
+        assert!(show(&device).contains("wireless.radio1.txpower=unset"));
+
+        // Without any left, the radio is only set up and not turned on.
+        device.left_out_wifi.push(site.wifi[0].id);
+        let config = show(&device);
+        assert!(!config.contains("mgw") && !config.contains("radio1.disabled"));
+        device.radios[0].transmit_power = "99".into();
+        assert!(check_device(&mut device, &Default::default(), &site).is_err());
     }
 
     #[test]

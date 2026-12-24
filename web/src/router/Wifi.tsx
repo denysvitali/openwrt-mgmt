@@ -2,6 +2,7 @@ import { create } from "@bufbuild/protobuf";
 import {
   Button,
   Card,
+  Checkbox,
   Group,
   NativeSelect,
   SimpleGrid,
@@ -53,6 +54,9 @@ const BANDS: Record<
     widths: [20, 40, 80, 160, 320],
   },
 };
+
+/** In dBm. 3 more is twice as much. */
+const POWERS = [5, 8, 11, 14, 17, 20, 23, 26];
 
 export function Wifi(props: TabProps & { loadedAt?: Date }) {
   const { device, detail, loadedAt } = props;
@@ -132,7 +136,11 @@ export function Wifi(props: TabProps & { loadedAt?: Date }) {
       <Radios
         {...props}
         // Starts over with what was saved, also by someone else.
-        key={JSON.stringify([settings.radios, settings.withoutWifi])}
+        key={JSON.stringify([
+          settings.radios,
+          settings.withoutWifi,
+          settings.leftOutWifi,
+        ])}
         settings={settings}
       />
       <EntryList
@@ -174,13 +182,16 @@ function Radios({
 }: TabProps & { settings: DeviceSettings }) {
   const [radios, setRadios] = useState(settings.radios);
   const [withoutWifi, setWithoutWifi] = useState(settings.withoutWifi);
+  const [leftOutWifi, setLeftOutWifi] = useState(settings.leftOutWifi);
   const { busy, error, run } = useAction();
   const disabled = !useContext(CanEdit);
   const known = (detail.report?.radios ?? []).filter(
     (r) => BANDS[scalar(r, "band")],
   );
   const isChanged =
-    radios !== settings.radios || withoutWifi !== settings.withoutWifi;
+    radios !== settings.radios ||
+    withoutWifi !== settings.withoutWifi ||
+    leftOutWifi !== settings.leftOutWifi;
 
   function set(name: string, change: Partial<Radio>) {
     const old = radios.find((r) => r.name === name);
@@ -191,7 +202,9 @@ function Radios({
   function submit(event: SubmitEvent) {
     event.preventDefault();
     run(() =>
-      act(() => save(device.id, (s) => ({ ...s, radios, withoutWifi }))),
+      act(() =>
+        save(device.id, (s) => ({ ...s, radios, withoutWifi, leftOutWifi })),
+      ),
     );
   }
 
@@ -213,6 +226,32 @@ function Radios({
           checked={!withoutWifi}
           onChange={(e) => setWithoutWifi(!e.target.checked)}
         />
+        {!withoutWifi && detail.wifi.length > 0 && (
+          <Checkbox.Group
+            label="On this router"
+            value={detail.wifi
+              .filter((w) => !leftOutWifi.includes(w.id))
+              .map((w) => String(w.id))}
+            onChange={(on) =>
+              setLeftOutWifi(
+                detail.wifi
+                  .map((w) => w.id)
+                  .filter((id) => !on.includes(String(id))),
+              )
+            }
+          >
+            <Group mt="xs">
+              {detail.wifi.map((w) => (
+                <Checkbox
+                  key={w.id}
+                  value={String(w.id)}
+                  label={w.ssid}
+                  disabled={disabled}
+                />
+              ))}
+            </Group>
+          </Checkbox.Group>
+        )}
         <SimpleGrid cols={{ base: 1, md: 2 }}>
           {known.map((section) => {
             const { name } = section;
@@ -221,6 +260,7 @@ function Radios({
               widths,
               name: title,
             } = BANDS[scalar(section, "band")] ?? {};
+            const power = scalar(section, "txpower");
             const radio = radios.find((r) => r.name === name);
             return (
               <Card key={name} padding="md" radius="md">
@@ -275,6 +315,26 @@ function Radios({
                       ]}
                     />
                   </Group>
+                  <NativeSelect
+                    label="Power"
+                    description="Less keeps devices from holding on to a router that is far away."
+                    disabled={disabled}
+                    value={radio?.transmitPower ?? ""}
+                    onChange={(e) =>
+                      set(name, { transmitPower: e.target.value })
+                    }
+                    data={[
+                      {
+                        value: "",
+                        label: `Keep (${power ? dbm(Number(power)) : "full"})`,
+                      },
+                      { value: "max", label: "Full" },
+                      ...POWERS.map((p) => ({
+                        value: String(p),
+                        label: dbm(p),
+                      })),
+                    ]}
+                  />
                 </Stack>
               </Card>
             );

@@ -439,6 +439,10 @@ fn merge(
         }
     }
     new_device.edits.extend(retired);
+    // Its own one goes, so it needs that of the site.
+    (new_device.left_out_wifi).retain(|id| {
+        !(found.iter()).any(|f| matches!(&f.what, What::Wifi(_, wifi) if wifi.id == *id))
+    });
     // A radio that is off stays off, although the site has Wi-Fi for it now.
     let has_wifi = found.iter().any(|f| matches!(f.what, What::Wifi(..)));
     for radio in router.radios.iter().filter(|r| has_wifi && is_off(r)) {
@@ -793,6 +797,13 @@ mod tests {
         let (same, second) = merge(&site, &device, &router, &all, &secrets(&router)).unwrap();
         assert_eq!(same, site);
         assert_eq!((second.own_networks.len(), second.edits.len()), (1, 4));
+        // It did not have the one of the site, but its own is turned off now.
+        let without = DeviceSettings {
+            left_out_wifi: vec![site.wifi[0].id],
+            ..Default::default()
+        };
+        let (_, second) = merge(&site, &without, &router, &all, &secrets(&router)).unwrap();
+        assert!(second.left_out_wifi.is_empty());
 
         // Something else with the same address, and the same network elsewhere.
         let mut other = site.clone();

@@ -81,6 +81,9 @@ message DeviceSettings {
   // Others are created on it. The LAN never is: it is the one called "lan" if
   // it is not listed.
   repeated OwnNetwork own_networks = 6;
+  // Ids of the site's Wi-Fi networks that this router does not have. New ones
+  // go everywhere.
+  repeated uint32 left_out_wifi = 7;
 }
 
 message OwnNetwork {
@@ -123,4 +126,7 @@ message Radio {
   // In MHz. 0 leaves what the router has.
   uint32 width = 3;
   bool disabled = 4;
+  // In dBm, or "max" for as much as the country allows. Empty leaves what the
+  // router has.
+  string transmit_power = 5;
 }

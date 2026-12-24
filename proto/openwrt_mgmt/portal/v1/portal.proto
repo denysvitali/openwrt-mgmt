@@ -385,6 +385,13 @@ message DeviceDetail {
   string internet_zone = 7;
   // Why the router cannot install Tailscale, if so.
   string tailscale_problem = 8;
+  // The Wi-Fi networks of the site, for DeviceSettings.left_out_wifi.
+  repeated SiteWifi wifi = 9;
+}
+
+message SiteWifi {
+  uint32 id = 1;
+  string ssid = 2;
 }
 
 message SiteNetwork {

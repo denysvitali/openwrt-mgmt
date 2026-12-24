@@ -481,8 +481,15 @@ impl<'a> Reviewer<'a> {
                     },
                 );
             }
+            if let (true, power) = differs("txpower") {
+                parts.push(match power {
+                    "" => "full power".into(),
+                    power => format!("a power of {power} dBm"),
+                });
+            }
             if !parts.is_empty() {
-                self.say(format!("Sets the {radio} to {}", parts.join(" and ")));
+                let parts: Vec<_> = parts.iter().map(String::as_str).collect();
+                self.say(format!("Sets the {radio} to {}", and(&parts)));
             }
             let left = (old.options.iter()).filter(|o| !sets(&o.name) && o.value.is_some());
             let left: Vec<_> = left.map(|o| radio_option(&o.name)).collect();
@@ -655,6 +662,7 @@ fn radio_option(name: &str) -> &str {
     match name {
         "htmode" => "width",
         "disabled" => "state",
+        "txpower" => "power",
         name => name,
     }
 }

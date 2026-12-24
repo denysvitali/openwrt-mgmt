@@ -17,7 +17,7 @@ use axum::{Extension, Router};
 use openwrt_mgmt_proto::Message;
 use openwrt_mgmt_proto::portal::{
     ApplyRequest, ConfigState, DeviceDetail, DiffLine, Metrics, Neighborhood, PlannedChange,
-    Preview, Revision, RevisionState, Role, SaveSiteRequest, SiteDetail, SiteNetwork,
+    Preview, Revision, RevisionState, Role, SaveSiteRequest, SiteDetail, SiteNetwork, SiteWifi,
 };
 use openwrt_mgmt_proto::settings::{DeviceSettings, Network, SiteSettings};
 use openwrt_mgmt_proto::v1::{Apply, Report};
@@ -407,6 +407,12 @@ async fn device(
         lan_zone,
         internet_zone,
         tailscale_problem: tailscale_problem.unwrap_or_default(),
+        wifi: (site.wifi.into_iter())
+            .map(|w| SiteWifi {
+                id: w.id,
+                ssid: w.ssid,
+            })
+            .collect(),
     }))
 }
 

@@ -203,7 +203,8 @@ releases and the next one replaces it. The packages are in one GitHub prerelease
 
 ### Data model
 
-`org -> site -> device`. Networks, SSIDs and DHCP reservations belong to a site, with per-device overrides.
+`org -> site -> device`. Networks, SSIDs and DHCP reservations belong to a site, with per-device overrides, such as Wi-Fi
+that a router leaves out. New Wi-Fi goes everywhere.
 Every table carries `org_id`. A request is about one org, and handlers only get ids as `SiteId` and `DeviceId`, which check that
 the thing belongs to it. Queries for lists filter by org themselves. Updates of one org do not wait for or fail with another's.
 
