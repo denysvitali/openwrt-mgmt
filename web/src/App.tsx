@@ -18,6 +18,7 @@ import {
   useMantineColorScheme,
   VisuallyHidden,
 } from "@mantine/core";
+import { useHotkeys } from "@mantine/hooks";
 import {
   IconCheck,
   IconCloudOff,
@@ -29,6 +30,7 @@ import {
   IconMapPinOff,
   IconRefresh,
   IconRouter,
+  IconSearch,
   IconSettings,
 } from "@tabler/icons-react";
 import {
@@ -59,6 +61,7 @@ import { Login } from "./Login";
 import { Outages } from "./Outages";
 import { Waiting } from "./Review";
 import { Router } from "./router/Router";
+import { Search } from "./Search";
 import { Settings } from "./Settings";
 import { Site as SitePage } from "./Site";
 import { Sites } from "./Sites";
@@ -192,6 +195,7 @@ function Portal({
   const [overview, setOverview] = useState<Overview>();
   const [loadedAt, setLoadedAt] = useState<Date>();
   const [loadError, setLoadError] = useState("");
+  const [searching, setSearching] = useState(false);
   const view = useView();
   const latest = useRef(0);
   const settled = useRef(0);
@@ -271,6 +275,20 @@ function Portal({
     // Newer browsers return a promise here, which must not become the cleanup.
     scrollTo(0, 0);
   }, [view.page, view.id]);
+
+  useHotkeys(
+    [
+      [
+        "mod+K",
+        () => {
+          // A result would lead away from what another dialog is about.
+          if (!document.querySelector("[role=dialog]")) setSearching(true);
+        },
+      ],
+    ],
+    // In fields too.
+    [],
+  );
 
   const act: Act = async (change) => {
     try {
@@ -406,6 +424,20 @@ function Portal({
               <img src="/icon.svg" alt="" width="26" height="26" />
               {NAME}
             </a>
+            <UnstyledButton
+              className="shell-search"
+              aria-label="Search"
+              aria-keyshortcuts="Control+K Meta+K"
+              onClick={() => setSearching(true)}
+            >
+              <IconSearch size={18} />
+              <Text span size="sm" flex={1} visibleFrom="xs">
+                Search
+              </Text>
+              <Text span size="xs" visibleFrom="sm">
+                {/Mac/.test(navigator.platform) ? "⌘ K" : "Ctrl K"}
+              </Text>
+            </UnstyledButton>
             <Account
               session={session}
               org={org}
@@ -517,6 +549,17 @@ function Portal({
           </Stack>
         </AppShell.Main>
 
+        {overview && searching && (
+          <Search
+            overview={overview}
+            pages={pages.map(({ page, title, icon: Icon }) => ({
+              href: `#${page}`,
+              name: title,
+              icon: <Icon size={18} stroke={1.6} />,
+            }))}
+            onClose={() => setSearching(false)}
+          />
+        )}
         {overview && adding && (
           <AddRouter
             adding={adding}

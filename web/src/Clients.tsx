@@ -38,7 +38,7 @@ import {
 } from "../gen/openwrt_mgmt/settings/v1/settings_pb";
 import { type Act, Loading } from "./App";
 import * as api from "./api";
-import { band, bitRate, bytes, dbm, downUp, duration } from "./format";
+import { band, bitRate, bytes, dbm, downUp, duration, inMac } from "./format";
 import { BlockedForm, ReservationForm } from "./Site";
 import {
   Dialog,
@@ -69,17 +69,19 @@ const FILTERS: Filter<Client>[] = [
 ];
 
 const isV4 = (address: string) => /^\d+\./.test(address);
-const label = (c: Client) => c.name || c.addresses[0] || c.mac;
+export const label = (c: Client) => c.name || c.addresses[0] || c.mac;
 /** Those that are here come first, then by name. */
 const order = (a: Client, b: Client) =>
   Number(a.away) - Number(b.away) ||
   Number(!a.name) - Number(!b.name) ||
   label(a).localeCompare(label(b), undefined, { numeric: true });
 
-function matches(c: Client, search: string) {
+export function matches(c: Client, search: string) {
   const text = search.trim().toLowerCase();
-  return [c.name, c.mac, c.network, c.wifi?.ssid ?? "", ...c.addresses].some(
-    (value) => value.toLowerCase().includes(text),
+  return (
+    [c.name, c.mac, c.network, c.wifi?.ssid ?? "", ...c.addresses].some(
+      (value) => value.toLowerCase().includes(text),
+    ) || inMac(c.mac, text)
   );
 }
 

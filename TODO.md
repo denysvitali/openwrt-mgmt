@@ -42,7 +42,6 @@ What would make people choose this, in the order to build it.
 
 ## 7. The portal
 
-- [ ] **Search from anywhere** (M). Routers, clients, sites and pages, with Ctrl+K. Find MAC addresses however they are written.
 - [ ] **Guide new admins** (M). Add a router, choose its role, import or add Wi-Fi, review. Only the README explains this order.
 - [ ] **Accessibility** (S). Try the portal with a screen reader, and on Safari. Charts, lists on phones and the reason for an orange version should work by now, but were only tested in Chromium.
 - [ ] **How routers are connected** (M). A tree with ports, not a free map. The bridge tables are there. Reverses "Not now: topology map".

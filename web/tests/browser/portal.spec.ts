@@ -87,6 +87,34 @@ test("the main navigation, a filter and the way back", async ({ page }) => {
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("Clients");
 });
 
+test("the search finds everything, with the keyboard too", async ({ page }) => {
+  await page.goto("/#settings");
+  const field = page.getByRole("combobox", { name: "Search" });
+  await page.getByRole("button", { name: "Search", exact: true }).click();
+  // However it is written.
+  await field.fill("0200.00AA.BB02");
+  await page.getByRole("option", { name: "printer" }).click();
+  await expect(field).toHaveCount(0);
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Clients");
+  await expect(page.locator("tbody tr")).toHaveCount(1);
+
+  await page.keyboard.press("Control+k");
+  await expect(field).toBeFocused();
+  await page.keyboard.type("upst");
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText(
+    "ap-upstairs",
+  );
+
+  await page.keyboard.press("Control+k");
+  await expect(field).toBeFocused();
+  await page.keyboard.type("a");
+  await field.fill("nothing like this");
+  await expect(page.getByText("Nothing found")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(field).toHaveCount(0);
+});
+
 test("a new Wi-Fi network is reviewed and applied", async ({
   page,
   server,

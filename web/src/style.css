@@ -204,6 +204,34 @@ body {
   text-decoration: none;
 }
 
+.shell-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 10px;
+  height: var(--control);
+  border-radius: var(--mantine-radius-md);
+  color: var(--mantine-color-dimmed);
+}
+
+.shell-search:hover {
+  background: var(--hover);
+}
+
+/* Looks like a field where there is space. On phones it is next to the menu. */
+@media (min-width: 48em) {
+  .shell-search {
+    flex: 0 1 320px;
+    border: 1px solid var(--field);
+  }
+}
+
+@media (max-width: 48em) {
+  .shell-search {
+    margin-left: auto;
+  }
+}
+
 .shell-link {
   display: grid;
   place-items: center;

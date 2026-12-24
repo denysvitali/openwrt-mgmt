@@ -17,6 +17,14 @@ export const bytes = (value: number) =>
 export const bitRate = (value: number) =>
   scaled(value * 8, ["bit/s", "kbit/s", "Mbit/s", "Gbit/s"]);
 
+/** Whether it is a part of a MAC address, with any separators or none. */
+export function inMac(mac: string, text: string) {
+  const digits = (value: string) => value.replace(/[\s:.-]/g, "").toLowerCase();
+  const part = digits(text);
+  // Less is more likely a part of a name or an IP address.
+  return /^[0-9a-f]{4,12}$/.test(part) && digits(mac).includes(part);
+}
+
 /** Traffic both ways. A line may only end between the two. */
 export const downUp = (down: string, up: string) =>
   [`↓ ${down}`, `↑ ${up}`].map((t) => t.replaceAll(" ", "\u00a0")).join(" ");

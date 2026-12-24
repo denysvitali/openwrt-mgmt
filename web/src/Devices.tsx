@@ -67,7 +67,7 @@ const FILTERS: Filter<Device>[] = [
   { label: "Needs update", test: (d) => d.vulnerable },
 ];
 
-function matches(device: Device, search: string) {
+export function matches(device: Device, search: string) {
   const text = search.trim().toLowerCase();
   return (
     [device.hostname, device.model, device.openwrtTarget].some((value) =>
