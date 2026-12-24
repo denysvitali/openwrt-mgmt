@@ -262,11 +262,12 @@ Every table carries `org_id`. A request is about one org, and handlers only get 
 the thing belongs to it. Queries for lists filter by org themselves. Updates of one org do not wait for or fail with another's.
 
 - `site.settings` and `device.sealed_settings` are protobuf messages (`settings.proto`), encrypted and always edited as a whole. They are stored, so changes are additive only. `device.settings` is what older versions saved.
-- `revision`: immutable rendered config per device, with its state and what it replaced. Doubles as the audit log.
+- `revision`: immutable rendered config per device, with its state and what it replaced.
 - `rollout`: what is still open about revisions that were created together. Without a row, nothing is.
 - `device`: applied and failed revision, last seen, model, OpenWrt version, and its radios and LAN as last reported.
 - Clients and leases are kept in memory for connected routers only, and put together when someone looks: the gateway knows names and addresses, an access point who is on its Wi-Fi.
 - `outage`: when a router was away for more than three minutes, for a year. `ended_at IS NULL` while it is. `server_run` says when the server was there to notice.
+- `event`: what happened and who did it, for a year. Outlives the router or site it is about.
 - `sample`: one row per router and minute with all its measurements, kept for 30 days, about 20 MB per router. `series` says what they are.
 - `client_sample`: the same for its Wi-Fi clients, about 70 MB for 30 of them. Apart, so that the charts of a router need not read through them.
 
@@ -303,6 +304,13 @@ no internet traffic of its own, so it shows what goes over its Wi-Fi, and only g
 A router says since when it is running once it is back. If it started in the meantime, it had no power. Otherwise its line did not work, or, if the server
 was not running for most of that time, nobody can tell, and it does not count against the router's availability. After a start of the server, an outage
 only opens after five minutes, as all routers have to come back first.
+
+### Events
+
+Every change through the portal or the API leaves an event, written by `events::record` in the same transaction, so this is the audit log too. What
+routers do by themselves is there as well: a config that works or failed, another agent version, a restart, a new address. Events name what
+changed, never the values of settings. Each router only gets a few of a kind per day, and what routers do cannot push out what people
+did. Only admins see events about who has access. Removing an organization removes its events.
 
 ### Portal
 

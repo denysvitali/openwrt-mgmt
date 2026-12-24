@@ -5,6 +5,7 @@
 //! the server makes besides the one to its database.
 
 use crate::auth::{cookie, hash, set_cookie, start_session};
+use crate::events::{self, About};
 use crate::http::Result;
 use crate::{App, hex, random};
 use axum::extract::{Query, State};
@@ -12,6 +13,7 @@ use axum::http::{HeaderMap, header};
 use axum::response::{AppendHeaders, IntoResponse, Redirect, Response};
 use base64::Engine;
 use base64::prelude::BASE64_URL_SAFE_NO_PAD;
+use openwrt_mgmt_proto::portal::EventKind;
 use serde::Deserialize;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -239,7 +241,11 @@ async fn find_account(app: &App, claims: &Claims) -> Result<Option<i64>> {
             .fetch_one(&mut *tx)
             .await?;
     if !has_org && !operator {
-        let joined = if app.0.sign_ups {
+        let kind = match app.0.sign_ups {
+            true => EventKind::OrgAdded,
+            false => EventKind::MemberJoined,
+        };
+        let joined: Vec<i64> = if app.0.sign_ups {
             // Not the org of an invitation: it could be a stranger's who hopes
             // that this person takes it for their own.
             let org = if name.trim().is_empty() {
@@ -247,27 +253,32 @@ async fn find_account(app: &App, claims: &Claims) -> Result<Option<i64>> {
             } else {
                 &name
             };
-            sqlx::query(
+            sqlx::query_scalar(
                 "WITH new AS (INSERT INTO org (name) VALUES ($2) RETURNING id)
-                 INSERT INTO member (org_id, account_id, role) SELECT id, $1, 'admin' FROM new",
+                 INSERT INTO member (org_id, account_id, role) SELECT id, $1, 'admin' FROM new
+                 RETURNING org_id",
             )
             .bind(account)
             .bind(crate::device::clean(org))
-            .execute(&mut *tx)
+            .fetch_all(&mut *tx)
             .await?
         } else {
             // They are here because of the invitation, so there is no need to ask.
-            sqlx::query(
+            sqlx::query_scalar(
                 "WITH used AS (DELETE FROM invitation WHERE email = $2 RETURNING org_id, role)
-                 INSERT INTO member (org_id, account_id, role) SELECT org_id, $1, role FROM used",
+                 INSERT INTO member (org_id, account_id, role) SELECT org_id, $1, role FROM used
+                 RETURNING org_id",
             )
             .bind(account)
             .bind(&email)
-            .execute(&mut *tx)
+            .fetch_all(&mut *tx)
             .await?
         };
-        if joined.rows_affected() == 0 {
+        if joined.is_empty() {
             return Ok(None);
+        }
+        for org in joined {
+            events::record(&mut tx, About::Org(org), kind, &email, "").await?;
         }
     }
     tx.commit().await?;

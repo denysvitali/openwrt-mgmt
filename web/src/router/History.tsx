@@ -7,6 +7,7 @@ import {
 } from "../../gen/openwrt_mgmt/portal/v1/portal_pb";
 import type { Act } from "../App";
 import * as api from "../api";
+import { Events } from "../Events";
 import { Changes, Notes } from "../Review";
 import {
   Actions,
@@ -33,7 +34,12 @@ const STATES: Record<RevisionState, [string, string]> = {
 /** What the router had before the server changed anything. */
 const FIRST = 0n;
 
-export function History({ device, detail: { revisions }, act }: TabProps) {
+export function History({
+  device,
+  detail: { revisions },
+  act,
+  loadedAt,
+}: TabProps & { loadedAt?: Date }) {
   const [shown, setShown] = useState<bigint>();
   const [all, setAll] = useState(false);
   const current = revisions.find((r) => r.state === RevisionState.APPLIED);
@@ -44,73 +50,76 @@ export function History({ device, detail: { revisions }, act }: TabProps) {
   if (current && revisions.some((r) => r.number === 1n))
     steps.push({ number: FIRST });
   return (
-    <Section
-      title="History"
-      about={
-        revisions.length === 0
-          ? "Nothing was applied to this router yet."
-          : "What was applied to this router. You can go back to any of it."
-      }
-    >
-      <List
-        items={all ? steps : steps.slice(0, 10)}
-        id={(s) => s.number}
-        title="Applied"
-        name={({ revision }) =>
-          revision
-            ? new Date(Number(revision.createdAt) * 1000).toLocaleString([], {
-                dateStyle: "medium",
-                timeStyle: "short",
-              })
-            : "Before the first change"
+    <>
+      <Section
+        title="Changes"
+        about={
+          revisions.length === 0
+            ? "Nothing was applied to this router yet."
+            : "What was applied to this router. You can go back to any of it."
         }
-        columns={[
-          {
-            title: "Status",
-            cell: ({ revision }) => {
-              if (!revision) return "";
-              const [color, label] = STATES[revision.state];
-              return (
-                <Status color={color}>
-                  {revision === current ? "On the router" : label}
-                </Status>
-              );
+      >
+        <List
+          items={all ? steps : steps.slice(0, 10)}
+          id={(s) => s.number}
+          title="Applied"
+          name={({ revision }) =>
+            revision
+              ? new Date(Number(revision.createdAt) * 1000).toLocaleString([], {
+                  dateStyle: "medium",
+                  timeStyle: "short",
+                })
+              : "Before the first change"
+          }
+          columns={[
+            {
+              title: "Status",
+              cell: ({ revision }) => {
+                if (!revision) return "";
+                const [color, label] = STATES[revision.state];
+                return (
+                  <Status color={color}>
+                    {revision === current ? "On the router" : label}
+                  </Status>
+                );
+              },
             },
-          },
-          { title: "By", cell: ({ revision }) => revision?.author },
-          { title: "Note", cell: ({ revision }) => revision?.reason },
-        ]}
-        actions={({ number, revision }) =>
-          revision !== current && (
-            <Button
-              variant="subtle"
-              size="compact-sm"
-              aria-label={
-                revision
-                  ? `Compare revision ${number}`
-                  : "Compare with before the first change"
-              }
-              onClick={() => setShown(number)}
-            >
-              Compare
-            </Button>
-          )
-        }
-      />
-      {!all && steps.length > 10 && (
-        <Button variant="subtle" onClick={() => setAll(true)}>
-          Show all {steps.length}
-        </Button>
-      )}
-      {shown !== undefined && (
-        <Restore
-          device={device}
-          number={shown}
-          act={act}
-          onClose={() => setShown(undefined)}
+            { title: "By", cell: ({ revision }) => revision?.author },
+            { title: "Note", cell: ({ revision }) => revision?.reason },
+          ]}
+          actions={({ number, revision }) =>
+            revision !== current && (
+              <Button
+                variant="subtle"
+                size="compact-sm"
+                aria-label={
+                  revision
+                    ? `Compare revision ${number}`
+                    : "Compare with before the first change"
+                }
+                onClick={() => setShown(number)}
+              >
+                Compare
+              </Button>
+            )
+          }
         />
-      )}
-    </Section>
+        {!all && steps.length > 10 && (
+          <Button variant="subtle" onClick={() => setAll(true)}>
+            Show all {steps.length}
+          </Button>
+        )}
+        {shown !== undefined && (
+          <Restore
+            device={device}
+            number={shown}
+            act={act}
+            onClose={() => setShown(undefined)}
+          />
+        )}
+      </Section>
+      <Events of={`devices/${device.id}`} loadedAt={loadedAt} />
+    </>
   );
 }
 

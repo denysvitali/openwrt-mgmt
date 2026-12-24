@@ -602,6 +602,87 @@ message Availability {
   double share = 2;
 }
 
+// GET /api/events and /api/devices/{id}/events: what happened in the last year
+// and who did it, the newest first. "?before={id}" continues after that one.
+message Events {
+  repeated Event events = 1;
+  // There are older ones.
+  bool more = 2;
+}
+
+message Event {
+  int64 id = 1;
+  // Unix time.
+  int64 at = 2;
+  EventKind kind = 3;
+  // Empty if nobody did it, such as a router that restarts.
+  string actor = 4;
+  // What it is about, which may be gone by now, and what that was called.
+  optional int64 site_id = 5;
+  optional int64 device_id = 6;
+  string name = 7;
+  // Depends on the kind.
+  string detail = 8;
+}
+
+// The database has their names, so never rename one.
+enum EventKind {
+  // This portal is older than the event.
+  EVENT_KIND_UNSPECIFIED = 0;
+
+  // About a router. It asked to join.
+  EVENT_KIND_ENROLLED = 1;
+  EVENT_KIND_APPROVED = 2;
+  EVENT_KIND_REMOVED = 3;
+  EVENT_KIND_SETTINGS_SAVED = 4;
+  EVENT_KIND_IMPORTED = 5;
+  // Someone applied the revision in the detail, or went back to an older config
+  // with it.
+  EVENT_KIND_CONFIG_APPLIED = 6;
+  EVENT_KIND_CONFIG_CANCELLED = 7;
+  // The router has it.
+  EVENT_KIND_CONFIG_WORKS = 8;
+  // The router kept or went back to what it had. With the reason.
+  EVENT_KIND_CONFIG_FAILED = 9;
+  EVENT_KIND_UPDATE_REQUESTED = 10;
+  // With both versions of the agent.
+  EVENT_KIND_UPDATED = 11;
+  EVENT_KIND_UPDATE_FAILED = 12;
+  EVENT_KIND_RESTARTED = 13;
+  // Towards the internet, with the old and the new one.
+  EVENT_KIND_NEW_ADDRESS = 14;
+  EVENT_KIND_SCANNED = 15;
+  // The other routers get the change too, although clients of the first are missing.
+  EVENT_KIND_CONFIG_CONTINUED = 16;
+  EVENT_KIND_CONFIG_KEPT = 17;
+  // All routers with the change go back. By itself if nobody did it.
+  EVENT_KIND_CONFIG_UNDONE = 18;
+  EVENT_KIND_RESTART_REQUESTED = 19;
+
+  // About a site.
+  EVENT_KIND_SITE_ADDED = 30;
+  EVENT_KIND_SITE_REMOVED = 31;
+  EVENT_KIND_SITE_SAVED = 32;
+  // Made a token to add routers.
+  EVENT_KIND_TOKEN_ADDED = 33;
+  EVENT_KIND_AUTO_UPDATE_ON = 34;
+  EVENT_KIND_AUTO_UPDATE_OFF = 35;
+  EVENT_KIND_ROLLING_UPDATES_ON = 36;
+  EVENT_KIND_ROLLING_UPDATES_OFF = 37;
+
+  // About who has access, only for admins. The detail says who or which key.
+  EVENT_KIND_ORG_ADDED = 60;
+  EVENT_KIND_ORG_RENAMED = 61;
+  // Invited, or has another role now.
+  EVENT_KIND_MEMBER_SAVED = 62;
+  EVENT_KIND_MEMBER_JOINED = 63;
+  EVENT_KIND_MEMBER_REMOVED = 64;
+  EVENT_KIND_INVITATION_DECLINED = 65;
+  EVENT_KIND_INVITATION_REMOVED = 66;
+  EVENT_KIND_KEY_ADDED = 67;
+  EVENT_KIND_KEY_REMOVED = 68;
+}
+
 // Named as in OpenTelemetry. Counters are rates per second.
 message Series {
   string name = 1;

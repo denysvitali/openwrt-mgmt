@@ -413,6 +413,7 @@ export function List<T>({
   onOpen,
   removed,
   order,
+  loadMore,
 }: {
   items: T[];
   id: (item: T) => string | bigint | number;
@@ -433,6 +434,8 @@ export function List<T>({
   removed?: (item: T) => boolean;
   /** What the order of `items` is called, if people can choose another one. */
   order?: string;
+  /** Gets the next items, unless these are all. */
+  loadMore?: () => void;
 }) {
   const canEdit = useContext(CanEdit);
   const [rows, setRows] = useState(ROWS);
@@ -564,15 +567,20 @@ export function List<T>({
           })}
         </tbody>
       </table>
-      {all.length > rows && (
+      {(all.length > rows || loadMore) && (
         <Group justify="center" p="sm">
-          <Text size="sm" c="dimmed">
-            {rows} of {all.length}
-          </Text>
+          {!loadMore && (
+            <Text size="sm" c="dimmed">
+              {rows} of {all.length}
+            </Text>
+          )}
           <Button
             variant="default"
             size="xs"
-            onClick={() => setRows(rows + ROWS)}
+            onClick={() => {
+              setRows(rows + ROWS);
+              if (all.length < rows + ROWS) loadMore?.();
+            }}
           >
             Show more
           </Button>

@@ -43,6 +43,14 @@ pub struct Access {
     pub actor: Actor,
 }
 
+impl Access {
+    /// Whether they may know and decide who has access. Never an API key, or a
+    /// leaked one could make itself permanent.
+    pub fn is_admin(&self) -> bool {
+        self.actor.key.is_none() && self.role == Role::Admin
+    }
+}
+
 pub fn hash(secret: &str) -> Vec<u8> {
     digest::digest(&digest::SHA256, secret.as_bytes())
         .as_ref()
@@ -88,7 +96,7 @@ async fn identify(app: &App, headers: &HeaderMap) -> Result<Option<Actor>> {
     };
     type Found = Option<(Option<i64>, Option<String>, String)>;
     let session: Found = sqlx::query_as(
-        "SELECT account_id, email, coalesce(email, name, '') FROM session
+        "SELECT account_id, email, coalesce(email, nullif(name, ''), 'Someone') FROM session
          LEFT JOIN account ON account.id = account_id WHERE sha256 = $1 AND expires_at > now()",
     )
     .bind(session_hash(app, token))
@@ -209,8 +217,7 @@ fn access(parts: &Parts) -> Result<&Access> {
     found.ok_or_else(|| Error::Internal("a route without require_org".into()))
 }
 
-/// Someone who may decide who has access. Never an API key, or a leaked one
-/// could make itself permanent.
+/// Someone who may decide who has access.
 pub struct OrgAdmin(pub Access);
 
 impl FromRequestParts<App> for OrgAdmin {
@@ -218,7 +225,7 @@ impl FromRequestParts<App> for OrgAdmin {
 
     async fn from_request_parts(parts: &mut Parts, _: &App) -> Result<Self> {
         let access = access(parts)?;
-        if access.actor.key.is_some() || access.role != Role::Admin {
+        if !access.is_admin() {
             return Err(forbid("Only admins of the organization can do this"));
         }
         Ok(Self(access.clone()))

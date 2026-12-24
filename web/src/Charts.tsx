@@ -38,7 +38,7 @@ export function Charts({
     <Measurements
       title="Measurements"
       load={(hours) => api.metrics(device.id, hours)}
-      loadOutages={(hours) => api.outages(`devices/${device.id}`, hours)}
+      router={device.id}
       subject={device.id}
       loadedAt={loadedAt}
     >

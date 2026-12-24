@@ -10,7 +10,7 @@ Design and phases: `docs/plan.md`. Keep it current when a decision changes. What
 - Small routers run the Tailscale of `tailscale/go.mod`, and only get a newer one with the agent. So look for one before each release, and check its size with `mise run tailscale mips`: it has to fit on 16 MB of flash, next to an update of the agent.
 - Site settings never touch a router's own networks, only an admin's edits to one router (`edits.rs`) do, option by option. Not every router has a `lan`: ask `own.rs`.
 - Rendered config must stay the same once applied, or every router shows changes forever. What it takes from the router's own config is stored with the revision (`render::replaced`), so that `history.rs` can bring it back.
-- Orgs must never reach each other. Handlers take `SiteId` and `DeviceId`, not raw ids, and lists filter by `org_id`. New routes go into the list in `crates/server/tests/accounts.rs`.
+- Orgs must never reach each other. Handlers take `SiteId` and `DeviceId`, not raw ids, and lists filter by `org_id`. New routes go into the list in `crates/server/tests/accounts.rs`, and each change leaves an event (`events.rs`).
 - What routers send is untrusted: limit and clean it before storing it.
 - Migrations are append-only once released, and the last release must still work after them, so that one can go back to it. Add columns with a default, and remove or rename only what the last release does not use.
 - You may always cut a new version, without asking. Once CI with e2e is green: change the version in `Cargo.toml`, tag that commit `vX.Y.Z` and push both at once. The server tells all routers to install the version in `Cargo.toml`, so never change it without a release.

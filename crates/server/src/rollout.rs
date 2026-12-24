@@ -10,12 +10,13 @@
 use crate::auth::{Access, DeviceId};
 use crate::awaited::BACK_AFTER;
 use crate::device::Event;
+use crate::events::{self, About};
 use crate::http::{Error, Result, refuse};
 use crate::{App, fleet, history};
 use axum::Extension;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use openwrt_mgmt_proto::portal::{Rollout, RolloutState};
+use openwrt_mgmt_proto::portal::{EventKind, Rollout, RolloutState};
 use sqlx::PgConnection;
 use std::collections::HashMap;
 use std::ops::RangeInclusive;
@@ -23,6 +24,9 @@ use std::time::Duration;
 
 /// Someone has to look and press a button before that.
 pub const UNDO_MINUTES: RangeInclusive<u32> = 5..=24 * 60;
+
+/// In place of a name, if a change goes back by itself.
+pub const NOBODY: &str = "Nobody kept it";
 
 /// Goes on once the first router has it. The others only wait if there is anyone
 /// to wait for.
@@ -133,6 +137,17 @@ pub async fn check_decided(app: &App, org: i64, devices: &[i64]) -> Result<()> {
     Ok(())
 }
 
+async fn remember(
+    db: &mut PgConnection,
+    device: i64,
+    number: i64,
+    kind: EventKind,
+    actor: &str,
+) -> sqlx::Result<()> {
+    let what = format!("Revision {number}");
+    events::record(db, About::Device(device), kind, actor, &what).await
+}
+
 type Place = Path<(i64, i64)>;
 
 fn decided(rollout: Option<i64>) -> Result<i64> {
@@ -142,9 +157,11 @@ fn decided(rollout: Option<i64>) -> Result<i64> {
 /// The others get it too, and the time to keep it starts again.
 pub async fn go_on(
     State(app): State<App>,
+    Extension(access): Extension<Access>,
     DeviceId(device): DeviceId,
     Path((_, number)): Place,
 ) -> Result<StatusCode> {
+    let mut tx = app.0.db.begin().await?;
     let rollout = sqlx::query_scalar(
         "UPDATE rollout SET held = false,
          undo_at = CASE WHEN held THEN now() + make_interval(mins => undo_minutes) ELSE undo_at END
@@ -153,18 +170,30 @@ pub async fn go_on(
     )
     .bind(device)
     .bind(number)
-    .fetch_optional(&app.0.db)
+    .fetch_optional(&mut *tx)
     .await?;
-    wake(&app, decided(rollout)?).await?;
+    let rollout = decided(rollout)?;
+    remember(
+        &mut tx,
+        device,
+        number,
+        EventKind::ConfigContinued,
+        &access.actor.name,
+    )
+    .await?;
+    tx.commit().await?;
+    wake(&app, rollout).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
 /// It stays, on the others too.
 pub async fn keep(
     State(app): State<App>,
+    Extension(access): Extension<Access>,
     DeviceId(device): DeviceId,
     Path((_, number)): Place,
 ) -> Result<StatusCode> {
+    let mut tx = app.0.db.begin().await?;
     let rollout = sqlx::query_scalar(
         "UPDATE rollout SET held = false, undo_minutes = NULL, undo_at = NULL
          WHERE id = (SELECT rollout FROM revision WHERE device_id = $1 AND number = $2)
@@ -172,9 +201,19 @@ pub async fn keep(
     )
     .bind(device)
     .bind(number)
-    .fetch_optional(&app.0.db)
+    .fetch_optional(&mut *tx)
     .await?;
-    wake(&app, decided(rollout)?).await?;
+    let rollout = decided(rollout)?;
+    remember(
+        &mut tx,
+        device,
+        number,
+        EventKind::ConfigKept,
+        &access.actor.name,
+    )
+    .await?;
+    tx.commit().await?;
+    wake(&app, rollout).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -199,6 +238,14 @@ pub async fn undo(
     .fetch_optional(&mut *tx)
     .await?;
     stop(&mut tx, &[decided(rollout)?]).await?;
+    remember(
+        &mut tx,
+        device,
+        number,
+        EventKind::ConfigUndone,
+        &access.actor.name,
+    )
+    .await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -265,13 +312,23 @@ async fn check(app: &App) -> sqlx::Result<()> {
 
     let mut tx = app.0.db.begin().await?;
     let expired: Vec<i64> = sqlx::query_scalar(
-        "UPDATE rollout SET undone_by = 'Nobody kept it' WHERE undo_at < now()
+        "UPDATE rollout SET undone_by = $1 WHERE undo_at < now()
          AND undone_by IS NULL RETURNING id",
     )
+    .bind(NOBODY)
     .fetch_all(&mut *tx)
     .await?;
     if !expired.is_empty() {
         stop(&mut tx, &expired).await?;
+        let first: Vec<(i64, i64)> = sqlx::query_as(
+            "SELECT device_id, number FROM revision WHERE first AND rollout = ANY($1)",
+        )
+        .bind(&expired)
+        .fetch_all(&mut *tx)
+        .await?;
+        for (device, number) in first {
+            remember(&mut tx, device, number, EventKind::ConfigUndone, "").await?;
+        }
     }
     tx.commit().await?;
 

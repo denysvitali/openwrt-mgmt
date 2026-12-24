@@ -6,16 +6,18 @@
 //! settings, this reaches the router once an admin applies it, and then the new
 //! version comes in the same step as the old one goes.
 
-use crate::auth::DeviceId;
+use crate::auth::{Access, DeviceId};
 use crate::config::{load_device, load_site};
 use crate::device::Event;
+use crate::events::{self, About};
 use crate::http::{Body, Proto, Result, refuse};
 use crate::own::{Own, is_from_site};
 use crate::render::{Subnet, is_off, mac, scalar, values};
 use crate::{App, edits, fleet, render};
+use axum::Extension;
 use axum::extract::State;
 use axum::http::StatusCode;
-use openwrt_mgmt_proto::portal::{Import, ImportItem, ImportKind, ImportRequest};
+use openwrt_mgmt_proto::portal::{EventKind, Import, ImportItem, ImportKind, ImportRequest};
 use openwrt_mgmt_proto::settings::{
     Action, DeviceSettings, Edit, Network, OwnNetwork, Radio, Reservation, Security, SiteSettings,
     Wifi,
@@ -514,6 +516,7 @@ pub async fn list(State(app): State<App>, DeviceId(id): DeviceId) -> Result<Prot
 
 pub async fn import(
     State(app): State<App>,
+    Extension(access): Extension<Access>,
     DeviceId(id): DeviceId,
     Body(request): Body<ImportRequest>,
 ) -> Result<StatusCode> {
@@ -559,6 +562,8 @@ pub async fn import(
         return Err(refuse("Someone else changed the site, try again"));
     }
     crate::config::store_device(vault, &mut *tx, id, &new_device).await?;
+    let kind = EventKind::Imported;
+    events::record(&mut tx, About::Device(id), kind, &access.actor.name, "").await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }

@@ -1,7 +1,7 @@
 //! Stores the OpenTelemetry metrics of routers and answers questions about them.
 
-use crate::App;
 use crate::device::clean;
+use crate::{App, events};
 use openwrt_mgmt_proto::Message;
 use openwrt_mgmt_proto::otel::{
     AggregationTemporality, MetricsData, NumberDataPoint, any_value, metric, number_data_point,
@@ -497,6 +497,9 @@ pub async fn clean_up(app: App) {
             if let Err(e) = sqlx::query(query).execute(&app.0.db).await {
                 tracing::error!("cannot clean up: {e}");
             }
+        }
+        if let Err(e) = events::clean_up(&app).await {
+            tracing::error!("cannot delete old events: {e}");
         }
     }
 }

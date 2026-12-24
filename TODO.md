@@ -19,9 +19,6 @@ What would make people choose this, in the order to build it.
 - [ ] **Notifications without Prometheus** (M). Orgs on a shared server cannot get any alert today. One webhook per org, with formats for ntfy, Slack
       and Discord, for what the Helm chart alerts about. One message when it starts and one when it ends, one per site if the power fails, also
       across a restart of the server. *Decision A below.*
-- [ ] **What happened last night?** (M). Outages are there, with a likely cause.
-  - [ ] Events: applied, failed, updated, restarted, new address, approved, removed, invited, settings saved and by whom. Never values. They outlive the
-        router. Mark them in the charts. This is the audit log too.
 - [ ] **Blueprints** (L). Ten sites with the same Wi-Fi mean typing a new password ten times. Shared settings per org, with single parts changed per
       site, and one review of what changes on every router, which others do not show. Start with "Copy settings from another site" (S).
       Section names must not change, or networks are torn down.

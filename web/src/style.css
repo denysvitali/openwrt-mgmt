@@ -717,6 +717,10 @@ tr:hover .list-name :is(a, button) {
   vector-effect: non-scaling-stroke;
 }
 
+.chart .chart-event {
+  stroke-dasharray: 3 3;
+}
+
 .chart-key::before {
   content: "";
   display: inline-block;

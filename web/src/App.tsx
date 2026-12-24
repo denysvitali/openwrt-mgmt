@@ -21,6 +21,7 @@ import {
   IconCheck,
   IconCloudOff,
   IconDevices,
+  IconHistory,
   IconLock,
   IconLogout,
   IconMapPin,
@@ -49,13 +50,15 @@ import * as api from "./api";
 import { Clients } from "./Clients";
 import { Crash } from "./Crash";
 import { Devices } from "./Devices";
+import { Events } from "./Events";
 import { Login } from "./Login";
+import { Outages } from "./Outages";
 import { Waiting } from "./Review";
 import { Router } from "./router/Router";
 import { Settings } from "./Settings";
 import { Site as SitePage } from "./Site";
 import { Sites } from "./Sites";
-import { CanEdit, ErrorNotice, useAction } from "./ui";
+import { CanEdit, ErrorNotice, Header, useAction } from "./ui";
 import { setParams, useView } from "./view";
 
 const NAME = "openwrt-mgmt";
@@ -65,6 +68,7 @@ const PAGES = [
   { page: "routers", title: "Routers", icon: IconRouter },
   { page: "clients", title: "Clients", icon: IconDevices },
   { page: "sites", title: "Sites", icon: IconMapPin },
+  { page: "activity", title: "Activity", icon: IconHistory },
   { page: "settings", title: "Settings", icon: IconSettings },
 ] as const;
 
@@ -309,6 +313,21 @@ function Portal({
           loadedAt={loadedAt}
           act={act}
         />
+      );
+    if (view.page === "activity")
+      return (
+        <>
+          <Header title="Activity" about={`In ${org.name}`} />
+          <Outages of="" devices={devices} loadedAt={loadedAt} />
+          <Events
+            known={(e) =>
+              e.deviceId
+                ? devices.some((d) => d.id === e.deviceId)
+                : sites.some((s) => s.id === e.siteId)
+            }
+            loadedAt={loadedAt}
+          />
+        </>
       );
     return view.page === "sites" ? (
       <Sites

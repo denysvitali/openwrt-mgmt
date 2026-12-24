@@ -4,6 +4,7 @@ import { parse } from "../src/view.ts";
 
 test("links lead to a view, an item, its part and an organization", () => {
   assert.equal(parse("#clients")?.page, "clients");
+  assert.equal(parse("#activity")?.page, "activity");
   const view = parse("#routers/12/history?org=Bob+%26+S%C3%B6hne");
   assert.equal(view?.path, "#routers/12/history");
   assert.equal(view?.id, 12n);

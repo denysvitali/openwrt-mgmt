@@ -10,7 +10,9 @@ use base64::Engine;
 use base64::prelude::BASE64_URL_SAFE_NO_PAD as BASE64;
 use http_body_util::BodyExt;
 use openwrt_mgmt_proto::Message;
-use openwrt_mgmt_proto::portal::{Members, Overview, Role, SaveMemberRequest, Session};
+use openwrt_mgmt_proto::portal::{
+    EventKind, Events, Members, Overview, Role, SaveMemberRequest, Session,
+};
 use openwrt_mgmt_server::{App, Config, Google, MIGRATOR, router};
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -310,6 +312,45 @@ async fn sign_ups_get_an_org_of_their_own(db: PgPool) {
     assert_eq!(create.await.status(), StatusCode::FORBIDDEN);
 }
 
+/// Everything about a site or a router, by the paths of both.
+fn things(site: &str, device: &str) -> Vec<(Method, String)> {
+    vec![
+        (Method::GET, site.into()),
+        (Method::PUT, site.into()),
+        (Method::DELETE, site.into()),
+        (Method::GET, format!("{site}/preview")),
+        (Method::POST, format!("{site}/token")),
+        (Method::PUT, format!("{site}/auto-update")),
+        (Method::DELETE, format!("{site}/auto-update")),
+        (Method::PUT, format!("{site}/rolling-updates")),
+        (Method::DELETE, format!("{site}/rolling-updates")),
+        (Method::GET, device.into()),
+        (Method::DELETE, device.into()),
+        (Method::POST, format!("{device}/approve")),
+        (Method::PUT, format!("{device}/settings")),
+        (Method::GET, format!("{device}/import")),
+        (Method::POST, format!("{device}/import")),
+        (Method::POST, format!("{device}/cancel")),
+        (Method::POST, format!("{device}/update")),
+        (Method::POST, format!("{device}/scan")),
+        (Method::GET, format!("{device}/metrics/1")),
+        (Method::GET, format!("{site}/outages/24")),
+        (Method::GET, format!("{device}/events")),
+        (Method::GET, format!("{device}/outages/24")),
+        (
+            Method::GET,
+            format!("{site}/clients/02:00:00:00:00:01/metrics/1"),
+        ),
+        (Method::GET, format!("{device}/revisions/1")),
+        (Method::POST, format!("{device}/revisions/1/restore")),
+        (Method::POST, format!("{device}/restart")),
+        (Method::POST, format!("{device}/log")),
+        (Method::POST, format!("{device}/revisions/1/continue")),
+        (Method::POST, format!("{device}/revisions/1/keep")),
+        (Method::POST, format!("{device}/revisions/1/undo")),
+    ]
+}
+
 #[sqlx::test(migrator = "MIGRATOR")]
 async fn orgs_cannot_reach_each_other(db: PgPool) {
     let server = Server::start(db.clone(), false).await;
@@ -360,6 +401,7 @@ async fn orgs_cannot_reach_each_other(db: PgPool) {
                  (SELECT string_agg(m::text, ';' ORDER BY account_id, org_id) FROM member m),
                  (SELECT string_agg(i::text, ';' ORDER BY id) FROM invitation i),
                  (SELECT string_agg(k::text, ';' ORDER BY id) FROM api_key k),
+                 (SELECT string_agg(e::text, ';' ORDER BY id) FROM event e),
                  (SELECT count(*) FROM enrollment_token))",
         )
         .fetch_one(&db)
@@ -389,45 +431,21 @@ async fn orgs_cannot_reach_each_other(db: PgPool) {
     assert!(text.contains("org=\"Theirs\"") && !text.contains("org=\"Ours\""));
     assert!(!text.contains(&format!("{{id=\"{device}\"")));
     assert_eq!(metrics(ours).await.0, StatusCode::FORBIDDEN);
+    // Inviting her was an event there, and one in the other org.
+    let events = server.send(Method::GET, "/api/events", &eve, theirs, ());
+    let events: Events = decode(events.await).await;
+    assert_eq!(events.events.len(), 2, "{events:?}");
+    assert!(events.events.iter().all(|e| !e.detail.contains("ann")));
+    for path in ["/api/events", "/api/outages/24"] {
+        let peek = server.send(Method::GET, path, &eve, ours, ()).await;
+        assert_eq!(peek.status(), StatusCode::FORBIDDEN);
+    }
 
     let (site, device) = (
         format!("/api/sites/{site}"),
         format!("/api/devices/{device}"),
     );
-    let things = [
-        (Method::GET, site.clone()),
-        (Method::PUT, site.clone()),
-        (Method::DELETE, site.clone()),
-        (Method::GET, format!("{site}/preview")),
-        (Method::POST, format!("{site}/token")),
-        (Method::PUT, format!("{site}/auto-update")),
-        (Method::DELETE, format!("{site}/auto-update")),
-        (Method::PUT, format!("{site}/rolling-updates")),
-        (Method::DELETE, format!("{site}/rolling-updates")),
-        (Method::GET, device.clone()),
-        (Method::DELETE, device.clone()),
-        (Method::POST, format!("{device}/approve")),
-        (Method::PUT, format!("{device}/settings")),
-        (Method::GET, format!("{device}/import")),
-        (Method::POST, format!("{device}/import")),
-        (Method::POST, format!("{device}/cancel")),
-        (Method::POST, format!("{device}/update")),
-        (Method::POST, format!("{device}/scan")),
-        (Method::POST, format!("{device}/restart")),
-        (Method::POST, format!("{device}/log")),
-        (Method::GET, format!("{device}/metrics/1")),
-        (Method::GET, format!("{site}/outages/24")),
-        (Method::GET, format!("{device}/outages/24")),
-        (
-            Method::GET,
-            format!("{site}/clients/02:00:00:00:00:01/metrics/1"),
-        ),
-        (Method::GET, format!("{device}/revisions/1")),
-        (Method::POST, format!("{device}/revisions/1/restore")),
-        (Method::POST, format!("{device}/revisions/1/continue")),
-        (Method::POST, format!("{device}/revisions/1/keep")),
-        (Method::POST, format!("{device}/revisions/1/undo")),
-    ];
+    let things = things(&site, &device);
     for (method, path) in &things {
         // As her own org, the things do not exist. As theirs, she has no access.
         let own = server.send(method.clone(), path, &eve, theirs, ()).await;
@@ -471,6 +489,334 @@ async fn orgs_cannot_reach_each_other(db: PgPool) {
         let response = server.send(method.clone(), path, &ann, ours, ()).await;
         assert_eq!(response.status(), StatusCode::OK, "{path}");
     }
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn every_change_leaves_an_event_in_its_org(db: PgPool) {
+    use openwrt_mgmt_proto::portal::{
+        AddSiteRequest, ApplyRequest, CreateApiKeyRequest, ImportRequest, Preview, RestoreRequest,
+        SaveOrgRequest, SaveSiteRequest, apply_request::Item,
+    };
+    use openwrt_mgmt_proto::settings::{DeviceSettings, SiteSettings};
+    use openwrt_mgmt_proto::v1::{Option as UciOption, Report, Section, option::Value};
+
+    let server = Server::start(db.clone(), false).await;
+    let boss = server.log_in_as(BOSS, "1").await.unwrap();
+    let ours = server.add_org("Ours").await;
+    let radio = |name: &str, value: &str| UciOption {
+        name: name.into(),
+        value: Some(Value::Scalar(value.into())),
+        ..Default::default()
+    };
+    let radio = Section {
+        r#type: "wifi-device".into(),
+        name: "radio0".into(),
+        options: vec![radio("band", "5g"), radio("country", "CH")],
+        ..Default::default()
+    };
+    let inventory = Report {
+        radios: vec![radio],
+        lan_device: "br-lan".into(),
+        ..Default::default()
+    };
+    // The router of another org next to it.
+    let device = "WITH home AS (INSERT INTO site (org_id, name)
+             SELECT id, 'Home' FROM org ORDER BY id RETURNING id, org_id),
+         added AS (INSERT INTO device (org_id, site_id, public_key, protocol_version, hostname,
+                 agent_version, inventory)
+             SELECT org_id, id, sha256(id::text::bytea), 5, 'router', '0.0.1', $2 FROM home
+             RETURNING id, org_id, site_id)
+         SELECT site_id, id FROM added WHERE org_id = $1";
+    let (site_id, device_id): (i64, i64) = sqlx::query_as(device)
+        .bind(ours)
+        .bind(inventory.encode_to_vec())
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    let site = format!("/api/sites/{site_id}");
+    let device = format!("/api/devices/{device_id}");
+    let id_of = async |query: &'static str| -> i64 {
+        sqlx::query_scalar(query).fetch_one(&db).await.unwrap()
+    };
+
+    let last = std::cell::Cell::new(0_i64);
+    let used = std::cell::RefCell::new(Vec::new());
+    // Sends a request, and says which events that led to.
+    let expect = async |who: &str, method: Method, path: &str, body: Vec<u8>, kind: EventKind| {
+        used.borrow_mut().push((method.clone(), path.to_string()));
+        let request = Request::builder()
+            .method(method.clone())
+            .uri(path)
+            .header(header::ORIGIN, ORIGIN)
+            .header(header::COOKIE, who)
+            .header("Org", ours)
+            .body(Body::from(body));
+        let response = server.request(request.unwrap()).await;
+        let status = response.status();
+        let text = response.into_body().collect().await.unwrap().to_bytes();
+        assert!(status.is_success(), "{method} {path}: {status} {text:?}");
+        let events: Vec<(i64, i64, String, String)> =
+            sqlx::query_as("SELECT id, org_id, kind, actor FROM event WHERE id > $1 ORDER BY id")
+                .bind(last.get())
+                .fetch_all(&db)
+                .await
+                .unwrap();
+        let [(id, org, name, actor)] = events.as_slice() else {
+            panic!("{method} {path}: {events:?}");
+        };
+        last.set(*id);
+        assert_eq!(
+            (name.as_str(), !actor.is_empty()),
+            (kind.as_str_name(), true)
+        );
+        *org
+    };
+    let ann = async |method, path: &str, body: Vec<u8>, kind| {
+        let org = expect(&boss, method, path, body, kind).await;
+        assert_eq!(org, ours, "{path}");
+    };
+    let none = Vec::new;
+    let (put, post, delete) = (|| Method::PUT, || Method::POST, || Method::DELETE);
+
+    // Who has access.
+    let member = SaveMemberRequest {
+        email: "ann@example.com".into(),
+        role: Role::Admin.into(),
+    };
+    let member = member.encode_to_vec();
+    ann(
+        put(),
+        "/api/members",
+        member.clone(),
+        EventKind::MemberSaved,
+    )
+    .await;
+    let invitation = id_of("SELECT id FROM invitation").await;
+    let path = format!("/api/invitations/{invitation}");
+    ann(delete(), &path, none(), EventKind::InvitationRemoved).await;
+    ann(
+        put(),
+        "/api/members",
+        member.clone(),
+        EventKind::MemberSaved,
+    )
+    .await;
+    server.log_in_as("ann@example.com", "2").await.unwrap();
+    let joined = id_of("SELECT max(id) FROM event").await;
+    let kind = "SELECT kind FROM event ORDER BY id DESC LIMIT 1";
+    let kind: String = sqlx::query_scalar(kind).fetch_one(&db).await.unwrap();
+    assert_eq!(kind, EventKind::MemberJoined.as_str_name());
+    last.set(joined);
+    let account = id_of("SELECT id FROM account WHERE email = 'ann@example.com'").await;
+    let path = format!("/api/members/{account}");
+    ann(delete(), &path, none(), EventKind::MemberRemoved).await;
+    // Admins of the server are asked like anyone with an org.
+    for (method, kind) in [
+        (delete(), EventKind::InvitationDeclined),
+        (post(), EventKind::MemberJoined),
+    ] {
+        let invite = SaveMemberRequest {
+            email: BOSS.into(),
+            role: Role::Viewer.into(),
+        };
+        let invite = invite.encode_to_vec();
+        ann(put(), "/api/members", invite, EventKind::MemberSaved).await;
+        let earlier = "UPDATE invitation SET created_at = now() - interval '1 day'";
+        sqlx::query(earlier).execute(&db).await.unwrap();
+        let invitation = id_of("SELECT id FROM invitation").await;
+        let path = format!("/api/session/invitations/{invitation}");
+        ann(method, &path, none(), kind).await;
+    }
+    let key = CreateApiKeyRequest {
+        name: "script".into(),
+        role: Role::Viewer.into(),
+        expires_in_days: 0,
+    };
+    ann(
+        post(),
+        "/api/keys",
+        key.encode_to_vec(),
+        EventKind::KeyAdded,
+    )
+    .await;
+    let path = format!("/api/keys/{}", id_of("SELECT id FROM api_key").await);
+    ann(delete(), &path, none(), EventKind::KeyRemoved).await;
+    let name = |name: &str| SaveOrgRequest { name: name.into() }.encode_to_vec();
+    let path = format!("/api/orgs/{ours}");
+    ann(put(), &path, name("New"), EventKind::OrgRenamed).await;
+    let org = expect(
+        &boss,
+        post(),
+        "/api/orgs",
+        name("More"),
+        EventKind::OrgAdded,
+    )
+    .await;
+    assert_eq!(org, id_of("SELECT max(id) FROM org").await);
+
+    // Sites and routers.
+    let add = AddSiteRequest {
+        name: "Second".into(),
+    };
+    ann(
+        post(),
+        "/api/sites",
+        add.encode_to_vec(),
+        EventKind::SiteAdded,
+    )
+    .await;
+    let path = |of: &str, what: &str| format!("{of}/{what}");
+    for (method, what, kind) in [
+        (post(), "token", EventKind::TokenAdded),
+        (delete(), "auto-update", EventKind::AutoUpdateOff),
+        (put(), "auto-update", EventKind::AutoUpdateOn),
+        (put(), "rolling-updates", EventKind::RollingUpdatesOn),
+        (delete(), "rolling-updates", EventKind::RollingUpdatesOff),
+    ] {
+        ann(method, &path(&site, what), none(), kind).await;
+    }
+    ann(
+        post(),
+        &path(&device, "approve"),
+        none(),
+        EventKind::Approved,
+    )
+    .await;
+    let import = server
+        .send(Method::GET, &path(&device, "import"), &boss, ours, ())
+        .await;
+    let import: openwrt_mgmt_proto::portal::Import = decode(import).await;
+    let import = ImportRequest {
+        keys: vec![import.items[0].key.clone()],
+    };
+    let import = import.encode_to_vec();
+    ann(
+        post(),
+        &path(&device, "import"),
+        import,
+        EventKind::Imported,
+    )
+    .await;
+    let settings = SaveSiteRequest {
+        name: "Home".into(),
+        settings: Some(SiteSettings {
+            country: "DE".into(),
+            wifi: vec![openwrt_mgmt_proto::settings::Wifi {
+                ssid: "Secret Wi-Fi".into(),
+                password: "secret password".into(),
+                security: openwrt_mgmt_proto::settings::Security::Wpa2.into(),
+                bands: vec![openwrt_mgmt_proto::settings::Band::Band5g.into()],
+                ..Default::default()
+            }],
+            ..Default::default()
+        }),
+        version: 1,
+    };
+    ann(put(), &site, settings.encode_to_vec(), EventKind::SiteSaved).await;
+    let settings = DeviceSettings {
+        own_networks: vec![openwrt_mgmt_proto::settings::OwnNetwork {
+            network: 0,
+            interface: "lan".into(),
+        }],
+        ..Default::default()
+    };
+    let settings = settings.encode_to_vec();
+    ann(
+        put(),
+        &path(&device, "settings"),
+        settings,
+        EventKind::SettingsSaved,
+    )
+    .await;
+
+    let preview = path(&site, "preview");
+    let preview = server.send(Method::GET, &preview, &boss, ours, ()).await;
+    let preview: Preview = decode(preview).await;
+    let item = Item {
+        device_id,
+        digest: preview.changes[0].digest.clone(),
+        overwrite: false,
+    };
+    assert_eq!(preview.changes[0].problem, "");
+    let apply = ApplyRequest {
+        items: vec![item],
+        ..Default::default()
+    };
+    ann(
+        post(),
+        "/api/apply",
+        apply.encode_to_vec(),
+        EventKind::ConfigApplied,
+    )
+    .await;
+    ann(
+        post(),
+        &path(&device, "cancel"),
+        none(),
+        EventKind::ConfigCancelled,
+    )
+    .await;
+    // As if it worked on this router, and others waited.
+    let open = "INSERT INTO rollout (id, org_id, held, undo_minutes, works_since)
+        SELECT rollout, org_id, true, 5, now() FROM revision";
+    sqlx::query(open).execute(&db).await.unwrap();
+    for (what, kind) in [
+        ("continue", EventKind::ConfigContinued),
+        ("keep", EventKind::ConfigKept),
+        ("undo", EventKind::ConfigUndone),
+    ] {
+        let held = "UPDATE rollout SET held = true";
+        sqlx::query(held).execute(&db).await.unwrap();
+        let path = path(&device, &format!("revisions/1/{what}"));
+        ann(post(), &path, none(), kind).await;
+    }
+    let restore = RestoreRequest::default().encode_to_vec();
+    let path_of = path(&device, "revisions/1/restore");
+    ann(post(), &path_of, restore, EventKind::ConfigApplied).await;
+    ann(
+        post(),
+        &path(&device, "update"),
+        none(),
+        EventKind::UpdateRequested,
+    )
+    .await;
+    ann(delete(), &device, none(), EventKind::Removed).await;
+    ann(delete(), &site, none(), EventKind::SiteRemoved).await;
+
+    // They are still there, for the org only, and without any secrets.
+    let events = server
+        .send(Method::GET, "/api/events", &boss, ours, ())
+        .await;
+    let events: Events = decode(events).await;
+    assert_eq!(events.events[1].kind(), EventKind::Removed);
+    assert_eq!(events.events[1].name, "router");
+    assert!(!format!("{events:?}").to_lowercase().contains("secret"));
+
+    // Nothing is missing above. The others need the router, and reading its log changes nothing.
+    for (method, path) in things(&site, &device) {
+        let tried = method == Method::GET
+            || ["scan", "restart", "log"]
+                .iter()
+                .any(|a| path.ends_with(&format!("/{a}")));
+        assert!(
+            tried || used.borrow().contains(&(method, path.clone())),
+            "{path}"
+        );
+    }
+
+    // Only admins see who has access.
+    let viewer = SaveMemberRequest {
+        email: "bob@example.com".into(),
+        role: Role::Viewer.into(),
+    };
+    let viewer = viewer.encode_to_vec();
+    ann(put(), "/api/members", viewer, EventKind::MemberSaved).await;
+    let bob = server.log_in_as("bob@example.com", "3").await.unwrap();
+    let seen = server
+        .send(Method::GET, "/api/events", &bob, ours, ())
+        .await;
+    let seen: Events = decode(seen).await;
+    assert!(seen.events.len() > 10 && !format!("{seen:?}").contains("ann@"));
 }
 
 #[sqlx::test(migrator = "MIGRATOR")]

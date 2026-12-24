@@ -2,6 +2,7 @@
 
 use crate::auth::{Access, DeviceId, SiteId};
 use crate::device::Event;
+use crate::events::{self, About};
 use crate::fleet::{self, Change, Plan};
 use crate::http::{Body, Error, Proto, Result, missing, refuse};
 use crate::orgs::check_name;
@@ -16,8 +17,9 @@ use axum::routing::{get, post, put};
 use axum::{Extension, Router};
 use openwrt_mgmt_proto::Message;
 use openwrt_mgmt_proto::portal::{
-    ApplyRequest, ConfigState, DeviceDetail, DiffLine, Metrics, Neighborhood, PlannedChange,
-    Preview, Revision, RevisionState, Role, SaveSiteRequest, SiteDetail, SiteNetwork, SiteWifi,
+    ApplyRequest, ConfigState, DeviceDetail, DiffLine, EventKind, Metrics, Neighborhood,
+    PlannedChange, Preview, Revision, RevisionState, Role, SaveSiteRequest, SiteDetail,
+    SiteNetwork, SiteWifi,
 };
 use openwrt_mgmt_proto::settings::{DeviceSettings, Network, SiteSettings};
 use openwrt_mgmt_proto::v1::{Apply, Report, SystemLog};
@@ -147,6 +149,7 @@ async fn common_country(app: &App, site: i64) -> Result<String> {
 
 async fn save_site(
     State(app): State<App>,
+    Extension(access): Extension<Access>,
     SiteId(id): SiteId,
     Body(request): Body<SaveSiteRequest>,
 ) -> Result<StatusCode> {
@@ -159,6 +162,7 @@ async fn save_site(
     if request.version != version as u64 {
         return Err(conflict());
     }
+    let mut tx = app.0.db.begin().await?;
     let saved = sqlx::query(
         "UPDATE site SET name = $2, settings = $3, settings_version = settings_version + 1
          WHERE id = $1 AND settings_version = $4 AND NOT EXISTS
@@ -169,11 +173,15 @@ async fn save_site(
     .bind(name)
     .bind(vault.seal(&fleet::site_place(id), &new))
     .bind(version)
-    .execute(&app.0.db)
+    .execute(&mut *tx)
     .await?;
     if saved.rows_affected() == 1 {
+        let kind = EventKind::SiteSaved;
+        events::record(&mut tx, About::Site(id), kind, &access.actor.name, "").await?;
+        tx.commit().await?;
         return Ok(StatusCode::NO_CONTENT);
     }
+    tx.rollback().await?;
     let now = load_site(&app, id).await?.2;
     Err(if now == version {
         refuse("Another site has this name")
@@ -182,18 +190,27 @@ async fn save_site(
     })
 }
 
-async fn remove_site(State(app): State<App>, SiteId(id): SiteId) -> Result<StatusCode> {
+async fn remove_site(
+    State(app): State<App>,
+    Extension(access): Extension<Access>,
+    SiteId(id): SiteId,
+) -> Result<StatusCode> {
+    let mut tx = app.0.db.begin().await?;
+    let kind = EventKind::SiteRemoved;
+    events::record(&mut tx, About::Site(id), kind, &access.actor.name, "").await?;
     let removed = sqlx::query(
         "DELETE FROM site WHERE id = $1
          AND NOT EXISTS (SELECT FROM device WHERE site_id = site.id)",
     )
     .bind(id)
-    .execute(&app.0.db)
+    .execute(&mut *tx)
     .await?;
     if removed.rows_affected() == 0 {
+        tx.rollback().await?;
         load_site(&app, id).await?;
         return Err(refuse("Remove the routers of this site first"));
     }
+    tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -471,6 +488,7 @@ fn networks(site: &SiteSettings, own: &Own) -> Vec<SiteNetwork> {
 
 async fn save_device(
     State(app): State<App>,
+    Extension(access): Extension<Access>,
     DeviceId(id): DeviceId,
     Body(mut settings): Body<DeviceSettings>,
 ) -> Result<StatusCode> {
@@ -478,25 +496,43 @@ async fn save_device(
     let device = load_device(&app, id).await?;
     let site = open_site(&app, device.site).await?;
     render::check_device(&mut settings, &device.settings, &site).map_err(refuse)?;
-    store_device(vault, &app.0.db, id, &settings).await?;
+    let mut tx = app.0.db.begin().await?;
+    store_device(vault, &mut *tx, id, &settings).await?;
+    let kind = EventKind::SettingsSaved;
+    events::record(&mut tx, About::Device(id), kind, &access.actor.name, "").await?;
+    tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn cancel(State(app): State<App>, DeviceId(id): DeviceId) -> Result<StatusCode> {
+async fn cancel(
+    State(app): State<App>,
+    Extension(access): Extension<Access>,
+    DeviceId(id): DeviceId,
+) -> Result<StatusCode> {
+    let mut tx = app.0.db.begin().await?;
     // Without a confirmation, a router that has it live already goes back.
-    sqlx::query(
+    let cancelled = sqlx::query(
         "UPDATE revision SET state = 'cancelled'
          WHERE device_id = $1 AND state IN ('queued', 'sent')",
     )
     .bind(id)
-    .execute(&app.0.db)
+    .execute(&mut *tx)
     .await?;
-    fleet::drop_orphans(&app.0.db).await?;
+    if cancelled.rows_affected() > 0 {
+        let kind = EventKind::ConfigCancelled;
+        events::record(&mut tx, About::Device(id), kind, &access.actor.name, "").await?;
+    }
+    fleet::drop_orphans(&mut *tx).await?;
+    tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn update_agent(State(app): State<App>, DeviceId(id): DeviceId) -> Result<StatusCode> {
-    updates::request(&app, id).await?;
+async fn update_agent(
+    State(app): State<App>,
+    Extension(access): Extension<Access>,
+    DeviceId(id): DeviceId,
+) -> Result<StatusCode> {
+    updates::request(&app, id, &access.actor.name).await?;
     app.0.online.send(id, Event::Update);
     Ok(StatusCode::NO_CONTENT)
 }
@@ -507,6 +543,8 @@ async fn ask<T>(
     id: i64,
     since_protocol: i64,
     timeout: Duration,
+    // What to remember about it, and who wants it.
+    remember: Option<(EventKind, &str)>,
     event: impl FnOnce(oneshot::Sender<T>) -> Event,
 ) -> Result<T> {
     let protocol: i64 = sqlx::query_scalar("SELECT protocol_version FROM device WHERE id = $1")
@@ -519,6 +557,11 @@ async fn ask<T>(
     if protocol < since_protocol {
         return Err(refuse("Update the agent on this router first"));
     }
+    if let Some((kind, actor)) = remember {
+        let mut tx = app.0.db.begin().await?;
+        events::record(&mut tx, About::Device(id), kind, actor, "").await?;
+        tx.commit().await?;
+    }
     let (sender, answer) = oneshot::channel();
     app.0.online.send(id, event(sender));
     let answer = tokio::time::timeout(timeout, answer).await;
@@ -528,11 +571,23 @@ async fn ask<T>(
 
 /// Not a GET, as viewers must not see it.
 async fn read_log(State(app): State<App>, DeviceId(id): DeviceId) -> Result<Proto<SystemLog>> {
-    let log = ask(&app, id, RESTART_PROTOCOL, ANSWER_TIMEOUT, Event::ReadLog).await?;
+    let log = ask(
+        &app,
+        id,
+        RESTART_PROTOCOL,
+        ANSWER_TIMEOUT,
+        None,
+        Event::ReadLog,
+    )
+    .await?;
     Ok(Proto(log))
 }
 
-async fn restart(State(app): State<App>, DeviceId(id): DeviceId) -> Result<StatusCode> {
+async fn restart(
+    State(app): State<App>,
+    Extension(access): Extension<Access>,
+    DeviceId(id): DeviceId,
+) -> Result<StatusCode> {
     // The router would go back to its old config, or to its old agent.
     let testing: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT FROM revision WHERE device_id = $1 AND state = 'sent')",
@@ -550,7 +605,16 @@ async fn restart(State(app): State<App>, DeviceId(id): DeviceId) -> Result<Statu
             "The router is updating its agent, wait until it is done",
         ));
     }
-    let problem = ask(&app, id, RESTART_PROTOCOL, ANSWER_TIMEOUT, Event::Restart).await?;
+    let remember = Some((EventKind::RestartRequested, access.actor.name.as_str()));
+    let problem = ask(
+        &app,
+        id,
+        RESTART_PROTOCOL,
+        ANSWER_TIMEOUT,
+        remember,
+        Event::Restart,
+    )
+    .await?;
     if !problem.is_empty() {
         return Err(refuse(format!(
             "The router does not restart now: {problem}"
@@ -560,8 +624,22 @@ async fn restart(State(app): State<App>, DeviceId(id): DeviceId) -> Result<Statu
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn scan(State(app): State<App>, DeviceId(id): DeviceId) -> Result<Proto<Neighborhood>> {
-    let scan = ask(&app, id, SCAN_PROTOCOL, SCAN_TIMEOUT, Event::ScanWifi).await?;
+async fn scan(
+    State(app): State<App>,
+    Extension(access): Extension<Access>,
+    DeviceId(id): DeviceId,
+) -> Result<Proto<Neighborhood>> {
+    // It interrupts the Wi-Fi.
+    let remember = Some((EventKind::Scanned, access.actor.name.as_str()));
+    let scan = ask(
+        &app,
+        id,
+        SCAN_PROTOCOL,
+        SCAN_TIMEOUT,
+        remember,
+        Event::ScanWifi,
+    )
+    .await?;
     let site: i64 = sqlx::query_scalar("SELECT site_id FROM device WHERE id = $1")
         .bind(id)
         .fetch_one(&app.0.db)
@@ -582,28 +660,81 @@ async fn scan(State(app): State<App>, DeviceId(id): DeviceId) -> Result<Proto<Ne
     }))
 }
 
-async fn auto_update_on(State(app): State<App>, SiteId(id): SiteId) -> Result<StatusCode> {
-    set_updates(&app, id, "auto_update = true").await
+async fn auto_update_on(
+    State(app): State<App>,
+    Extension(access): Extension<Access>,
+    SiteId(id): SiteId,
+) -> Result<StatusCode> {
+    set_updates(
+        &app,
+        access,
+        id,
+        "auto_update = true",
+        EventKind::AutoUpdateOn,
+    )
+    .await
 }
 
-async fn auto_update_off(State(app): State<App>, SiteId(id): SiteId) -> Result<StatusCode> {
-    set_updates(&app, id, "auto_update = false").await
+async fn auto_update_off(
+    State(app): State<App>,
+    Extension(access): Extension<Access>,
+    SiteId(id): SiteId,
+) -> Result<StatusCode> {
+    set_updates(
+        &app,
+        access,
+        id,
+        "auto_update = false",
+        EventKind::AutoUpdateOff,
+    )
+    .await
 }
 
-async fn rolling_updates_on(State(app): State<App>, SiteId(id): SiteId) -> Result<StatusCode> {
-    set_updates(&app, id, "rolling_updates = true").await
+async fn rolling_updates_on(
+    State(app): State<App>,
+    Extension(access): Extension<Access>,
+    SiteId(id): SiteId,
+) -> Result<StatusCode> {
+    set_updates(
+        &app,
+        access,
+        id,
+        "rolling_updates = true",
+        EventKind::RollingUpdatesOn,
+    )
+    .await
 }
 
-async fn rolling_updates_off(State(app): State<App>, SiteId(id): SiteId) -> Result<StatusCode> {
-    set_updates(&app, id, "rolling_updates = false").await
+async fn rolling_updates_off(
+    State(app): State<App>,
+    Extension(access): Extension<Access>,
+    SiteId(id): SiteId,
+) -> Result<StatusCode> {
+    set_updates(
+        &app,
+        access,
+        id,
+        "rolling_updates = false",
+        EventKind::RollingUpdatesOff,
+    )
+    .await
 }
 
-async fn set_updates(app: &App, id: i64, change: &'static str) -> Result<StatusCode> {
+async fn set_updates(
+    app: &App,
+    access: Access,
+    id: i64,
+    change: &'static str,
+    kind: EventKind,
+) -> Result<StatusCode> {
+    let mut tx = app.0.db.begin().await?;
     let query = format!("UPDATE site SET {change} WHERE id = $1");
     sqlx::query(sqlx::AssertSqlSafe(query))
         .bind(id)
-        .execute(&app.0.db)
+        .execute(&mut *tx)
         .await?;
+    events::record(&mut tx, About::Site(id), kind, &access.actor.name, "").await?;
+    tx.commit().await?;
     let devices: Vec<i64> = sqlx::query_scalar("SELECT id FROM device WHERE site_id = $1")
         .bind(id)
         .fetch_all(&app.0.db)

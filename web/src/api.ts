@@ -15,6 +15,7 @@ import {
   CreatedApiKeySchema,
   DeviceDetailSchema,
   EnrollmentTokenSchema,
+  EventsSchema,
   ImportRequestSchema,
   ImportSchema,
   LoginRequestSchema,
@@ -218,6 +219,16 @@ export const metrics = async (device: bigint, hours: number) =>
 /** `of` is a router or a site such as "sites/1", or empty for all routers. */
 export const outages = async (of: string, hours: number) =>
   read(OutagesSchema, await send("GET", `${of && `${of}/`}outages/${hours}`));
+
+/** `of` is a router such as "devices/1", or empty for everything. */
+export const events = async (of: string, before?: bigint) =>
+  read(
+    EventsSchema,
+    await send(
+      "GET",
+      `${of && `${of}/`}events${before === undefined ? "" : `?before=${before}`}`,
+    ),
+  );
 
 export const clientMetrics = async (site: bigint, mac: string, hours: number) =>
   read(

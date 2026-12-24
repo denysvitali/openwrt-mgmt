@@ -7,10 +7,12 @@
 
 use crate::App;
 use crate::device::Event;
+use crate::events::{self, About};
 use crate::own::Own;
 use crate::vault::Vault;
 use crate::{awaited, edits, render, rollout, updates};
 use openwrt_mgmt_proto::Message;
+use openwrt_mgmt_proto::portal::EventKind;
 use openwrt_mgmt_proto::settings::{DeviceSettings, SiteSettings};
 use openwrt_mgmt_proto::v1::{Apply, Confirm, Report, Status, server_message::Body};
 use ring::hmac;
@@ -381,6 +383,20 @@ pub async fn roll_out(
         .bind(author)
         .execute(&mut *tx)
         .await?;
+        let what = format!("Revision {number}");
+        events::record(
+            &mut tx,
+            About::Device(change.device),
+            EventKind::ConfigApplied,
+            // Only people have done something.
+            if author == rollout::NOBODY {
+                ""
+            } else {
+                author
+            },
+            &what,
+        )
+        .await?;
         sqlx::query(
             "DELETE FROM revision WHERE device_id = $1 AND number <= $2 AND number <
              (SELECT max(number) FROM revision WHERE device_id = $1 AND state = 'applied')",
@@ -429,6 +445,9 @@ pub async fn react(app: &App, device: i64, status: &Status) -> Result<Option<Bod
     .await?;
     if let Some((id, first)) = works {
         awaited::config_works(&mut tx, device).await?;
+        let what = format!("Revision {applied}");
+        let kind = EventKind::ConfigWorks;
+        events::record(&mut tx, About::Device(device), kind, "", &what).await?;
         if first {
             rollout::first_works(&mut tx, id, device).await?;
         }
@@ -452,6 +471,14 @@ pub async fn react(app: &App, device: i64, status: &Status) -> Result<Option<Bod
     .await?;
     if let Some(rollout) = rollout {
         awaited::config_failed(&mut tx, device).await?;
+        events::record(
+            &mut tx,
+            About::Device(device),
+            EventKind::ConfigFailed,
+            "",
+            &failure.reason,
+        )
+        .await?;
         // Those sent may not have arrived. A router that has it live already
         // gets no confirmation and goes back.
         sqlx::query(
@@ -550,15 +577,26 @@ async fn next(
             revision = number,
             "the agent is too old for this config"
         );
+        let mut tx = app.0.db.begin().await?;
         sqlx::query(
             "UPDATE revision SET state = 'failed', reason = 'The agent on this router is too old'
              WHERE device_id = $1 AND number = $2 AND state IN ('queued', 'sent')",
         )
         .bind(device)
         .bind(number)
-        .execute(&app.0.db)
+        .execute(&mut *tx)
         .await?;
-        drop_orphans(&app.0.db).await?;
+        let reason = "The agent on this router is too old";
+        events::record(
+            &mut tx,
+            About::Device(device),
+            EventKind::ConfigFailed,
+            "",
+            reason,
+        )
+        .await?;
+        drop_orphans(&mut *tx).await?;
+        tx.commit().await?;
         return Ok(None);
     }
     let mut tx = app.0.db.begin().await?;

@@ -11,8 +11,9 @@
 //! router could hold up all of them.
 
 use crate::App;
+use crate::events::{self, About};
 use openwrt_mgmt_proto::parse_version;
-use openwrt_mgmt_proto::portal::{AgentUpdate, AgentUpdateStep};
+use openwrt_mgmt_proto::portal::{AgentUpdate, AgentUpdateStep, EventKind};
 use openwrt_mgmt_proto::v1::{Upgrade, UpgradeFailure, UpgradeStep, server_message::Body};
 use std::collections::HashMap;
 
@@ -86,6 +87,10 @@ pub async fn store_failure(
     let rows = rows(app, None, Some(device)).await?;
     // Another version may be next already.
     let works = (rows.iter()).all(|r| r.agent_version == r.update_sent || r.newer(app).is_none());
+    let reason = failure.map(|f| clean(&f.reason)).unwrap_or_default();
+    // It tries again and again, which is not worth an event each time.
+    let begins = !works && !reason.is_empty() && rows.iter().all(|r| r.failing_secs == 0.0);
+    let mut tx = app.0.db.begin().await?;
     sqlx::query(
         "UPDATE device SET update_failed = $2, update_error = $3,
          update_failing_since = CASE WHEN $4 THEN NULL
@@ -96,21 +101,30 @@ pub async fn store_failure(
     )
     .bind(device)
     .bind(undone.map(|f| clean(&f.version)).unwrap_or_default())
-    .bind(failure.map(|f| clean(&f.reason)).unwrap_or_default())
+    .bind(&reason)
     .bind(works)
-    .execute(&app.0.db)
+    .execute(&mut *tx)
     .await?;
+    if begins {
+        let kind = EventKind::UpdateFailed;
+        events::record(&mut tx, About::Device(device), kind, "", &reason).await?;
+    }
+    tx.commit().await?;
     Ok(())
 }
 
 /// An admin wants the router to update without waiting for its turn.
-pub async fn request(app: &App, device: i64) -> Result<(), sqlx::Error> {
+pub async fn request(app: &App, device: i64, actor: &str) -> Result<(), sqlx::Error> {
     let rows = rows(app, None, Some(device)).await?;
     if rows.iter().any(|row| row.newer(app).is_some()) {
+        let mut tx = app.0.db.begin().await?;
         sqlx::query("UPDATE device SET update_requested = true WHERE id = $1")
             .bind(device)
-            .execute(&app.0.db)
+            .execute(&mut *tx)
             .await?;
+        let kind = EventKind::UpdateRequested;
+        events::record(&mut tx, About::Device(device), kind, actor, "").await?;
+        tx.commit().await?;
     }
     Ok(())
 }

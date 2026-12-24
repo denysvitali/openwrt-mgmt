@@ -13,11 +13,14 @@ import {
   useState,
 } from "react";
 import type {
+  Event,
   Metrics,
   Outage,
-  Outages,
   Series,
 } from "../gen/openwrt_mgmt/portal/v1/portal_pb";
+import { EventKind } from "../gen/openwrt_mgmt/portal/v1/portal_pb";
+import * as api from "./api";
+import { WHAT } from "./Events";
 import { availability } from "./format";
 import { ErrorNotice, Section, useLoad } from "./ui";
 
@@ -38,6 +41,8 @@ export type Time = {
   setHovered: (at?: number) => void;
   /** When the router was away. */
   outages: Outage[];
+  /** What may be the reason for a change in the measurements. */
+  events: Event[];
 };
 
 export type Line = {
@@ -46,6 +51,15 @@ export type Line = {
   /** The highest values, where the points are averages. Drawn as a band. */
   highest?: Map<number, number>;
 };
+
+const MARKED = [
+  EventKind.CONFIG_WORKS,
+  EventKind.CONFIG_FAILED,
+  EventKind.UPDATED,
+  EventKind.RESTARTED,
+  EventKind.NEW_ADDRESS,
+  EventKind.SCANNED,
+];
 
 const COLORS = ["#1f80ff", "#a259ff", "#f5a524", "#17c3b2"];
 const WIDTH = 600;
@@ -56,7 +70,7 @@ export function Measurements({
   title,
   about,
   load,
-  loadOutages,
+  router,
   subject,
   loadedAt,
   cols = { base: 1, md: 2 },
@@ -65,8 +79,8 @@ export function Measurements({
   title: string;
   about?: string;
   load: (hours: number) => Promise<Metrics>;
-  /** Of the router, to show why there are no measurements. */
-  loadOutages?: (hours: number) => Promise<Outages>;
+  /** Whose outages and events to show in the charts. */
+  router?: bigint;
   /** What is loaded. Loads again if it changes. */
   subject: string | bigint;
   loadedAt?: Date;
@@ -79,8 +93,19 @@ export function Measurements({
   const minute = Math.floor((loadedAt?.getTime() ?? 0) / 60_000);
   const { data, error } = useLoad(() => load(hours), [subject, hours, minute]);
   const { data: away } = useLoad(
-    async () => loadOutages?.(hours),
-    [subject, hours, minute],
+    async () =>
+      router === undefined
+        ? undefined
+        : api.outages(`devices/${router}`, hours),
+    [router, hours, minute],
+  );
+  const { data: happened } = useLoad(
+    async () =>
+      router === undefined ? undefined : api.events(`devices/${router}`),
+    [router, minute],
+  );
+  const events = (happened?.events ?? []).filter((e) =>
+    MARKED.includes(e.kind),
   );
   const outages = away?.outages ?? [];
   const online = away?.availability[0]?.share;
@@ -117,6 +142,7 @@ export function Measurements({
             hovered,
             setHovered,
             outages,
+            events,
           })}
         </SimpleGrid>
       )}
@@ -213,6 +239,7 @@ export function Chart({
   hovered,
   setHovered,
   outages,
+  events,
   about,
   max = 0,
   min = 0,
@@ -315,9 +342,19 @@ export function Chart({
   // Without pointing at it, the values are from now, unless they stopped.
   const isDated =
     at >= start && (hovered !== undefined || end - last > 3 * step);
+  // The values are not always from the very moment.
+  const near = Math.max(2 * step, (end - start) / 100);
+  const happened = [
+    ...new Set(
+      events
+        .filter((e) => Math.abs(Number(e.at) - at) < near)
+        .map((e) => WHAT[e.kind]),
+    ),
+  ].join(", ");
   // By the time of the values, which is longer with a date.
   const isCovered = (time: number) =>
-    isDated && Math.abs(part(time) - part(at)) < (hours > 24 ? 0.4 : 0.15);
+    isDated &&
+    Math.abs(part(time) - part(at)) < (hours > 24 || happened ? 0.4 : 0.15);
   return (
     <figure className="chart">
       <Group justify="space-between" h={30}>
@@ -427,6 +464,18 @@ export function Chart({
                   <path className="chart-line" d={path(l)} />
                 </g>
               ))}
+              {events
+                .filter((e) => Number(e.at) >= start)
+                .map((e) => (
+                  <line
+                    key={e.id}
+                    className="chart-event"
+                    x1={x(Number(e.at))}
+                    x2={x(Number(e.at))}
+                    y1={0}
+                    y2={HEIGHT}
+                  />
+                ))}
               {isDated && <line x1={x(at)} x2={x(at)} y1={0} y2={HEIGHT} />}
             </svg>
             {isDated && (
@@ -440,6 +489,7 @@ export function Chart({
               >
                 {hours > 24 && `${day(at)}, `}
                 {clock(at)}
+                {happened && ` · ${happened}`}
               </span>
             )}
           </div>

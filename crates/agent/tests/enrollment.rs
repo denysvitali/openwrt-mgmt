@@ -9,17 +9,17 @@ use openwrt_mgmt_e2e::{section, tls_config};
 use openwrt_mgmt_proto::portal::apply_request::Item;
 use openwrt_mgmt_proto::portal::{
     AddSiteRequest, AgentUpdate, ApplyRequest, ConfigState, Device, DeviceDetail, EnrollmentToken,
-    Import, ImportRequest, LoginRequest, Metrics, Neighborhood, OutageCause, Outages, Overview,
-    Preview, RestoreRequest, RevisionDetail, RevisionState, RolloutState, SaveSiteRequest, Series,
-    SiteDetail,
+    EventKind, Events, Import, ImportRequest, LoginRequest, Metrics, Neighborhood, OutageCause,
+    Outages, Overview, Preview, RestoreRequest, RevisionDetail, RevisionState, RolloutState,
+    SaveSiteRequest, Series, SiteDetail,
 };
 use openwrt_mgmt_proto::settings::{
     Action, Band, DeviceSettings, Edit, OwnNetwork, Radio, Security, SiteSettings, Wifi,
 };
 use openwrt_mgmt_proto::v1::{
-    AccessPoint, AgentMessage, Hello, Option as UciOption, Report, ServerMessage, Station, Status,
-    System, SystemLog, UpgradeFailure, UpgradeProgress, UpgradeStep, agent_message, option::Value,
-    server_message,
+    AccessPoint, AgentMessage, Hello, Interface, Option as UciOption, Report, ServerMessage,
+    Station, Status, System, SystemLog, UpgradeFailure, UpgradeProgress, UpgradeStep,
+    agent_message, option::Value, server_message,
 };
 use openwrt_mgmt_proto::{Message, signed_content};
 use openwrt_mgmt_server::{App, Config, MIGRATOR, metrics, router, watch_rollouts};
@@ -1512,6 +1512,10 @@ async fn a_router_restarts_when_nothing_else_is_going_on(db: PgPool) {
     fs::remove_file(file("run/step")).unwrap();
 
     server.change(Method::POST, &path, ()).await;
+    let asked =
+        "SELECT count(*) FROM event WHERE kind = 'EVENT_KIND_RESTART_REQUESTED' AND actor <> ''";
+    let asked: i64 = sqlx::query_scalar(asked).fetch_one(&db).await.unwrap();
+    assert!(asked > 0);
     // It answers before the program has run.
     let deadline = Instant::now() + Duration::from_secs(10);
     while fs::read_to_string(file("reboots")).unwrap_or_default() != "-d 2\n" {
@@ -2327,7 +2331,12 @@ async fn a_router_tells_why_it_was_away(db: PgPool) {
         agent_version: env!("CARGO_PKG_VERSION").into(),
         ..Default::default()
     };
-    let report = |uptime_secs| Report {
+    let report = |uptime_secs, address: &str| Report {
+        interfaces: vec![Interface {
+            addresses: vec![format!("{address}/24")],
+            gateways: vec!["192.0.2.1".into()],
+            ..Default::default()
+        }],
         system: Some(System {
             uptime_secs,
             ..Default::default()
@@ -2341,7 +2350,10 @@ async fn a_router_tells_why_it_was_away(db: PgPool) {
     server.change(Method::POST, &approve, ()).await;
 
     // It was running for longer than it was away, and then for less.
-    for (uptime, cause) in [(5000, OutageCause::Line), (60, OutageCause::Power)] {
+    for (uptime, cause, address) in [
+        (5000, OutageCause::Line, "192.0.2.7"),
+        (60, OutageCause::Power, "192.0.2.9"),
+    ] {
         drop(router);
         server.wait_for_device("offline", false, true).await;
         let earlier = "UPDATE device SET last_seen = now() - interval '10 minutes';
@@ -2350,7 +2362,7 @@ async fn a_router_tells_why_it_was_away(db: PgPool) {
         sqlx::raw_sql(earlier).execute(&db).await.unwrap();
         router = Scripted::connect(&server, &ca, "", status.clone());
         server.wait_for_device("back", true, true).await;
-        let report = agent_message::Body::Report(Box::new(report(uptime)));
+        let report = agent_message::Body::Report(Box::new(report(uptime, address)));
         router.say(report);
         let path = format!("/api/devices/{id}/outages/24");
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -2365,4 +2377,28 @@ async fn a_router_tells_why_it_was_away(db: PgPool) {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     }
+    router = {
+        drop(router);
+        server.wait_for_device("offline", false, true).await;
+        let old = Status {
+            agent_version: "0.0.1".into(),
+            ..status
+        };
+        Scripted::connect(&server, &ca, "", old)
+    };
+    server.wait_for_device("back", true, true).await;
+    let path = format!("/api/devices/{id}/events");
+    let events: Events = decode(server.send(Method::GET, &path, ()).await).await;
+    let seen = events.events.iter();
+    let seen: Vec<_> = seen.map(|e| (e.kind(), e.detail.as_str())).collect();
+    let version = format!("{} → 0.0.1", env!("CARGO_PKG_VERSION"));
+    let expected = [
+        (EventKind::Updated, version.as_str()),
+        (EventKind::NewAddress, "192.0.2.7 → 192.0.2.9"),
+        (EventKind::Restarted, ""),
+        (EventKind::Approved, ""),
+        (EventKind::Enrolled, ""),
+    ];
+    assert_eq!(seen, expected);
+    drop(router);
 }

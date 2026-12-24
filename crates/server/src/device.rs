@@ -1,10 +1,11 @@
 //! Connections from routers.
 
+use crate::events::{self, About};
 use crate::{App, awaited, fleet, outages, random, telemetry, updates};
 use axum::extract::State;
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade, close_code};
 use axum::response::Response;
-use openwrt_mgmt_proto::portal::Summary;
+use openwrt_mgmt_proto::portal::{EventKind, Summary};
 use openwrt_mgmt_proto::v1::{
     AgentMessage, Challenge, Hello, ReadLog, ReadWifi, Report, Restart, ScanWifi, Section,
     ServerMessage, Status, SystemLog, UpgradeStep, Welcome, WifiScan, WifiSecrets, agent_message,
@@ -156,7 +157,7 @@ pub async fn connect(State(app): State<App>, upgrade: WebSocketUpgrade) -> Respo
         .max_frame_size(MAX_MESSAGE)
         .on_upgrade(async move |mut socket| {
             let greeted = timeout(HELLO_TIMEOUT, greet(&app, &mut socket)).await;
-            let (device, status) = match greeted {
+            let (Known { device, away }, status) = match greeted {
                 Ok(Ok(Some(greeted))) => greeted,
                 Ok(Ok(None)) => return refuse(socket, "unknown router, or invalid token").await,
                 Ok(Err(e)) => return tracing::info!("handshake failed: {e}"),
@@ -164,7 +165,7 @@ pub async fn connect(State(app): State<App>, upgrade: WebSocketUpgrade) -> Respo
             };
             let (id, events) = app.0.online.add(device);
             tracing::info!(device, "connected");
-            let end = serve(&app, &mut socket, device, status, events).await;
+            let end = serve(&app, &mut socket, device, away, status, events).await;
             app.0.online.remove(device, id);
             match end {
                 Ok(reason) => {
@@ -185,8 +186,15 @@ async fn refuse(mut socket: WebSocket, reason: &'static str) {
     let _ = timeout(HELLO_TIMEOUT, socket.send(Message::Close(Some(frame)))).await;
 }
 
+/// A router that may connect.
+struct Known {
+    device: i64,
+    /// For how many seconds the server did not hear from it.
+    away: f64,
+}
+
 /// Finds out which router this is. `None` if it may not connect.
-async fn greet(app: &App, socket: &mut WebSocket) -> Result<Option<(i64, Status)>, Error> {
+async fn greet(app: &App, socket: &mut WebSocket) -> Result<Option<(Known, Status)>, Error> {
     let nonce = random::<32>();
     let challenge = Challenge {
         nonce: nonce.to_vec(),
@@ -204,33 +212,38 @@ async fn greet(app: &App, socket: &mut WebSocket) -> Result<Option<(i64, Status)
         .map_err(|_| "bad signature; does the router use the host name in PUBLIC_URL?")?;
 
     let status = hello.status.clone().unwrap_or_default();
-    let known = update(app, &hello).await?.map(|id| (id, status.clone()));
+    let known = update(app, &hello)
+        .await?
+        .map(|known| (known, status.clone()));
     if known.is_some() || hello.enrollment_token.is_empty() {
         return Ok(known);
     }
     let token = digest::digest(&digest::SHA256, hello.enrollment_token.as_bytes());
-    let added = sqlx::query(
+    let mut tx = app.0.db.begin().await?;
+    let added: Option<i64> = sqlx::query_scalar(
         "INSERT INTO device (org_id, site_id, public_key, enrollment_token)
          SELECT org_id, site_id, $2, sha256 FROM enrollment_token
          WHERE sha256 = $1 AND expires_at > now() AND $3 >
              (SELECT count(*) FROM device WHERE device.org_id = enrollment_token.org_id)
-         ON CONFLICT (public_key) DO NOTHING",
+         ON CONFLICT (public_key) DO NOTHING RETURNING id",
     )
     .bind(token.as_ref())
     .bind(&hello.public_key)
     .bind(MAX_DEVICES)
-    .execute(&app.0.db)
+    .fetch_optional(&mut *tx)
     .await?;
-    if added.rows_affected() == 0 {
+    let Some(added) = added else {
         return Ok(None);
-    }
-    Ok(update(app, &hello).await?.map(|id| (id, status)))
+    };
+    events::record(&mut tx, About::Device(added), EventKind::Enrolled, "", "").await?;
+    tx.commit().await?;
+    Ok(update(app, &hello).await?.map(|known| (known, status)))
 }
 
 /// Stores what a known router says about itself.
-async fn update(app: &App, hello: &Hello) -> Result<Option<i64>, Error> {
+async fn update(app: &App, hello: &Hello) -> Result<Option<Known>, Error> {
     let info = hello.device.clone().unwrap_or_default();
-    let device: Option<i64> = sqlx::query_scalar(
+    let id: Option<i64> = sqlx::query_scalar(
         "UPDATE device SET hostname = $2, model = $3, openwrt_release = $4, openwrt_target = $5
          WHERE public_key = $1 RETURNING id",
     )
@@ -241,34 +254,87 @@ async fn update(app: &App, hello: &Hello) -> Result<Option<i64>, Error> {
     .bind(clean(&info.openwrt_target))
     .fetch_optional(&app.0.db)
     .await?;
-    if let (Some(device), Some(status)) = (device, &hello.status) {
-        store_status(app, device, status).await?;
-    }
-    Ok(device)
+    let Some(device) = id else {
+        return Ok(None);
+    };
+    let away = match &hello.status {
+        Some(status) => store_status(app, device, status).await?,
+        None => 0.0,
+    };
+    Ok(Some(Known { device, away }))
 }
 
-async fn store_status(app: &App, device: i64, status: &Status) -> Result<(), Error> {
+/// Returns for how many seconds the server did not hear from the router.
+async fn store_status(app: &App, device: i64, status: &Status) -> Result<f64, Error> {
     let failed = status.last_failure.as_ref().map_or(0, |f| f.revision);
     // The next revision gets a higher number, which has to exist.
     if status.applied_revision.max(failed) > MAX_REVISION {
         return Err("implausible revision".into());
     }
     let mut tx = app.0.db.begin().await?;
-    let away: Option<f64> = sqlx::query_scalar(
+    let version = clean(&status.agent_version);
+    let before: Option<(f64, String)> = sqlx::query_as(
         "UPDATE device SET last_seen = now(), agent_version = $2, protocol_version = $3,
          applied_revision = $4, failed_revision = $5
-         FROM (SELECT id, last_seen FROM device WHERE id = $1 FOR UPDATE) before
+         FROM (SELECT id, last_seen, agent_version FROM device WHERE id = $1 FOR UPDATE) before
          WHERE device.id = before.id
-         RETURNING extract(epoch FROM now() - before.last_seen)::float8",
+         RETURNING extract(epoch FROM now() - before.last_seen)::float8, before.agent_version",
     )
     .bind(device)
-    .bind(clean(&status.agent_version))
+    .bind(&version)
     .bind(i64::from(status.protocol_version))
     .bind(i64::try_from(status.applied_revision)?)
     .bind(i64::try_from(failed)?)
     .fetch_optional(&mut *tx)
     .await?;
-    outages::end(&mut tx, device, away.unwrap_or_default()).await?;
+    let (away, old) = before.unwrap_or_default();
+    if !old.is_empty() && old != version {
+        let what = format!("{old} → {version}");
+        events::record(
+            &mut tx,
+            About::Device(device),
+            EventKind::Updated,
+            "",
+            &what,
+        )
+        .await?;
+    }
+    outages::end(&mut tx, device, away).await?;
+    tx.commit().await?;
+    Ok(away)
+}
+
+/// The IPv4 address towards the internet, or the gateway in front.
+fn uplink_address(report: &Report) -> Option<&str> {
+    let uplinks = report.interfaces.iter().filter(|i| !i.gateways.is_empty());
+    let uplink = uplinks.max_by_key(|i| i.device == report.uplink_device)?;
+    let address = uplink.addresses.iter().find(|a| a.contains('.'))?;
+    address.split('/').next()
+}
+
+async fn store_address(app: &App, device: i64, address: &str) -> Result<(), sqlx::Error> {
+    let mut tx = app.0.db.begin().await?;
+    let old: Option<String> = sqlx::query_scalar(
+        "UPDATE device SET uplink_address = $2
+         FROM (SELECT id, uplink_address FROM device WHERE id = $1 FOR UPDATE) before
+         WHERE device.id = before.id AND before.uplink_address <> $2
+         RETURNING before.uplink_address",
+    )
+    .bind(device)
+    .bind(address)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if let Some(old) = old.filter(|old| !old.is_empty()) {
+        let what = format!("{old} → {address}");
+        events::record(
+            &mut tx,
+            About::Device(device),
+            EventKind::NewAddress,
+            "",
+            &what,
+        )
+        .await?;
+    }
     tx.commit().await?;
     Ok(())
 }
@@ -491,6 +557,7 @@ async fn serve(
     app: &App,
     socket: &mut WebSocket,
     device: i64,
+    away: f64,
     mut status: Status,
     mut events: mpsc::UnboundedReceiver<Event>,
 ) -> Result<&'static str, Error> {
@@ -506,7 +573,8 @@ async fn serve(
 
     let mut seen = interval(SEEN_INTERVAL);
     seen.set_missed_tick_behavior(MissedTickBehavior::Delay);
-    let mut heard = Instant::now();
+    let connected = Instant::now();
+    let mut heard = connected;
     let mut busy = false;
     // The router answers a revision with a new status, or a new connection.
     let mut check = approved;
@@ -521,6 +589,7 @@ async fn serve(
     let mut reports = 0;
     // Until its first report.
     let mut unexplained = true;
+    let mut address = String::new();
     loop {
         if std::mem::take(&mut check)
             && let Some(body) = fleet::react(app, device, &status).await?
@@ -553,6 +622,15 @@ async fn serve(
                         let uptime = report.system.as_ref().map(|s| s.uptime_secs as f64);
                         if let Some(uptime) = uptime.filter(|_| std::mem::take(&mut unexplained)) {
                             outages::explain(app, device, uptime).await?;
+                            if uptime < away + connected.elapsed().as_secs_f64() {
+                                let mut db = app.0.db.acquire().await?;
+                                let kind = EventKind::Restarted;
+                                events::record(&mut db, About::Device(device), kind, "", "").await?;
+                            }
+                        }
+                        if let Some(now) = uplink_address(&report).filter(|a| *a != address) {
+                            store_address(app, device, now).await?;
+                            address = now.into();
                         }
                         updates::store_failure(app, device, report.upgrade_failure.as_ref())
                             .await?;
