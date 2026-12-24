@@ -2071,6 +2071,16 @@ async fn metrics_are_kept_for_a_while(db: PgPool) {
         let gone = server.send(Method::POST, &disconnect(other), ()).await;
         assert_eq!(gone.status(), StatusCode::BAD_REQUEST);
     }
+    // Everyone gets their own answer.
+    let gone = disconnect("02:00:00:00:00:02");
+    let (first, second, third) = tokio::join!(
+        server.send(Method::POST, &here, ()),
+        server.send(Method::POST, &gone, ()),
+        server.send(Method::POST, &here, ()),
+    );
+    let answers = [first, second, third].map(|r| r.status());
+    let (done, refused) = (StatusCode::NO_CONTENT, StatusCode::BAD_REQUEST);
+    assert_eq!(answers, [done, refused, done]);
     agent.stop();
     server.wait(|all| all.iter().all(|d| !d.online)).await;
     let offline = server.send(Method::POST, &path, ()).await;

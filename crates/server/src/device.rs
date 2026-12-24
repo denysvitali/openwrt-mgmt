@@ -16,7 +16,7 @@ use openwrt_mgmt_proto::v1::{
 use openwrt_mgmt_proto::{Message as _, policy, signed_content};
 use ring::digest;
 use ring::signature::{ED25519, UnparsedPublicKey};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -645,7 +645,8 @@ async fn serve(
     let mut asked: Option<oneshot::Sender<WifiSecrets>> = None;
     let mut reading: Vec<oneshot::Sender<SystemLog>> = Vec::new();
     let mut restarting: Option<oneshot::Sender<String>> = None;
-    let mut disconnecting: Option<oneshot::Sender<String>> = None;
+    // Agents answer in the same order.
+    let mut disconnecting: VecDeque<oneshot::Sender<String>> = VecDeque::new();
     let mut scanning: Vec<oneshot::Sender<WifiScan>> = Vec::new();
     // Since the last tick of `seen`, which comes every minute.
     let mut reports = 0;
@@ -734,7 +735,7 @@ async fn serve(
                         }
                     }
                     Some(agent_message::Body::DisconnectAnswer(answer)) => {
-                        if let Some(asked) = disconnecting.take() {
+                        if let Some(asked) = disconnecting.pop_front() {
                             let _ = asked.send(clean(&answer.problem));
                         }
                     }
@@ -784,7 +785,7 @@ async fn serve(
                     send(socket, server_message::Body::Restart(Restart {})).await?;
                 }
                 Some(Event::Disconnect(mac, answer)) if approved => {
-                    disconnecting = Some(answer);
+                    disconnecting.push_back(answer);
                     let body = server_message::Body::DisconnectClient(DisconnectClient { mac });
                     send(socket, body).await?;
                 }
