@@ -402,18 +402,29 @@ impl Store {
     /// Returns the name of a file that is not what the new one was made from.
     fn install(&self, files: &BTreeMap<String, Planned>) -> io::Result<Option<String>> {
         let new = self.state.join("txn/new");
+        // First all of them, as staging takes a while. If services reload while
+        // some are in place, they keep running with what is taken back.
         for (name, planned) in files {
-            let live = self.config.join(name);
-            let now = match fs::read(&live) {
-                Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-                result => Some(result?),
-            };
-            if now.as_deref() != planned.before.as_deref().map(str::as_bytes) {
+            if self.is_edited(name, planned)? {
                 return Ok(Some(name.clone()));
             }
-            fsops::rename(&new.join(name), &live)?;
+        }
+        for (name, planned) in files {
+            if self.is_edited(name, planned)? {
+                return Ok(Some(name.clone()));
+            }
+            fsops::rename(&new.join(name), &self.config.join(name))?;
         }
         Ok(None)
+    }
+
+    /// Whether a file changed since it was read.
+    fn is_edited(&self, name: &str, planned: &Planned) -> io::Result<bool> {
+        let now = match fs::read(self.config.join(name)) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            result => Some(result?),
+        };
+        Ok(now.as_deref() != planned.before.as_deref().map(str::as_bytes))
     }
 
     fn set_failure(&mut self, failure: &Failure) {
@@ -518,6 +529,7 @@ mod tests {
     use super::*;
     use crate::fsops::crash_after;
     use openwrt_mgmt_proto::v1::{Option as PbOption, Package};
+    use std::os::unix::fs::MetadataExt;
     use std::time::{Duration, Instant};
     use tempfile::TempDir;
 
@@ -863,8 +875,7 @@ mod tests {
         let path = |name| router.0.path().join("config").join(name);
         let (mut store, _) = router.open();
         let edited = format!("{NETWORK}\toption metric '5'\n");
-        // One that is there already, and one that both create. Whatever comes
-        // first is taken back.
+        // One that is there already, and one that both create.
         for (revision, name) in [(1, "network"), (2, "dhcp")] {
             let mut before = router.files();
             let result = store.begin(&change(revision, "10.0.0.1"), |files| {
@@ -881,10 +892,19 @@ mod tests {
             assert_eq!(store.last_failure(), Some(&failure));
         }
         assert!(!router.0.path().join("state/edited").exists());
-        // The next one takes them into account.
+        // Files that come before it are not even touched.
         fs::write(path("dhcp"), "").unwrap();
+        let inode = || fs::metadata(path("dhcp")).unwrap().ino();
+        let before = inode();
+        let edited = edited + "\toption mtu '1400'\n";
+        let result = store.begin(&change(3, "10.0.0.1"), |_| {
+            fs::write(path("network"), &edited).unwrap();
+        });
+        assert!(result.unwrap().is_err());
+        assert_eq!(inode(), before);
+        // The next one takes them into account.
         store
-            .begin(&change(3, "10.0.0.1"), |_| {})
+            .begin(&change(4, "10.0.0.1"), |_| {})
             .unwrap()
             .unwrap();
         assert!(router.files()["network"].starts_with(&edited));
