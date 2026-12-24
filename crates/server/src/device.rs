@@ -97,11 +97,12 @@ impl Online {
         (id, receiver)
     }
 
-    /// As if the router was connected.
+    /// As if the router was connected. Returns what it should do.
     #[cfg(test)]
-    pub fn pretend(&self, device: i64, report: Report) {
-        self.add(device);
+    pub fn pretend(&self, device: i64, report: Report) -> mpsc::UnboundedReceiver<Event> {
+        let (_, events) = self.add(device);
         self.set_report(device, report);
+        events
     }
 
     fn remove(&self, device: i64, id: u64) {

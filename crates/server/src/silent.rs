@@ -2,10 +2,10 @@
 //! may not use, or a country it does not know, without a word, and only its Wi-Fi
 //! stays off.
 
-use crate::App;
 use crate::fleet::Plan;
 use crate::own::is_from_site;
 use crate::render::{band_names, band_of, is_off, scalar};
+use crate::{App, channels};
 use openwrt_mgmt_proto::settings::Band;
 use openwrt_mgmt_proto::v1::{Apply, Report};
 use std::collections::{BTreeSet, HashMap};
@@ -40,11 +40,7 @@ impl OnAir {
         // More would only be old names.
         self.heard.retain(|_, at| now - *at <= PATIENCE);
         for ap in report.access_points.iter().filter(|a| a.frequency_mhz > 0) {
-            let band = match ap.frequency_mhz {
-                ..3000 => Band::Band2g,
-                3000..5925 => Band::Band5g,
-                _ => Band::Band6g,
-            };
+            let (band, _) = channels::at(ap.frequency_mhz);
             self.heard.insert((ap.ssid.clone(), band), now);
         }
     }

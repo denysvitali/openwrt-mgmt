@@ -871,6 +871,38 @@ message Neighborhood {
   map<string, int64> routers = 2;
 }
 
+// GET /api/sites/{id}/channels: which channels fit the radios of a site best. POST
+// has its routers look for other networks first, one after the other, and answers
+// at once. What they found is only in memory.
+message ChannelPlan {
+  // The router that looks for networks right now, and how many come after it.
+  // 0 if none.
+  int64 scanning = 1;
+  uint32 waiting = 2;
+  // Unix time when all were done. 0 if there is nothing to plan with.
+  int64 finished_at = 3;
+  // Those that are on the air.
+  repeated RadioPlan radios = 4;
+}
+
+message RadioPlan {
+  int64 device_id = 1;
+  // Its section, for example radio0.
+  string radio = 2;
+  openwrt_mgmt.settings.v1.Band band = 3;
+  // What is saved, or on the air if the router chooses by itself.
+  uint32 channel = 4;
+  // How many networks are heard that are in the way there, also of this site.
+  uint32 others = 5;
+  // The same if it is to stay. To accept it, save it in the settings of the router.
+  uint32 best_channel = 6;
+  uint32 best_others = 7;
+  // The best one needs a check for radar.
+  bool radar = 8;
+  // Why nothing is proposed for this radio, if so.
+  string problem = 9;
+}
+
 // GET /api/devices/{id}/metrics/{hours}: without what is about a single client.
 // GET /api/sites/{id}/clients/{mac}/metrics/{hours}: how the Wi-Fi of one client
 // was, on all routers of the site.
@@ -997,6 +1029,7 @@ enum EventKind {
   EVENT_KIND_RESTARTED = 13;
   // Towards the internet, with the old and the new one.
   EVENT_KIND_NEW_ADDRESS = 14;
+  // Or all routers of a site did, for its channels.
   EVENT_KIND_SCANNED = 15;
   // The other routers get the change too, although clients of the first are missing.
   EVENT_KIND_CONFIG_CONTINUED = 16;

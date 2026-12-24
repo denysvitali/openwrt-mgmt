@@ -306,3 +306,25 @@ test("a person gets a password of their own", async ({ page, server }) => {
   ]);
   await expect(page.getByText("2 passwords").first()).toBeVisible();
 });
+
+test("better channels are saved for the radios that were chosen", async ({
+  page,
+  server,
+}) => {
+  await page.goto("/#sites/1/wifi");
+  await page.getByRole("button", { name: "Plan channels" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: "Look for networks" }).click();
+  await expect(dialog.getByRole("row", { name: "ap-upstairs" })).toContainText(
+    "Routers are connected through it",
+  );
+  await dialog.getByLabel("Use channel 100 on gateway, 5 GHz").uncheck();
+  await dialog.getByRole("button", { name: "Save 1 channel" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "Review changes" }),
+  ).toBeVisible();
+  expect(server.detail.settings?.radios).toMatchObject([
+    { name: "radio0", channel: "11" },
+  ]);
+});

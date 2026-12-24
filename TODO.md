@@ -12,8 +12,6 @@ the transaction, `agent.rs` or the init scripts need the e2e job.
 What would make people choose this, in the order to build it.
 
 - [ ] **Try OpenWrt upgrades on real routers** (S). The VM only has a fake build service. First by hand, on one with little flash, then from the portal.
-- [ ] **A channel plan for the site** (L, agent). Routers report which channels they may use. Scan one router after the other and propose
-      channels, which an admin accepts and reviews.
 
 ## 3. Wi-Fi
 

@@ -49,6 +49,18 @@ impl Access {
     pub fn is_admin(&self) -> bool {
         self.actor.key.is_none() && self.role == Role::Admin
     }
+
+    #[cfg(test)]
+    pub fn for_tests(org: i64) -> Self {
+        let actor = Actor {
+            account: None,
+            name: "admin".into(),
+            operator: true,
+            key: None,
+        };
+        let role = Role::Admin;
+        Self { org, role, actor }
+    }
 }
 
 pub fn hash(secret: &str) -> Vec<u8> {

@@ -15,6 +15,7 @@ import {
   ApplyRequestSchema,
   BlueprintDetailSchema,
   BlueprintSchema,
+  ChannelPlanSchema,
   ClientsSchema,
   ConnectionsSchema,
   ConnectSitesRequestSchema,
@@ -360,6 +361,14 @@ export const scan = async (device: bigint) =>
     // Radios take their time.
     await send("POST", `devices/${device}/scan`, undefined, 50),
   );
+
+/** Which channels fit a site, if its routers looked for other networks lately. */
+export const channelPlan = async (site: bigint) =>
+  read(ChannelPlanSchema, await send("GET", `sites/${site}/channels`));
+
+/** Has all of them look, one after the other. */
+export const planChannels = (site: bigint) =>
+  send("POST", `sites/${site}/channels`);
 
 export const setAutoUpdate = (site: bigint, on: boolean) =>
   send(on ? "PUT" : "DELETE", `sites/${site}/auto-update`);

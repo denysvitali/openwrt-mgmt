@@ -7,8 +7,8 @@ use crate::fleet;
 use crate::glance::{self, Glance};
 use crate::http::{self, Body, Error, Proto, Result, refuse};
 use crate::{
-    App, awaited, blueprint, cables, clients, config, connections, daily, firmware, hex, metrics,
-    oidc, orgs, outages, place, rollout, silent, tokens, updates, webhook, window,
+    App, awaited, blueprint, cables, channel_plan, clients, config, connections, daily, firmware,
+    hex, metrics, oidc, orgs, outages, place, rollout, silent, tokens, updates, webhook, window,
 };
 use axum::Extension;
 use axum::Router;
@@ -57,6 +57,7 @@ pub fn routes(app: App) -> Router<App> {
         .route("/api/devices/{id}/approve", post(approve))
         .route("/api/sites", post(add_site))
         .merge(blueprint::routes())
+        .merge(channel_plan::routes())
         .merge(clients::routes())
         .merge(config::routes())
         .merge(connections::routes())

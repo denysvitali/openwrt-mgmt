@@ -320,6 +320,8 @@ fn things(site: &str, device: &str) -> Vec<(Method, String)> {
         (Method::PUT, site.into()),
         (Method::DELETE, site.into()),
         (Method::GET, format!("{site}/preview")),
+        (Method::GET, format!("{site}/channels")),
+        (Method::POST, format!("{site}/channels")),
         (Method::POST, format!("{site}/token")),
         (Method::POST, format!("{site}/copy")),
         (Method::PUT, format!("{site}/blueprint")),
@@ -1038,6 +1040,7 @@ async fn every_change_leaves_an_event_in_its_org(db: PgPool) {
         let tried = method == Method::GET
             || [
                 "scan",
+                "channels",
                 "restart",
                 "disconnect",
                 "log",

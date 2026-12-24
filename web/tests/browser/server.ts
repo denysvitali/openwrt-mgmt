@@ -82,6 +82,8 @@ const start = () => ({
   ] as MessageInitShape<typeof P.RouterLinkSchema>[],
   /** Networks that sites offer to each other. */
   connected: [] as string[],
+  /** A plan is there right after someone asks for it. */
+  channels: {} as MessageInitShape<typeof P.ChannelPlanSchema>,
   settings: create(S.SiteSettingsSchema, { country: "CH" }),
   detail: {
     settings: {},
@@ -237,6 +239,40 @@ export async function serve(page: Page): Promise<State> {
         const applied = device(String(deviceId));
         if (applied) applied.config = P.ConfigState.UNSPECIFIED;
       }
+      return done();
+    }
+    if (on("GET", /^sites\/\d+\/channels$/))
+      return answer(P.ChannelPlanSchema, state.channels);
+    if (on("POST", /^sites\/\d+\/channels$/)) {
+      const radio = { deviceId: 10n, radio: "radio0", channel: 1, others: 4 };
+      state.channels = {
+        finishedAt: 1790000000n,
+        radios: [
+          { ...radio, band: S.Band.BAND_2G, bestChannel: 11, bestOthers: 1 },
+          {
+            ...radio,
+            radio: "radio1",
+            band: S.Band.BAND_5G,
+            channel: 36,
+            bestChannel: 100,
+            radar: true,
+          },
+          {
+            ...radio,
+            deviceId: 11n,
+            bestChannel: 1,
+            band: S.Band.BAND_2G,
+            problem: "Routers are connected through it",
+          },
+        ],
+      };
+      return done();
+    }
+    match = on("PUT", /^devices\/(\d+)\/settings$/);
+    if (match) {
+      state.detail.settings = fromBinary(S.DeviceSettingsSchema, body);
+      const saved = device(match[1]);
+      if (saved) saved.config = P.ConfigState.CHANGED;
       return done();
     }
     match = on("POST", /^devices\/(\d+)\/approve$/);

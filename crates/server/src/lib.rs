@@ -7,6 +7,7 @@ mod auth;
 mod awaited;
 mod blueprint;
 mod cables;
+mod channel_plan;
 mod channels;
 mod clients;
 mod config;
@@ -103,6 +104,7 @@ struct Inner {
     online: device::Online,
     handshakes: pace::Handshakes,
     glances: glance::Glances,
+    scans: channel_plan::Scans,
     /// Without it, the portal only shows routers.
     vault: Option<vault::Vault>,
     rolling_agent: Option<String>,
@@ -170,6 +172,7 @@ impl App {
             online: Default::default(),
             handshakes: Default::default(),
             glances: Default::default(),
+            scans: Default::default(),
             vault: (config.encryption_key.as_deref())
                 .map(|key| vault::Vault::new(key, config.old_encryption_key.as_deref()))
                 .transpose()?,

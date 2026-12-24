@@ -241,6 +241,14 @@ If Wi-Fi of the site is still not on the air after 12 minutes, the portal says s
 radar. The time starts with each connection, as a router connects anew with each config and after each start. Nothing goes back because of this: the router
 is fine, and someone may still be on another band.
 
+**A plan for a site** (`channel_plan.rs`): its routers look for other networks, never two at once, so that people can move to another one. What they
+find is only in memory, for a day. Then the server proposes channels, and an admin chooses for which radios to save them. The rest is as with any setting.
+
+- What counts is how strong the other networks are, not how busy, as few of them say so. Networks of the site count like those of neighbors, but may move too.
+- A radio only moves if that is clearly better, as it interrupts everyone. To a channel with radar, only if more than one strong network is in the way.
+- Widths stay. On 2.4 GHz, only 1, 6 and 11 are proposed. 120 to 128 never are, because the check for radar takes ten minutes there in Europe.
+- Radios that connect routers with each other stay, as they may not find each other again. So does one that could not listen.
+
 ### Replacing and moving a router
 
 A new router is approved first, as its report says what fits (`place.rs`). Then it gets the settings of the old one, and the router itself changes
@@ -479,8 +487,8 @@ no internet traffic of its own, so it shows what goes over its Wi-Fi, and only g
 
 - **Radios:** noise, signal of the clients, packets sent again and lost, and what the channel is used for. Interference is the time it is busy
   without the router or its clients. Not every driver can tell, so parts may be missing.
-- **Networks nearby:** only when an editor asks, and not stored. A scan takes one radio after the other off its channel again and again,
-  for up to 40 seconds. It runs beside everything else on the router, so a change never waits for it.
+- **Networks nearby:** only when an editor asks, and not stored. One router of a site at a time. A scan takes one radio after the other off its
+  channel again and again, for up to 40 seconds. It runs beside everything else on the router, so a change never waits for it.
 - **Clients:** signal, speed, loss and traffic of up to 64 per router, found by their address across all routers of a site. This also shows who was
   there and when, for 30 days, and who used the most in the last day. Traffic is that over Wi-Fi, no matter where it goes, as counting what
   passes the firewall would get in the way of offloading.

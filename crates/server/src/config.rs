@@ -11,8 +11,8 @@ use crate::review::{about_software, review, room_for_tailscale};
 use crate::telemetry::Subject;
 use crate::vault::Vault;
 use crate::{
-    App, blueprint, channels, connections, edits, firmware, history, import, ports, render,
-    rollout, telemetry, updates, window,
+    App, blueprint, channel_plan, channels, connections, edits, firmware, history, import, ports,
+    render, rollout, telemetry, updates, window,
 };
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
@@ -31,14 +31,14 @@ use std::time::Duration;
 use tokio::sync::oneshot;
 
 /// Since then, agents can look for other networks.
-const SCAN_PROTOCOL: i64 = 4;
+pub const SCAN_PROTOCOL: i64 = 4;
 /// Since then, they can restart the router and read its log.
 const RESTART_PROTOCOL: i64 = 6;
 /// For what a router does at once, unless it is busy with a report.
 pub const ANSWER_TIMEOUT: Duration = Duration::from_secs(15);
 /// The router takes up to 42 seconds, the portal waits for 50, and many reverse
 /// proxies for 60.
-const SCAN_TIMEOUT: Duration = Duration::from_secs(45);
+pub const SCAN_TIMEOUT: Duration = Duration::from_secs(45);
 
 pub fn routes() -> Router<App> {
     Router::new()
@@ -713,21 +713,28 @@ async fn scan(
     Extension(access): Extension<Access>,
     DeviceId(id): DeviceId,
 ) -> Result<Proto<Neighborhood>> {
-    // It interrupts the Wi-Fi.
-    let remember = Some((EventKind::Scanned, &*access.actor.name, ""));
-    let scan = ask(
-        &app,
-        id,
-        SCAN_PROTOCOL,
-        SCAN_TIMEOUT,
-        remember,
-        Event::ScanWifi,
-    )
-    .await?;
     let site: i64 = sqlx::query_scalar("SELECT site_id FROM device WHERE id = $1")
         .bind(id)
         .fetch_one(&app.0.db)
         .await?;
+    let turn = channel_plan::take_turn(&app, site)?;
+    let asking = app.clone();
+    // Goes on if whoever asked is gone, as the router does too.
+    let scan = tokio::spawn(async move {
+        let _turn = turn;
+        // It interrupts the Wi-Fi.
+        let remember = Some((EventKind::Scanned, &*access.actor.name, ""));
+        ask(
+            &asking,
+            id,
+            SCAN_PROTOCOL,
+            SCAN_TIMEOUT,
+            remember,
+            Event::ScanWifi,
+        )
+        .await
+    });
+    let scan = scan.await??;
     let routers: Vec<i64> = sqlx::query_scalar("SELECT id FROM device WHERE site_id = $1")
         .bind(site)
         .fetch_all(&app.0.db)

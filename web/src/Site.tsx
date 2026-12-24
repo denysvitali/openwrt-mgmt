@@ -62,6 +62,7 @@ import {
 import { type Act, Loading } from "./App";
 import { Archive } from "./Archived";
 import * as api from "./api";
+import { BANDS, Channels } from "./Channels";
 import { Months } from "./Daily";
 import { RouterList } from "./Devices";
 import { Guide, useGuide } from "./Guide";
@@ -86,11 +87,6 @@ import { useView } from "./view";
 import { Days, hoursOf, Time, WindowSection } from "./Window";
 import { Wiring } from "./Wiring";
 
-const BANDS = [
-  [Band.BAND_2G, "2.4 GHz"],
-  [Band.BAND_5G, "5 GHz"],
-  [Band.BAND_6G, "6 GHz"],
-] as const;
 const SECURITY = [
   [Security.WPA2_WPA3, "WPA2 and WPA3 (recommended)"],
   [Security.WPA3, "WPA3 only"],
@@ -204,6 +200,9 @@ export function Site({
         return (
           <>
             <WifiItems detail={detail} edit={edit} />
+            {routers.some((d) => d.approved) && (
+              <Channels site={id} devices={routers} act={act} />
+            )}
             {limited.length > 0 && (
               <Items
                 title="Paused and blocked devices"

@@ -14,6 +14,16 @@ pub enum Verdict {
     Forbidden(u32),
 }
 
+/// The band and the number of a channel.
+pub fn at(mhz: u32) -> (Band, u32) {
+    match mhz {
+        2484 => (Band::Band2g, 14),
+        ..3000 => (Band::Band2g, mhz.saturating_sub(2407) / 5),
+        3000..5925 => (Band::Band5g, mhz.saturating_sub(5000) / 5),
+        _ => (Band::Band6g, (mhz - 5925).saturating_sub(25) / 5),
+    }
+}
+
 /// What the router says about a radio, if that is about the country it is to have.
 pub fn known<'a>(router: &'a Report, radio: &str, country: &str) -> Option<&'a RadioChannels> {
     let mut all = router.radio_channels.iter();
@@ -34,7 +44,7 @@ pub fn judge(known: &RadioChannels, band: Band, channel: &str, width: u32) -> Op
 }
 
 /// All channels of 20 MHz that a wider one covers.
-fn used(band: Band, channel: u32, width: u32) -> Vec<u32> {
+pub fn used(band: Band, channel: u32, width: u32) -> Vec<u32> {
     let first = match (band, channel) {
         (Band::Band5g, 36..=64) => 36,
         (Band::Band5g, 100..=144) => 100,
@@ -54,7 +64,7 @@ pub fn width(mode: &str) -> u32 {
     width.parse().unwrap_or(20)
 }
 
-fn country<'a>(site: &'a SiteSettings, radio: &'a Section) -> &'a str {
+pub fn country<'a>(site: &'a SiteSettings, radio: &'a Section) -> &'a str {
     match site.country.as_str() {
         "" => scalar(radio, "country"),
         country => country,
@@ -148,6 +158,9 @@ mod tests {
         assert_eq!(used(Band::Band2g, 11, 40), [11]);
         assert_eq!(used(Band::Band5g, 157, 80), [149, 153, 157, 161]);
         assert_eq!(used(Band::Band6g, 37, 80), [33, 37, 41, 45]);
+        assert_eq!(at(2437), (Band::Band2g, 6));
+        assert_eq!(at(5500), (Band::Band5g, 100));
+        assert_eq!(at(5975), (Band::Band6g, 5));
         assert_eq!((width("HE80"), width("NOHT"), width("")), (80, 20, 20));
     }
 
