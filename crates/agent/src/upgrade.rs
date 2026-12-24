@@ -5,6 +5,10 @@
 //! refuses older ones, so the server can neither supply code nor bring back old
 //! holes. Another process does the work, because the agent gets restarted.
 //!
+//! The packages are compared with published checksums. These can be signed, which protects
+//! against someone who can change releases, but only counts once there are keys in
+//! `release-keys.txt`.
+//!
 //! In the state directory, both are there from before the installation until the
 //! new agent has reported:
 //!
@@ -18,6 +22,7 @@ use crate::system::free_storage;
 use openwrt_mgmt_proto::parse_version;
 use openwrt_mgmt_proto::v1::{UpgradeFailure, UpgradeStep};
 use ring::digest::{Context, SHA256};
+use ring::signature::{ED25519, UnparsedPublicKey};
 use std::error::Error;
 use std::fs::{self, File};
 use std::io::{self, Read};
@@ -39,6 +44,9 @@ const APPLY_TIMEOUT: Duration = Duration::from_secs(600);
 /// How long `UpgradeStep::Installing` takes at most, so that a process that died
 /// does not keep the router from getting its config.
 pub const HOLD_TIMEOUT: Duration = Duration::from_secs(1800);
+
+/// Those who may sign releases.
+const KEYS: &str = include_str!("release-keys.txt");
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -285,6 +293,13 @@ impl Source {
         fetch(&format!("{}/{dir}/{sums}", self.url), &list)?;
         let text = fs::read_to_string(&list)?;
         let _ = fs::remove_file(&list);
+        let keys = parse_keys(KEYS);
+        if !keys.is_empty() {
+            fetch(&format!("{}/{dir}/{sums}.sig", self.url), &list)?;
+            let signature = fs::read_to_string(&list)?;
+            let _ = fs::remove_file(&list);
+            verify(version, &text, &signature, &keys)?;
+        }
         let (hash, _) = text
             .lines()
             .find_map(|l| l.split_once("  ").filter(|(_, file)| *file == name))
@@ -332,6 +347,46 @@ impl Published {
             return Err(format!("{} arrived damaged", self.url).into());
         }
         Ok(())
+    }
+}
+
+/// The lines without comments. One that is no key fits no signature.
+fn parse_keys(text: &str) -> Vec<&str> {
+    let lines = text.lines().map(str::trim);
+    lines
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .collect()
+}
+
+fn from_hex(text: &str) -> Option<Vec<u8>> {
+    let digits = text.trim().as_bytes().chunks(2);
+    digits
+        .map(|pair| {
+            let pair = std::str::from_utf8(pair).ok().filter(|p| p.len() == 2)?;
+            u8::from_str_radix(pair, 16).ok()
+        })
+        .collect()
+}
+
+/// Whether one of the keys has signed the checksums of this version, as `mise-tasks/sign`
+/// does.
+fn verify(version: &str, sums: &str, signature: &str, keys: &[&str]) -> Result<()> {
+    let signature = from_hex(signature).unwrap_or_default();
+    let parts = [
+        b"openwrt-mgmt release v1",
+        version.as_bytes(),
+        sums.as_bytes(),
+    ];
+    let message = parts.join(&0);
+    let fits = |key: &&str| {
+        from_hex(key).is_some_and(|key| {
+            let key = UnparsedPublicKey::new(&ED25519, key);
+            key.verify(&message, &signature).is_ok()
+        })
+    };
+    match keys.iter().any(fits) {
+        true => Ok(()),
+        false => Err(format!("nobody we trust has signed {version}").into()),
     }
 }
 
@@ -476,6 +531,62 @@ mod tests {
         ] {
             assert!(parse_version(old) < parse_version(new), "{old} {new}");
         }
+    }
+
+    #[test]
+    fn the_keys_are_keys() {
+        for key in parse_keys(KEYS) {
+            assert_eq!(from_hex(key).map(|k| k.len()), Some(32), "{key}");
+            assert!(key.bytes().all(|b| !b.is_ascii_uppercase()), "{key}");
+        }
+    }
+
+    /// With what the workflows use, or routers would refuse everything one day.
+    #[test]
+    fn takes_what_the_script_signs() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = |name: &str| dir.path().join(name);
+        let script = |name: &str| {
+            let tasks = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mise-tasks");
+            Command::new(tasks.join(name))
+        };
+        let made = script("signing-key").arg(path("key")).output().unwrap();
+        assert!(made.status.success(), "{made:?}");
+        let key = String::from_utf8(made.stdout).unwrap();
+        let sums = "ab  openwrt-mgmt-agent-1.2.3-r1-x86_64.apk\n";
+        fs::write(path("sums"), sums).unwrap();
+        let sign = |key: &str| {
+            let mut sign = script("sign");
+            sign.arg("1.2.3").arg(path("sums")).env("SIGNING_KEY", key);
+            sign.output().unwrap().status.success()
+        };
+        if !parse_keys(KEYS).is_empty() {
+            // It would sign with no key that routers do not know.
+            assert!(!sign("") && !sign(&fs::read_to_string(path("key")).unwrap()));
+            return;
+        }
+        assert!(sign("") && !path("sums.sig").exists());
+        assert!(!sign("nonsense") && !path("sums.sig").exists());
+        assert!(sign(&fs::read_to_string(path("key")).unwrap()));
+
+        let signature = fs::read_to_string(path("sums.sig")).unwrap();
+        let other = "00".repeat(32);
+        let keys = [other.as_str(), key.trim()];
+        let is_good = |version, sums: &str, signature: &str, keys: &[&str]| {
+            verify(version, sums, signature, keys).is_ok()
+        };
+        assert!(is_good("1.2.3", sums, &signature, &keys));
+        assert!(!is_good("1.2.4", sums, &signature, &keys));
+        assert!(!is_good(
+            "1.2.3",
+            &sums.replace("ab", "ac"),
+            &signature,
+            &keys
+        ));
+        assert!(!is_good("1.2.3", sums, &signature, &keys[..1]));
+        assert!(!is_good("1.2.3", sums, &signature[2..], &keys));
+        assert!(!is_good("1.2.3", sums, "", &keys));
+        assert!(!is_good("1.2.3", sums, "é", &["é"]));
     }
 
     #[test]

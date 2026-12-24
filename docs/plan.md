@@ -279,6 +279,10 @@ whoever can publish releases of this repository can. The work is done by a copy 
 The restart would undo a config that is being tested. So the server keeps a new one until the update is done or has failed, but for half an hour at
 most.
 
+The list of checksums can be signed with Ed25519 (`mise-tasks/sign`), which covers the agent, its fallback and Tailscale, as all go through `Source::find`.
+The version is part of what is signed, so an old list cannot pass for a new one. The agent insists on that once it has keys in `release-keys.txt`. There
+are none yet, and the workflows refuse to publish something that routers with keys would not take. The README says how to turn it on.
+
 Unless an admin asks for it, one router goes first. The others follow once any router has sent a report with the new version, and stay if one had to go back.
 They also stay while a router that was told to update has not been seen since, no matter which version is next, as an outage and a dead router look
 the same. An admin can still update them one by one, or remove the router that is gone.
@@ -438,7 +442,7 @@ A compromised server can reconfigure every router, so limit what it can ask for:
 - Settings and revisions contain passwords and keys. They are encrypted like webhooks, with `ENCRYPTION_KEY` held outside the database, and the portal never gets the keys back, not even in diffs.
   The key can be changed while the server runs (`rekey.rs`), which knows every encrypted column.
 - Actions and images in CI are pinned by commit and digest, so nobody can change a build by moving a tag. Dependabot proposes new ones every month.
-- Agents get new versions from this repository's releases, not from the server. Signing the packages would also protect against someone with access to the releases.
+- Agents get new versions from this repository's releases, not from the server. Once their checksums have to be signed, access to the releases alone is not enough either.
 
 ## Phases
 

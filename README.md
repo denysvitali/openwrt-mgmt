@@ -41,6 +41,20 @@ Between releases, each commit on `main` that changes the agent becomes a rolling
 They are in the prerelease `rolling`, and the `main` image offers its own to sites that asked for it under "Agent updates".
 `mise run rolling` prints the version of a commit.
 
+### Signing releases
+
+Whoever can change the releases on GitHub gets root on all routers. To prevent that, releases can be signed with a key that routers know. It takes two
+steps, and **a release in between**, because a router that insists on signatures also needs them for the version it runs, to be able to go back.
+
+1. `mise run signing-key FILE` makes a key and prints its public half. Make two, and keep the second one offline, for when the first one is lost or
+   stolen. Put the content of the first file into a secret of the repository called `SIGNING_KEY`. Whoever can change the workflows can still use it,
+   so this protects against a stolen token or a changed release, not against someone who can push. From then on, all versions are signed, and routers do not care. Publish a release, and check that it has a `SHA256SUMS.sig`.
+2. After that, add both public halves to `crates/agent/src/release-keys.txt`. Each router insists on signatures once it has an agent with these.
+
+Never change the keys in the file and the secret at once: an agent only takes an update that is signed by a key it knows already. To replace one, add the
+new one, wait until all routers have that version, and only then sign with it. If a signature is missing or wrong, a router keeps its agent and says why.
+To sign by hand, use `SIGNING_KEY=$(cat FILE) mise run sign VERSION SHA256SUMS`. A mirror also needs the files that end in `.sig`.
+
 ## Logging in
 
 People log in with Google, or with [another provider](#other-providers). `ADMIN_PASSWORD` is ignored then. Without either, there is one

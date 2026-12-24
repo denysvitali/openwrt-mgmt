@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+#MISE description="Make a key to sign releases with, and print its public half"
+#USAGE arg "<file>" help="Where to put the private key. Keep it out of the repository."
+set -euo pipefail
+umask 077
+
+file=${usage_file:-$1}
+[[ ! -e $file ]] || { echo "$file is there already" >&2; exit 1; }
+openssl genpkey -algorithm ed25519 -out "$file"
+# The last 32 bytes are the key itself.
+openssl pkey -in "$file" -pubout -outform DER | tail -c 32 | od -An -v -tx1 | tr -d ' \n'
+echo

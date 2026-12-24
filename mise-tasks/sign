@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+#MISE description="Sign the checksums of a version with the private key in $SIGNING_KEY"
+#USAGE arg "<version>" help="Without a v"
+#USAGE arg "<file>" help="Its SHA256SUMS. The signature is next to it, with .sig at the end."
+# Does nothing without a key, as long as routers do not insist on signatures.
+set -euo pipefail
+umask 077
+
+version=${usage_version:-$1} file=${usage_file:-$2}
+keys=$(grep -E '^[0-9a-f]' "$(dirname "$0")/../crates/agent/src/release-keys.txt" || true)
+if [[ -z ${SIGNING_KEY:-} ]]; then
+  [[ -z $keys ]] || { echo "Routers would refuse this without a signature" >&2; exit 1; }
+  echo "Not signed, as there is no key"
+  exit
+fi
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+printf '%s\n' "$SIGNING_KEY" >"$tmp/key"
+public=$(openssl pkey -in "$tmp/key" -pubout -outform DER | tail -c 32 | od -An -v -tx1 | tr -d ' \n')
+if [[ -n $keys ]] && ! grep -qxF "$public" <<<"$keys"; then
+  echo "Routers do not know the key $public" >&2
+  exit 1
+fi
+# The version is part of it, so that nobody can pass off an old list as a new one. The agent
+# puts the same together in upgrade.rs.
+printf 'openwrt-mgmt release v1\0%s\0' "$version" | cat - "$file" >"$tmp/message"
+openssl pkeyutl -sign -rawin -inkey "$tmp/key" -in "$tmp/message" -out "$tmp/signature"
+umask 022
+od -An -v -tx1 "$tmp/signature" | tr -d ' \n' >"$file.sig"
+echo "Signed $version with $public"

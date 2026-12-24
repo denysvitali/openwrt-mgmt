@@ -50,7 +50,7 @@ What would make people choose this, in the order to build it.
 
 ## 8. Security of the server and the releases
 
-- [ ] **Sign releases** (M, agent). Package and checksum come from the same place, so whoever can write releases gets root on all routers. Ed25519 with `ring`, two keys in the agent, one of them offline. Publish signatures a release before the agent insists on them, also for Tailscale and the fallback.
+- [ ] **Insist on signed releases** (S, agent). Whoever can write releases gets root on all routers. All is there but the keys, which only the owner should make: "Signing releases" in the README. It takes a release between the two steps.
 - [ ] **Update `golang.org/x/net` in `tailscale/go.mod`** (S). The weekly audit finds GO-2026-7051 in it, so it is red. Changes the image on small routers: try it with `mise run tailscale mips`.
 - [ ] **Roles per site** (L). Once someone needs it, as it touches what keeps orgs apart.
 

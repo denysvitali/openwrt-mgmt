@@ -1,0 +1,3 @@
+# Public keys, one per line in hex. A signature by one of them is enough. Without any,
+# the agent does not look for signatures. See "Signing releases" in the README before
+# adding the first: from then on, routers only take what is signed.
