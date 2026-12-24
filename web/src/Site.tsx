@@ -511,6 +511,7 @@ export function NetworkItems({ detail, ofBlueprint, edit }: ItemsProps) {
           item: create(NetworkSchema, {
             vlan: nextVlan,
             address: `10.0.${nextVlan % 256}.1/24`,
+            ipv6: true,
           }),
         })
       }
@@ -524,6 +525,7 @@ export function NetworkItems({ detail, ofBlueprint, edit }: ItemsProps) {
           title: ofBlueprint ? "Gateway, or the next free" : "Gateway",
           cell: (n) => n.address,
         },
+        { title: "IPv6", cell: (n) => (n.ipv6 ? "On" : "Off") },
         {
           title: "Wi-Fi",
           cell: (n) =>
@@ -1029,6 +1031,13 @@ function NetworkForm({
         max={4094}
         value={network.vlan || ""}
         onChange={(e) => set({ vlan: Number(e.target.value) })}
+      />
+      <Switch
+        labelPosition="left"
+        label="IPv6"
+        description="Next to IPv4. It only reaches the internet if the provider gives the router more than one IPv6 network, as the LAN comes first."
+        checked={network.ipv6}
+        onChange={(e) => set({ ipv6: e.target.checked })}
       />
       <Switch
         labelPosition="left"

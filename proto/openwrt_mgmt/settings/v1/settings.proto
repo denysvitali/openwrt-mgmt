@@ -81,6 +81,9 @@ message Network {
   // Networks from before this was a choice have it.
   bool without_internet = 20;
   bool reached_from_lan = 21;
+  // Next to IPv4, from what the provider gives the router. Networks from before
+  // this was a choice do not have it.
+  bool ipv6 = 30;
 }
 
 message Reservation {

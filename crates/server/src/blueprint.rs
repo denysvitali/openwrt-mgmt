@@ -82,7 +82,8 @@ shared!(
         vlan: "VLAN",
         without_internet: "internet access",
         reaches_lan: "access to the LAN",
-        reached_from_lan: "access from the LAN"
+        reached_from_lan: "access from the LAN",
+        ipv6: "IPv6"
     ],
     // Sites may be connected, so each has addresses of its own.
     except [id, address]

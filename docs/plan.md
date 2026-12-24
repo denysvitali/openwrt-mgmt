@@ -126,6 +126,10 @@ with a certificate, LuCI could take it away from that program at the next boot.
 Each extra network says whether it reaches the internet, whether it reaches the LAN and whether the LAN reaches it, in a firewall zone of its
 own. Networks do not reach each other. One that the router had already keeps the firewall it has.
 
+With IPv6, a network gets a `/64` of what the provider gives the router. There is no DHCPv6: devices choose their addresses, and the firewall
+only lets them look for the router. There is no NAT, so nothing but the zone keeps guests out of the LAN, which the VM test tries. OpenWrt gives the
+largest networks their part first and then goes by name, so the LAN is not affected unless it is as small and comes after `mg`. The review warns then.
+
 Real routers do not look like the default config. The LAN may have another name, or be one of several VLANs on one bridge. So an admin says which
 of a router's networks is the LAN of the site, and which it has already of the others. The server never guesses: until that is clear,
 nothing can be applied, because Wi-Fi in a network that does not exist is on the air and leads nowhere. It looks at the config and not

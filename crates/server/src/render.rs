@@ -411,20 +411,25 @@ fn add_network(out: &mut Output, network: &Network, own: &Own) -> Result<()> {
     }
     options.push(("proto", one("static")));
     options.push(("ipaddr", many([&network.address])));
+    if network.ipv6 {
+        // The LAN chooses first, as its part is larger or its name comes earlier.
+        options.push(("ip6assign", one(64)));
+    }
     out.add("network", "interface", interface.clone(), options);
 
     let size = 1u32 << (32 - subnet.prefix);
-    out.add(
-        "dhcp",
-        "dhcp",
-        interface.clone(),
-        [
-            ("interface", one(&interface)),
-            ("start", one(size * 2 / 5)),
-            ("limit", one(size / 2)),
-            ("leasetime", one("12h")),
-        ],
-    );
+    let mut options = vec![
+        ("interface", one(&interface)),
+        ("start", one(size * 2 / 5)),
+        ("limit", one(size / 2)),
+        ("leasetime", one("12h")),
+    ];
+    if network.ipv6 {
+        // Devices choose their addresses themselves, so there is no DHCPv6 to ask.
+        options.push(("ra", one("server")));
+        options.push(("ra_flags", many(["none"])));
+    }
+    out.add("dhcp", "dhcp", interface.clone(), options);
 
     let policy = if network.reaches_lan {
         "ACCEPT"
@@ -473,6 +478,27 @@ fn add_network(out: &mut Output, network: &Network, own: &Own) -> Result<()> {
                 ("src", one(&interface)),
                 ("proto", proto),
                 ("dest_port", one(port)),
+                ("target", one("ACCEPT")),
+            ],
+        );
+    }
+    if network.ipv6 {
+        // How devices find the router. The firewall does not let this in by itself.
+        let types = [
+            "router-solicitation",
+            "neighbour-solicitation",
+            "neighbour-advertisement",
+        ];
+        out.add(
+            "firewall",
+            "rule",
+            format!("mgi{id}"),
+            [
+                ("name", one(format!("{interface} IPv6"))),
+                ("src", one(&interface)),
+                ("proto", many(["icmp"])),
+                ("icmp_type", many(types)),
+                ("family", one("ipv6")),
                 ("target", one("ACCEPT")),
             ],
         );
@@ -1326,6 +1352,36 @@ mod tests {
         assert_eq!(
             all,
             [way("mg1", "wan"), way("lan", "mg1"), way("mg1", "lan")]
+        );
+    }
+
+    #[test]
+    fn a_network_with_ipv6_only_lets_devices_find_the_router() {
+        let lines = |change: &dyn Fn(&mut Network)| {
+            let old = site();
+            let mut new = old.clone();
+            new.networks[0].ipv6 = true;
+            change(&mut new.networks[0]);
+            let render = |site| render(site, &Default::default(), &router(), &[], 1).unwrap();
+            let changes = diff(&config(&render(&old)), &config(&render(&new)));
+            assert!(changes.iter().all(|(added, _)| *added), "{changes:?}");
+            changes.into_iter().map(|(_, l)| l).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            lines(&|_| {}),
+            [
+                "dhcp.mg1.ra='server'",
+                "dhcp.mg1.ra_flags='none'",
+                "firewall.mgi1=rule",
+                "firewall.mgi1.family='ipv6'",
+                "firewall.mgi1.icmp_type='router-solicitation' 'neighbour-solicitation' \
+                 'neighbour-advertisement'",
+                "firewall.mgi1.name='mg1 IPv6'",
+                "firewall.mgi1.proto='icmp'",
+                "firewall.mgi1.src='mg1'",
+                "firewall.mgi1.target='ACCEPT'",
+                "network.mg1.ip6assign='64'",
+            ]
         );
     }
 

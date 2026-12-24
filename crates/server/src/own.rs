@@ -28,7 +28,7 @@ pub fn from_site(name: &str) -> Option<(&str, u32)> {
     let kind = &rest[..rest.len() - id.len()];
     let id = match kind {
         "w" => id.split('_').next()?,
-        "" | "b" | "z" | "f" | "l" | "r" | "d" | "e" | "h" => id,
+        "" | "b" | "z" | "f" | "l" | "r" | "d" | "e" | "i" | "h" => id,
         _ => return None,
     };
     let digits = id.bytes().all(|b| b.is_ascii_digit());

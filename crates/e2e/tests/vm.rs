@@ -108,6 +108,7 @@ fn router_survives_bad_config_and_power_loss() {
     vm.ok("! nft list chain inet fw4 forward_mg1 | grep accept_to_lan");
     vm.eventually("grep -r 'dhcp-range=.*10.0.20.102,10.0.20.229' /var/etc/");
     vm.eventually("grep -r 'dhcp-host=02:00:00:aa:bb:cc,192.168.1.20,tv' /var/etc/");
+    keeps_guests_out_over_ipv6(&mut vm);
     // The router's own network did not notice.
     vm.ok("ifstatus lan | grep '\"up\": true'");
     // Without asking for it, LuCI insists on HTTPS.
@@ -445,6 +446,7 @@ fn guest_network(router: &Report) -> Vec<Package> {
             name: "Guests".into(),
             vlan: 20,
             address: "10.0.20.1/24".into(),
+            ipv6: true,
             ..Default::default()
         }],
         reservations: vec![Reservation {
@@ -457,6 +459,40 @@ fn guest_network(router: &Report) -> Vec<Package> {
     };
     let site = render::check_site(site, &Default::default()).unwrap();
     render::render(&site, &Default::default(), router, &[], 1).unwrap()
+}
+
+/// Only the firewall zone is between guests and the LAN, as there is no NAT.
+/// Both are played by a network namespace on a port of the bridge.
+fn keeps_guests_out_over_ipv6(vm: &mut Vm) {
+    vm.eventually("apk update && apk add ip-full kmod-veth");
+    let of = "scope global | grep -o 'inet6 f[^/ ]*' | head -n 1 | cut -d ' ' -f 2";
+    for (name, bridge) in [("guest", "br-mg1"), ("home", "br-lan")] {
+        vm.ok(&format!(
+            "ip netns add {name} && ip link add {name}0 type veth peer name eth0 netns {name} \
+             && ip link set {name}0 master {bridge} up && ip -n {name} link set eth0 up"
+        ));
+        // From the router, which only answers if its firewall lets them ask.
+        vm.eventually(&format!("ip -n {name} -6 addr show dev eth0 {of} | grep :"));
+        // Someone who wants to get in does not wait to be told the way.
+        vm.ok(&format!(
+            "gate=$(ip -6 addr show dev {bridge} {of}) \
+             && ip -n {name} -6 route add default via $gate dev eth0"
+        ));
+    }
+    vm.ok(&format!("home=$(ip -n home -6 addr show dev eth0 {of})"));
+    vm.ok(&format!("lan=$(ip -6 addr show dev br-lan {of})"));
+    let guest = "ip netns exec guest";
+    let ping = format!("{guest} ping6 -c 3 -w 10 $home");
+    vm.eventually("ping6 -c 1 -w 5 $home");
+    vm.eventually(&format!(
+        "{guest} nslookup -type=a localhost $(ip -6 addr show dev br-mg1 {of}) | grep localhost"
+    ));
+    vm.ok(&format!("! {ping}"));
+    vm.ok(&format!("! {guest} wget -T 5 -qO - http://[$lan]/"));
+    // It is the firewall that stops them, and not a mistake in this test.
+    vm.ok("nft insert rule inet fw4 forward iifname br-mg1 accept");
+    vm.ok(&ping);
+    vm.ok("fw4 -q reload && ip netns del guest && ip netns del home");
 }
 
 /// Adds a guest network and optionally cuts the uplink.

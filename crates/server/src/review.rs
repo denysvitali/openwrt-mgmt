@@ -365,7 +365,7 @@ impl<'a> Reviewer<'a> {
     }
 
     fn networks(&mut self) {
-        for id in self.ids(&["", "b", "z", "f", "l", "r", "d", "e"]) {
+        for id in self.ids(&["", "b", "z", "f", "l", "r", "d", "e", "i"]) {
             let find = |sections: &Sections<'a>, package, kind: &str| {
                 let name = format!("mg{kind}{id}");
                 let mut sections = sections.iter();
@@ -376,21 +376,23 @@ impl<'a> Reviewer<'a> {
                 let bridge = find(sections, "network", "b");
                 let port = bridge.map_or("", |b| scalar(b, "ports"));
                 let vlan = port.rsplit('.').next().unwrap_or_default();
-                let address = find(sections, "network", "").map_or("", |s| scalar(s, "ipaddr"));
+                let interface = find(sections, "network", "");
+                let address = interface.map_or("", |s| scalar(s, "ipaddr"));
+                let ipv6 = interface.is_some_and(|s| is_set(s, "ip6assign"));
                 let ways = ["f", "l", "r"].map(|way| find(sections, "firewall", way).is_some());
-                bridge.map(|_| (vlan, address, ways))
+                bridge.map(|_| (vlan, address, ways, ipv6))
             };
             let known = self.site.networks.iter().find(|n| n.id == id);
             let (old, new) = (facts(&self.old), facts(&self.new));
             let line = match (old, new) {
-                (None, Some((vlan, address, [internet, _, from_lan]))) => {
+                (None, Some((vlan, address, [internet, _, from_lan], ipv6))) => {
                     let name = known.map_or("", |n| &n.name);
                     let address = match address {
                         "" => String::new(),
                         address => format!(" with the address {address}"),
                     };
                     // There is a warning if it reaches the LAN.
-                    let mut ways = String::new();
+                    let mut ways = String::from(if ipv6 { " and IPv6" } else { "" });
                     if !address.is_empty() && !internet {
                         ways += ", without access to the internet";
                     }
@@ -424,6 +426,9 @@ impl<'a> Reviewer<'a> {
                                 parts.push(format!("{not}access {way}"));
                             }
                         }
+                        if old.3 != new.3 {
+                            parts.push(if new.3 { "IPv6" } else { "no IPv6" }.into());
+                        }
                     }
                     match parts.is_empty() {
                         true => format!("Updates the network {name}"),
@@ -433,6 +438,28 @@ impl<'a> Reviewer<'a> {
                 (None, None) => continue,
             };
             self.say(line);
+            if new.is_some_and(|n| n.3) && !old.is_some_and(|o| o.3) {
+                self.prefixes(&format!("mg{id}"));
+            }
+        }
+    }
+
+    /// OpenWrt hands out the prefix of the provider by size, and then by name. If
+    /// there is only one, a new network could get what one of the router had.
+    fn prefixes(&mut self, new: &str) {
+        let later = self.own.interfaces().filter(|s| {
+            scalar(s, "ip6assign") == "64" && !is_set(s, "ip6hint") && s.name.as_str() > new
+        });
+        let later: Vec<_> = later.map(|s| self.network_name(&s.name)).collect();
+        for name in later {
+            let line = format!(
+                "The IPv6 addresses of {name} change, and if the provider only gives out one \
+                 network, {name} has none anymore. To keep them, choose 60 as the size of its \
+                 IPv6 network, under Network."
+            );
+            if !self.out.warnings.contains(&line) {
+                self.warn(line);
+            }
         }
     }
 
@@ -1468,6 +1495,33 @@ mod tests {
             of(&site, &device, &router, &closed).summary,
             ["Changes the network Visitors: access to the internet, no access from the LAN"]
         );
+    }
+
+    #[test]
+    fn says_what_ipv6_means() {
+        let router = defaults();
+        let mut site = site();
+        let mut device = DeviceSettings::default();
+        let before = wanted(&site, &device, &router, &NEW);
+        site.networks[0].ipv6 = true;
+        let review = of(&site, &device, &router, &before);
+        assert_eq!(review.summary, ["Changes the network Visitors: IPv6"]);
+        assert!(review.warnings.is_empty(), "{:?}", review.warnings);
+
+        // OpenWrt goes by name if the size is the same.
+        let option = [("proto", "static"), ("ip6assign", "64")];
+        let mut office = edit(Action::Add, ("network", "interface"), "office", &option);
+        device.edits.push(office.clone());
+        let warnings = of(&site, &device, &router, &before).warnings;
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.contains("IPv6 addresses of office change")),
+            "{warnings:?}"
+        );
+        office.name = "attic".into();
+        device.edits = vec![office];
+        assert!(of(&site, &device, &router, &before).warnings.is_empty());
     }
 
     #[test]

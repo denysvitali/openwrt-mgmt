@@ -24,7 +24,6 @@ What would make people choose this, in the order to build it.
 ## 4. Networks and security of the routers
 
 - [ ] **LuCI without a warning in the browser** (M, agent). Each router has a certificate of its own, which no browser knows. One authority per org that signs them, and that admins install once. It must only be good for private addresses and names, as whoever has its key can pose as any of them.
-- [ ] **IPv6 for the networks of a site** (M). They only have IPv4. Off for existing ones. Test guest to LAN over IPv6, as nothing but the zone protects it.
 - [ ] **Filter ads and malware per network** (M). Choose a DNS service or an own one such as a Pi-hole, optionally also for devices that bring their own. No lists on the router, they need memory.
 - [ ] **Pause a device, and rules by time** (M, second half needs the agent). As firewall rules, so it works for cables too.
 - [ ] **A port for a network of the site** (L). "Port 3 is for the camera." Never the uplink, never the last port of the LAN, and warn if a managed router is behind it.
