@@ -43,7 +43,6 @@ What would make people choose this, in the order to build it.
 
 ## 9. Engineering
 
-- [ ] **A simulated fleet** (M). Nobody knows how many routers one server carries. 500 routers, a restart, the slowest confirmation, month charts. On demand, not before releases.
 - [ ] **Test going back to the previous server** (S). Old, new, old on one database in CI, once a release is out that starts after newer migrations (0.5.0 does not).
 
 ## Decisions for the owner

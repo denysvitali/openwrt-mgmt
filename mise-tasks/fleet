@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+#MISE description="Simulate a fleet, and print how much one server carries"
+#MISE depends=["web"]
+# Takes some minutes, and needs a Postgres in DATABASE_URL like the tests. ROUTERS is 500 without it.
+set -euo pipefail
+
+cd "$MISE_PROJECT_ROOT"
+cargo test --release --locked -p openwrt-mgmt-server --test fleet -- --ignored --nocapture

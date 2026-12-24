@@ -23,6 +23,7 @@ mise run agent build x86_64 # or mips, mipsel, aarch64, armv7
 mise run tailscale x86_64   # the small Tailscale for routers without room for OpenWrt's package, needs Docker
 mise run image              # build the server image and check that it starts, needs Docker
 mise run audit              # look for known holes in what we use, also done every week
+mise run fleet              # how much one server carries, with 500 simulated routers, needs Postgres like the tests
 mise run e2e                # OpenWrt in QEMU: upgrade the last release and OpenWrt, lose WAN, lose power, recover
 ```
 
@@ -98,7 +99,7 @@ right to make changes:
 
 ```sh
 curl -H "Authorization: Bearer owm_..." -H "Accept: application/json" https://mgmt.example.com/api/overview
-curl -H "Authorization: Bearer owm_..." -H "Content-Type: application/json" -d '{"name": "Office"}' https://mgmt.example.com/api/sites
+curl -H "Authorization: Bearer owm_..." -H "Accept: application/json" -H "Content-Type: application/json" -d '{"name": "Office"}' https://mgmt.example.com/api/sites
 ```
 
 The second one answers with the new site and its `id`. If something is refused, the status is 4xx and the body says why. For an image of OpenWrt that has the

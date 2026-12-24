@@ -503,6 +503,26 @@ also works on an emulated big-endian MIPS with 128 MB of RAM and 8 MB of JFFS2, 
 - Transaction: fault injection at every step, in CI against an OpenWrt VM.
 - Wi-Fi: simulated radios on the VM show what the tools print. Drivers need real hardware.
 
+## How much one server carries
+
+`mise run fleet` starts the real server and 500 simulated routers of one org, in 50 sites. It takes four minutes and is no part of a release. Measured
+2026-12-24 on 16 shared cores, with everything on one machine, a local Postgres 15 that does not wait for its disk, and 240 measurements per router and
+minute. So a real database is slower, but there is much room:
+
+| | median | slowest |
+|---|---|---|
+| All connect at once | 0.2 s | 1.2 s |
+| All are back after the server was away for 3 s | 4.5 s | 4.8 s |
+| Confirming a config that 499 routers test at once. They wait for 120 s | 0.2 s | 0.3 s |
+| Applying a change to all, until it is queued | 0.3 s | |
+| The overview, which an open portal asks for every few seconds | 0.09 s | 0.1 s |
+| The same if every site has to be planned again | 0.2 s | |
+| Chart of a month for one router | 4.8 s | 5.3 s |
+
+A quiet minute takes 2% of one core and 190 MiB of memory for the server, and adds 1.5 MiB to the database. That is about 130 MB per router in 30 days, more than
+real routers with fewer interfaces need. So the disk is what fills up first. The charts of a month are the slowest by far, and were twice as slow before this was
+measured. If they matter one day, hourly averages would help.
+
 ## Open questions
 
 - Router models, flash and RAM. Decides the test hardware and whether the size budget is tight enough.

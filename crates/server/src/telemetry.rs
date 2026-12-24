@@ -446,12 +446,16 @@ pub async fn query(
         "WITH wanted AS MATERIALIZED (
              SELECT id, device_id, name, attributes, counter FROM series WHERE {wanted}),
          point AS (
-             SELECT u.id, floor(extract(epoch FROM at) / $5)::bigint * $5 AS at,
-                 avg(u.value)::float8 AS average, max(u.value)::float8 AS highest
-             FROM {table}, unnest(series, value) AS u (id, value)
-             WHERE device_id = ANY (ARRAY(SELECT DISTINCT device_id FROM wanted))
-                 AND at > now() - make_interval(hours => $4::int)
-                 AND u.id = ANY (ARRAY(SELECT id FROM wanted))
+             SELECT u.id, at, avg(u.value)::float8 AS average, max(u.value)::float8 AS highest
+             -- A month has millions of values. The offset keeps Postgres from working out
+             -- the step for each of them, and looking for each in a list would take longer
+             -- than all the rest.
+             FROM (SELECT floor(extract(epoch FROM at) / $5)::bigint * $5 AS at, series, value
+                 FROM {table}
+                 WHERE device_id = ANY (ARRAY(SELECT DISTINCT device_id FROM wanted))
+                     AND at > now() - make_interval(hours => $4::int) OFFSET 0) sample
+             CROSS JOIN unnest(series, value) AS u (id, value)
+             JOIN wanted ON wanted.id = u.id
              GROUP BY 1, 2)
          SELECT wanted.*, at, highest, CASE WHEN counter THEN highest ELSE average END AS value
          FROM point JOIN wanted ON wanted.id = point.id
