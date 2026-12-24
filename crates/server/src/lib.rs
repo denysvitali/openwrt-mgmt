@@ -43,8 +43,8 @@ mod updates;
 mod vault;
 mod webhook;
 mod window;
-mod wiring;
 mod wireguard;
+mod wiring;
 
 use axum::Router;
 use axum::http::Uri;

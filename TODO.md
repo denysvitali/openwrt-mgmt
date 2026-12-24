@@ -40,10 +40,6 @@ What would make people choose this, in the order to build it.
 
 - [ ] **Test going back to the previous server** (S). Old, new, old on one database in CI, once a release is out that starts after newer migrations (0.5.0 does not).
 
-## Decisions for the owner
-
-- **B. May the server have more installed than Tailscale?** Recommended: only a fixed list inside the agent, starting with SQM. Without it, SQM and WireGuard are off the table.
-
 ## Left out on purpose
 
 - A remote shell, or a tunnel to LuCI: a compromised server would be root everywhere.

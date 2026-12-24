@@ -11,7 +11,6 @@ use crate::events::{self, About};
 use crate::own::Own;
 use crate::vault::Vault;
 use crate::{awaited, edits, firmware, render, rollout, updates, window};
-use openwrt_mgmt_proto::Message;
 use openwrt_mgmt_proto::portal::EventKind;
 use openwrt_mgmt_proto::settings::{DeviceSettings, SiteSettings};
 use openwrt_mgmt_proto::v1::{Apply, Confirm, Report, Status, server_message::Body};

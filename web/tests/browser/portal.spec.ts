@@ -36,6 +36,7 @@ const PAGES = [
   ["routers/10/firewall", "gateway"],
   ["routers/10/dhcp", "gateway"],
   ["routers/10/tailscale", "gateway"],
+  ["routers/10/wireguard", "gateway"],
   ["routers/10/system", "gateway"],
   ["routers/10/history", "gateway"],
 ] as const;

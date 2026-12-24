@@ -217,6 +217,13 @@ export async function serve(page: Page): Promise<State> {
     if (on("GET", /metrics\/\d+$/)) return answer(P.MetricsSchema, {});
     if (on("GET", /outages\/\d+$/)) return answer(P.OutagesSchema, {});
     if (on("GET", /^events$|\/events$/)) return answer(P.EventsSchema, {});
+    if (on("GET", /\/daily$/))
+      return answer(P.DailySchema, {
+        days: [
+          { day: "2026-12-01", receivedBytes: 5000000000n, sentBytes: 9n },
+        ],
+      });
+    if (on("GET", /^tokens$/)) return answer(P.TokensSchema, {});
     if (on("GET", /^members$/)) return answer(P.MembersSchema, {});
     if (on("GET", /^keys$/)) return answer(P.ApiKeysSchema, {});
     if (on("GET", /^webhook$/)) return answer(P.WebhookSchema, {});
