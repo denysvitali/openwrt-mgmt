@@ -3,12 +3,13 @@
 
 use crate::auth::Access;
 use crate::exposure::Firewall;
-use crate::{App, awaited, firmware, fleet, glance, rollout, updates};
+use crate::{App, awaited, cables, firmware, fleet, glance, rollout, updates};
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::get;
 use axum::{Extension, Router};
 use openwrt_mgmt_proto::portal::AgentUpdate;
+use openwrt_mgmt_proto::v1::System;
 use std::fmt::Write;
 
 pub fn routes(app: App) -> Router {
@@ -40,6 +41,7 @@ async fn metrics(app: &App, org: Option<i64>) -> Result<String, StatusCode> {
     let orgs = sqlx::query_scalar(orgs).bind(org).fetch_all(&app.0.db);
     let orgs: Vec<i64> = orgs.await.map_err(failed)?;
     let silent = glance::silent_wifi(app, orgs).await.map_err(failed)?;
+    let cables = cables::best(&app.0.db, org).await.map_err(failed)?;
     let mut out = String::new();
     let mut gauge = |name: &str, help: &str, value: &dyn Fn(&fleet::Known) -> Option<f64>| {
         let _ = writeln!(out, "# HELP {name} {help}\n# TYPE {name} gauge");
@@ -136,6 +138,35 @@ async fn metrics(app: &App, org: Option<i64>) -> Result<String, StatusCode> {
         "Memory left for programs.",
         &|p| summary(p).map(|s| s.memory_total - s.memory_used),
     );
+    let system = |known: &fleet::Known| app.0.online.system(known.device.id);
+    gauge(
+        "openwrt_mgmt_router_memory_available_ratio",
+        "Memory left for programs, from 0 to 1.",
+        &|p| {
+            summary(p)
+                .filter(|s| s.memory_total > 0.0)
+                .map(|s| 1.0 - s.memory_used / s.memory_total)
+        },
+    );
+    gauge(
+        "openwrt_mgmt_router_storage_available_bytes",
+        "Left for settings and packages.",
+        &|p| {
+            system(p)
+                .filter(|s| s.storage_total > 0)
+                .map(|s| s.storage_available as f64)
+        },
+    );
+    gauge(
+        "openwrt_mgmt_router_connections_ratio",
+        "How full the table of connections is, from 0 to 1.",
+        &|p| connections(&system(p)?),
+    );
+    gauge(
+        "openwrt_mgmt_router_cable_slower",
+        "Its cable towards the internet was faster within the last days.",
+        &|p| yes(cables::slow(&report(p)?, cables.get(&p.device.id)).is_some()),
+    );
     gauge(
         "openwrt_mgmt_router_wifi_clients",
         "Devices on Wi-Fi.",
@@ -162,6 +193,12 @@ async fn metrics(app: &App, org: Option<i64>) -> Result<String, StatusCode> {
         &|p| summary(p)?.channel_use,
     );
     Ok(out)
+}
+
+/// How full the table of connections is. Without room in it, new ones do not work.
+pub fn connections(system: &System) -> Option<f64> {
+    let max = f64::from(system.max_connections);
+    (max > 0.0).then(|| f64::from(system.connections) / max)
 }
 
 fn escape(text: &str) -> String {

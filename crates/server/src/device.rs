@@ -3,14 +3,14 @@
 use crate::events::{self, About};
 use crate::pace::Pace;
 use crate::silent::OnAir;
-use crate::{App, awaited, firmware, fleet, outages, random, telemetry, updates};
+use crate::{App, awaited, cables, firmware, fleet, outages, random, telemetry, updates};
 use axum::extract::State;
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade, close_code};
 use axum::response::Response;
 use openwrt_mgmt_proto::portal::{EventKind, Summary};
 use openwrt_mgmt_proto::v1::{
     AgentMessage, Challenge, DisconnectClient, Hello, ReadLog, ReadWifi, Report, Restart, ScanWifi,
-    Section, ServerMessage, Status, SystemLog, UpgradeStep, Welcome, WifiScan, WifiSecrets,
+    Section, ServerMessage, Status, System, SystemLog, UpgradeStep, Welcome, WifiScan, WifiSecrets,
     agent_message, option::Value, server_message,
 };
 use openwrt_mgmt_proto::{Message as _, policy, signed_content};
@@ -132,6 +132,11 @@ impl Online {
     pub fn report(&self, device: i64) -> Option<Report> {
         let connections = self.connections.lock().unwrap();
         connections.get(&device)?.report.clone()
+    }
+
+    pub fn system(&self, device: i64) -> Option<System> {
+        let connections = self.connections.lock().unwrap();
+        connections.get(&device)?.report.as_ref()?.system.clone()
     }
 
     /// What was on the air since it connected.
@@ -403,6 +408,7 @@ async fn store_report(app: &App, device: i64, agent: &str, report: Report) -> Re
     .execute(&app.0.db)
     .await?;
     awaited::seen(&app.0.db, device, &report).await?;
+    cables::seen(&app.0.db, device, &report).await?;
     app.0.online.set_report(device, report);
     Ok(())
 }

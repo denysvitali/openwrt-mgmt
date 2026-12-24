@@ -57,6 +57,38 @@ impl Collector {
             let state = vec![("system.memory.state", "used".to_string())];
             out.gauge("system.memory.usage", "By", [(state, total - available)]);
         }
+        let system = report.system.clone().unwrap_or_default();
+        if system.max_connections > 0 {
+            let points = |value: u32| [(vec![], f64::from(value))];
+            let (used, limit) = (system.connections, system.max_connections);
+            out.gauge(
+                "system.network.connection.count",
+                "{connection}",
+                points(used),
+            );
+            out.gauge(
+                "system.network.connection.limit",
+                "{connection}",
+                points(limit),
+            );
+        }
+        if system.storage_total > 0 {
+            let used = (system.storage_total).saturating_sub(system.storage_available);
+            let points = |value: u64| [(vec![], value as f64)];
+            out.gauge("system.filesystem.usage", "By", points(used));
+            out.gauge(
+                "system.filesystem.limit",
+                "By",
+                points(system.storage_total),
+            );
+        }
+        // Without a cable, there is nothing. That is a gap in the chart.
+        let cables = report.devices.iter().filter(|d| d.carrier && d.speed > 0);
+        let cables = cables.take(MAX_INTERFACES).map(|d| {
+            let port = vec![("network.interface.name", d.name.clone())];
+            (port, f64::from(d.speed) * 1e6 / 8.0)
+        });
+        out.gauge("hw.network.bandwidth.limit", "By/s", cables);
         let sensors = temperatures(Path::new("/sys/class")).into_iter();
         out.gauge(
             "hw.temperature",

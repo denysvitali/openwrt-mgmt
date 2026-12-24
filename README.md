@@ -141,7 +141,8 @@ Tailscale off again.
 ## Notifications
 
 Under Settings, an admin of an organization can choose where to send messages: a topic of ntfy, a channel in Slack or Discord, or any program that
-takes JSON. There is one when a router is offline for 10 minutes, hot or losing packets, or when a change or an agent update failed or needs
+takes JSON. There is one when a router is offline for 10 minutes, hot or losing packets, when its memory, storage or
+table of connections is almost full, when its cable to the internet got slower, or when a change or an agent update failed or needs
 a decision, and another one when that is over. If several routers of a site have the same problem, it is one message.
 Nobody can tell you like this that the server itself is down.
 
@@ -154,7 +155,7 @@ Nobody can tell you like this that the server itself is down.
 ## Alerts
 
 For Prometheus, set `METRICS_LISTEN` to get metrics. They need no login, so do not expose that address. If you use the Prometheus Operator, the Helm
-chart brings alerts for routers that are offline, hot or losing packets, changes and updates that failed, changes that wait for a
+chart brings alerts for routers that are offline, hot, almost full, losing packets or on a cable that got slower, changes and updates that failed, changes that wait for a
 decision, routers that did not come back after an update, and Wi-Fi that nobody came back to after a change.
 `openwrt_mgmt_router_open_to_internet` counts what a router's firewall lets in, if you want to notice new port forwards:
 

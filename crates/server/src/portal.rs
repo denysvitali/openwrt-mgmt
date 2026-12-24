@@ -7,7 +7,7 @@ use crate::fleet;
 use crate::glance::{self, Glance};
 use crate::http::{self, Body, Proto, Result, refuse};
 use crate::{
-    App, awaited, blueprint, clients, config, firmware, hex, metrics, oidc, orgs, outages, place,
+    App, awaited, blueprint, cables, clients, config, firmware, hex, metrics, oidc, orgs, outages, place,
     random, rollout, silent, updates, webhook,
 };
 use axum::Extension;
@@ -220,6 +220,7 @@ async fn overview(
     let mut returned = awaited::returned(&app.0.db, Some(access.org)).await?;
     let mut upgrades = firmware::open(&app, Some(access.org)).await?;
     let mut rollouts = rollout::open(&app, Some(access.org)).await?;
+    let cables = cables::best(&app.0.db, Some(access.org)).await?;
     let mut device = |row: DeviceRow| {
         let glance = sights.get(&row.id);
         let (config, config_message) = glance.map(|g| g.state.clone()).unwrap_or_default();
@@ -247,6 +248,7 @@ async fn overview(
             openwrt_upgrade: upgrade.version,
             openwrt_silent: upgrade.silent,
             silent_wifi: glance.map_or_else(Vec::new, |g| silent::names(&app, row.id, &g.wifi)),
+            slow_cable: (report.as_ref()).and_then(|r| cables::slow(r, cables.get(&row.id))),
             local_changes: report.map_or(0, |r| r.local_changes.len() as u32),
             openings,
             site: row.site,

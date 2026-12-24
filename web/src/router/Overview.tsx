@@ -1,4 +1,5 @@
-import { Group, SimpleGrid, Stack, Text } from "@mantine/core";
+import { Alert, Group, SimpleGrid, Stack, Text } from "@mantine/core";
+import { IconPlugConnected } from "@tabler/icons-react";
 import type { Report } from "../../gen/openwrt_mgmt/agent/v1/agent_pb";
 import type { Device } from "../../gen/openwrt_mgmt/portal/v1/portal_pb";
 import { Charts } from "../Charts";
@@ -51,6 +52,7 @@ function Gauges({ device, detail }: Pick<TabProps, "device" | "detail">) {
   const storage = system && Number(system.storageTotal);
   const used = storage && storage - Number(system.storageAvailable);
   const heat = temperature ?? 0;
+  const { connections = 0, maxConnections = 0 } = system ?? {};
   return (
     <Stats>
       <Stat
@@ -71,6 +73,14 @@ function Gauges({ device, detail }: Pick<TabProps, "device" | "detail">) {
           value={percent((used ?? 0) / storage)}
           about={`of ${bytes(storage)}`}
           share={(used ?? 0) / storage}
+        />
+      )}
+      {maxConnections > 0 && (
+        <Stat
+          label="Connections"
+          value={percent(connections / maxConnections)}
+          about={`${connections} of ${maxConnections}`}
+          share={connections / maxConnections}
         />
       )}
       {temperature !== undefined && (
@@ -124,6 +134,18 @@ function Uplink({ device, report }: { device: Device; report: Report }) {
       }
     >
       <Stack gap="md">
+        {device.slowCable && (
+          <Alert
+            color="orange"
+            icon={<IconPlugConnected size={20} />}
+            title={`The cable at ${device.slowCable.port} is slower than before`}
+          >
+            It runs with {bitRate(device.slowCable.speed * 125_000)}, and had{" "}
+            {bitRate(device.slowCable.best * 125_000)} within the last week.
+            Often, the cable or its plug is broken. If this is on purpose, it is
+            forgotten after a week.
+          </Alert>
+        )}
         {uplinks.map((uplink) => (
           <Facts
             key={uplink.name}
@@ -165,12 +187,6 @@ function Hardware({
           [
             "Load over 1, 5 and 15 minutes",
             system?.load.map((l) => l.toFixed(2)).join(", "),
-          ],
-          [
-            "Connections",
-            system?.maxConnections
-              ? `${system.connections} of ${system.maxConnections}`
-              : undefined,
           ],
           ["LAN", detail.report?.lanAddress],
           ["Key", <Key key="key" value={device.fingerprint} />],

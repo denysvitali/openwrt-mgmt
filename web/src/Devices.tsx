@@ -299,6 +299,9 @@ export const SilentWifi = ({ device }: { device: Device }) =>
     <Status color="orange">Wi-Fi not on the air</Status>
   );
 
+const SlowCable = ({ device }: { device: Device }) =>
+  device.slowCable && <Status color="orange">Cable slower than before</Status>;
+
 const OPENING_COLORS: Partial<Record<OpeningKind, string>> = {
   [OpeningKind.RISKY]: "orange",
   [OpeningKind.PORT]: "green",
@@ -336,7 +339,8 @@ export function urgency(device: Device) {
     !online ||
     [ConfigState.FAILED, ConfigState.BLOCKED].includes(config) ||
     agentUpdate === AgentUpdate.FAILED ||
-    device.silentWifi.length > 0
+    device.silentWifi.length > 0 ||
+    device.slowCable
   )
     return 0;
   return needsReview(device) || agentUpdate === AgentUpdate.MANUAL || vulnerable
@@ -387,6 +391,7 @@ export function RouterList({
               <OnlineStatus device={d} />
               <Exposed device={d} />
               <SilentWifi device={d} />
+              <SlowCable device={d} />
             </div>
           ),
           by: (d) => (d.online ? 0 : 1 + d.secondsSinceSeen),

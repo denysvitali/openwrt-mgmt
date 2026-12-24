@@ -263,6 +263,15 @@ message Device {
   // Wi-Fi of the site that it has, but that is not on the air, such as "Home on
   // 5 GHz". Only after some minutes, as it may listen for radar first.
   repeated string silent_wifi = 42;
+  // Set if its cable towards the internet was faster within the last days.
+  SlowCable slow_cable = 43;
+}
+
+message SlowCable {
+  string port = 1;
+  // In Mbit/s, now and before.
+  uint32 speed = 2;
+  uint32 best = 3;
 }
 
 // What is still open about the change a router got last, or waits for. It is

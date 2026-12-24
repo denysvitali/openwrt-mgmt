@@ -34,7 +34,6 @@ What would make people choose this, in the order to build it.
 ## 5. Monitoring
 
 - [ ] **Daily totals for a year** (M). Data used per month, for LTE and metered lines, and availability for customers. CSV.
-- [ ] **Watch connections, storage, memory and cables** (M, partly agent). A full connection table looks like a dead line. Reported already, but without history or alert.
 
 ## 6. Running a fleet
 

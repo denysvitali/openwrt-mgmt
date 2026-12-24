@@ -52,7 +52,7 @@ export function Notifications({ act }: { act: Act }) {
   return (
     <Section
       title="Notifications"
-      about="A message when a router is offline, hot or losing packets, or when a change or an update needs attention, and another one when that is over. What is wrong already is left out."
+      about="A message when a router is offline, hot, full or losing packets, or when a change or an update needs attention, and another one when that is over. What is wrong already is left out."
       action={
         data && (
           <Button

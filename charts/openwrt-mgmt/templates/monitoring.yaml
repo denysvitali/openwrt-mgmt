@@ -118,6 +118,39 @@ spec:
           annotations:
             summary: {{ `{{ $labels.router }} in {{ $labels.site }} loses {{ $value | humanizePercentage }} of its packets` | quote }}
             description: {{ printf "All that the router pings on the internet is affected, so its own connection is bad. %s%s" $page $org | quote }}
+        - alert: OpenWrtConnectionsFull
+          expr: max by (id, org, site, router) (openwrt_mgmt_router_connections_ratio{job="{{ $job }}"}) > 0.9
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: {{ `The table of connections of {{ $labels.router }} in {{ $labels.site }} is {{ $value | humanizePercentage }} full` | quote }}
+            description: {{ printf "Once it is full, nothing new gets through, as if the line was dead. Often, a single device opens too many. %s%s" $page $org | quote }}
+        # An update of the agent needs storage for a while.
+        - alert: OpenWrtStorageFull
+          expr: max by (id, org, site, router) (openwrt_mgmt_router_storage_available_bytes{job="{{ $job }}"}) < 524288
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: {{ `The storage of {{ $labels.router }} in {{ $labels.site }} is almost full` | quote }}
+            description: {{ printf "There is {{ $value | humanize1024 }}B left. Changes and updates may not work. %s%s" $page $org | quote }}
+        - alert: OpenWrtMemoryFull
+          expr: max by (id, org, site, router) (openwrt_mgmt_router_memory_available_ratio{job="{{ $job }}"}) < 0.05
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: {{ `{{ $labels.router }} in {{ $labels.site }} has {{ $value | humanizePercentage }} of its memory left` | quote }}
+            description: {{ printf "If it runs out, the router ends programs or restarts. %s%s" $page $org | quote }}
+        - alert: OpenWrtSlowCable
+          expr: max by (id, org, site, router) (openwrt_mgmt_router_cable_slower{job="{{ $job }}"}) == 1
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: {{ `The cable from {{ $labels.router }} in {{ $labels.site }} towards the internet is slower than before` | quote }}
+            description: {{ printf "Often, the cable or its plug is broken. The router's page has both speeds. %s%s" $page $org | quote }}
         - alert: OpenWrtMgmtDown
           expr: absent(up{job="{{ $job }}"} == 1)
           for: 10m

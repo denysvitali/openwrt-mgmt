@@ -365,6 +365,10 @@ no internet traffic of its own, so it shows what goes over its Wi-Fi, and only g
 - **The way out:** 30 pings a minute to the gateway, the DNS server and our server. Routers talk to these anyway, so nobody else learns about
   them. Who never answers is left out. Results only arrive while the router is connected, so an outage is a gap and not a loss of 100%.
 
+- **What runs full:** connections, storage and memory. A full table of connections looks like a dead line, as only new ones fail.
+- **Cables:** the speed of each port. There is only an alert for the port towards the internet (`cables.rs`), if it was faster within a week, because
+  devices on the others slow down while they sleep.
+
 ### Outages
 
 A router says since when it is running once it is back. If it started in the meantime, it had no power. Otherwise its line did not work, or, if the server

@@ -5,8 +5,9 @@
 //! restart of the server changes nothing. What could not be sent stays there and
 //! is tried again. Problems from before the webhook are never mentioned.
 
+use crate::metrics::connections;
 use crate::webhook::{self, Message};
-use crate::{App, awaited, firmware, glance, rollout, updates};
+use crate::{App, awaited, cables, firmware, glance, rollout, updates};
 use openwrt_mgmt_proto::portal::AgentUpdate;
 use openwrt_mgmt_proto::settings::Webhook;
 use serde_json::json;
@@ -41,10 +42,14 @@ enum Kind {
     UpgradeSilent,
     Hot,
     PacketLoss,
+    ConnectionsFull,
+    StorageFull,
+    MemoryFull,
+    SlowCable,
 }
 
 impl Kind {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 14] = [
         Self::Offline,
         Self::ConfigFailed,
         Self::RolloutWaits,
@@ -55,6 +60,10 @@ impl Kind {
         Self::UpgradeSilent,
         Self::Hot,
         Self::PacketLoss,
+        Self::ConnectionsFull,
+        Self::StorageFull,
+        Self::MemoryFull,
+        Self::SlowCable,
     ];
 
     fn name(self) -> &'static str {
@@ -69,6 +78,10 @@ impl Kind {
             Self::UpgradeSilent => "openwrt_upgrade_silent",
             Self::Hot => "hot",
             Self::PacketLoss => "packet_loss",
+            Self::ConnectionsFull => "connections_full",
+            Self::StorageFull => "storage_full",
+            Self::MemoryFull => "memory_full",
+            Self::SlowCable => "slow_cable",
         }
     }
 
@@ -81,10 +94,11 @@ impl Kind {
             Self::RolloutWaits | Self::ClientsMissing => 2,
             // These have waited long before that.
             Self::WifiSilent => 2,
-            Self::PacketLoss | Self::UpgradeSilent => 5,
+            Self::PacketLoss | Self::UpgradeSilent | Self::ConnectionsFull => 5,
             // Longer than an update of the server takes.
             Self::Offline | Self::UpdateSilent => 8,
-            Self::Hot => 15,
+            // An update of the agent needs storage for a while.
+            Self::Hot | Self::StorageFull | Self::MemoryFull | Self::SlowCable => 15,
             // The server tries it every 10 minutes.
             Self::UpdateFailed => 60,
         };
@@ -175,6 +189,44 @@ impl Kind {
                 "Packet loss over",
                 format!("{{}} {lose} hardly any packets anymore."),
             ),
+            (Self::ConnectionsFull, false) => (
+                "Too many connections",
+                "The table of connections of {} is over 90% full. Once it is full, nothing new \
+                 gets through, as if the line was dead. Often, a single device opens too many."
+                    .into(),
+            ),
+            (Self::ConnectionsFull, true) => (
+                "Room for connections again",
+                "The table of connections of {} has room again.".into(),
+            ),
+            (Self::StorageFull, false) => (
+                "Storage full",
+                "The storage of {} is almost full, so changes and updates may not work.".into(),
+            ),
+            (Self::StorageFull, true) => (
+                "Room in storage again",
+                "The storage of {} has room again.".into(),
+            ),
+            (Self::MemoryFull, false) => (
+                "Memory full",
+                format!("{{}} {have} less than 5% of the memory left."),
+            ),
+            (Self::MemoryFull, true) => (
+                "Room in memory again",
+                "The memory of {} has room again.".into(),
+            ),
+            (Self::SlowCable, false) => (
+                "Slow cable",
+                "The cable from {} towards the internet is slower than before. Often, the cable \
+                 or its plug is broken."
+                    .into(),
+            ),
+            (Self::SlowCable, true) => (
+                "Cable not slow anymore",
+                "The cable from {} towards the internet is as fast as before, or has been like \
+                 this for a week."
+                    .into(),
+            ),
         }
     }
 }
@@ -202,6 +254,10 @@ impl Now {
         value.map_or(Self::Unknown, |value| {
             Self::is(value > if known { fine } else { limit })
         })
+    }
+
+    fn below(value: Option<f64>, limit: f64, fine: f64, known: bool) -> Self {
+        Self::above(value.map(|v| -v), -limit, -fine, known)
     }
 }
 
@@ -406,6 +462,7 @@ async fn observe(app: &App, losses: &mut Losses, busy: &HashSet<i64>) -> sqlx::R
         let upgrades = firmware::open(app, None).await?;
         let orgs: HashSet<i64> = routers.iter().map(|r| r.org_id).collect();
         let silent = glance::silent_wifi(app, orgs).await?;
+        let cables = cables::best(db, None).await?;
         for router in &routers {
             let id = router.id;
             let summary = app.0.online.summary(id);
@@ -414,6 +471,8 @@ async fn observe(app: &App, losses: &mut Losses, busy: &HashSet<i64>) -> sqlx::R
                 continue;
             }
             let update = updates.get(&id);
+            let report = app.0.online.report(id);
+            let system = report.as_ref().and_then(|r| r.system.as_ref());
             for kind in Kind::ALL {
                 let known = known.get(&(id, kind.name().to_string()));
                 let is_known = known.is_some_and(|k| k.state != State::New);
@@ -437,6 +496,22 @@ async fn observe(app: &App, losses: &mut Losses, busy: &HashSet<i64>) -> sqlx::R
                         Now::above(temperature, 100.0, 95.0, is_known)
                     }
                     Kind::PacketLoss => Now::above(loss, 0.1, 0.05, is_known),
+                    Kind::ConnectionsFull => {
+                        Now::above(system.and_then(connections), 0.9, 0.8, is_known)
+                    }
+                    Kind::StorageFull => {
+                        let left = system.filter(|s| s.storage_total > 0);
+                        let left = left.map(|s| s.storage_available as f64 / 1024.0);
+                        Now::below(left, 512.0, 1024.0, is_known)
+                    }
+                    Kind::MemoryFull => {
+                        let left = system.filter(|s| s.memory_total > 0);
+                        let left = left.map(|s| s.memory_available as f64 / s.memory_total as f64);
+                        Now::below(left, 0.05, 0.08, is_known)
+                    }
+                    Kind::SlowCable => report.as_ref().map_or(Now::Unknown, |r| {
+                        Now::is(cables::slow(r, cables.get(&id)).is_some())
+                    }),
                 };
                 let step = step(known, now, kind.patience(), router.watched);
                 take(db, id, kind, step).await?;
@@ -652,6 +727,7 @@ fn duration(secs: i64) -> String {
 mod tests {
     use super::*;
     use crate::samples::app_with_router;
+    use openwrt_mgmt_proto::v1::{Report, System};
     use std::cell::RefCell;
 
     #[test]
@@ -709,6 +785,9 @@ mod tests {
 
         assert_eq!(Now::above(Some(98.0), 100.0, 95.0, false), Now::Fine);
         assert_eq!(Now::above(Some(98.0), 100.0, 95.0, true), Now::Lasts(0.0));
+        assert_eq!(Now::below(Some(0.04), 0.05, 0.08, false), Now::Lasts(0.0));
+        assert_eq!(Now::below(Some(0.06), 0.05, 0.08, false), Now::Fine);
+        assert_eq!(Now::below(Some(0.06), 0.05, 0.08, true), Now::Lasts(0.0));
         let mut losses = Losses::default();
         let last = (0..LOSS_MINUTES).map(|i| losses.add(1, Some(f64::from(i == 0))));
         assert_eq!(last.last().flatten(), Some(1.0 / LOSS_MINUTES as f64));
@@ -885,6 +964,55 @@ mod tests {
         let left = "SELECT count(*) FROM alert";
         let left: i64 = sqlx::query_scalar(left).fetch_one(&db).await.unwrap();
         assert_eq!(left, 0);
+    }
+
+    #[sqlx::test]
+    async fn tells_about_what_is_full(db: PgPool) {
+        let (_, device) = app_with_router(&db).await;
+        let app = start(&db);
+        let org = "SELECT org_id FROM device";
+        let org: i64 = sqlx::query_scalar(org).fetch_one(&db).await.unwrap();
+        let sealed = app.0.vault.as_ref().unwrap();
+        let sealed = sealed.seal(&format!("webhook {org}"), &Webhook::default());
+        sqlx::query("INSERT INTO webhook (org_id, sealed) VALUES ($1, $2)")
+            .bind(org)
+            .bind(sealed)
+            .execute(&db)
+            .await
+            .unwrap();
+        let system = |connections| System {
+            connections,
+            max_connections: 1000,
+            memory_total: 100,
+            memory_available: 50,
+            storage_total: 8 << 20,
+            storage_available: 4 << 20,
+            ..Default::default()
+        };
+        let say = |system| {
+            let system = Some(system);
+            let report = Report {
+                system,
+                ..Default::default()
+            };
+            app.0.online.pretend(device, report);
+        };
+        say(system(500));
+        assert_eq!(minutes(&app, org, 20, true).await, [""; 0]);
+        say(system(950));
+        let said = minutes(&app, org, 20, true).await;
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].starts_with("The table of connections of router in Home is over 90%"));
+        // It has to be clearly better.
+        say(system(850));
+        assert_eq!(minutes(&app, org, 20, true).await, [""; 0]);
+        say(System {
+            memory_available: 3,
+            storage_available: 100 << 10,
+            ..system(100)
+        });
+        let said = minutes(&app, org, 30, true).await;
+        assert_eq!(said.len(), 3, "{said:?}");
     }
 
     #[sqlx::test]

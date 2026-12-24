@@ -168,8 +168,31 @@ function All({
           {...time}
           format={(n) => String(Math.round(n * 100) / 100)}
         />
+        {named(data, "system.network.connection.count").length > 0 && (
+          <Chart
+            title="Connections"
+            about="How full the table of connections is. Once it is full, nothing new gets through."
+            lines={used(data, "system.network.connection", "count")}
+            {...time}
+            max={1}
+            format={percent}
+          />
+        )}
+        {named(data, "hw.network.bandwidth.limit").length > 0 && (
+          <Chart
+            title="Speed of the cables"
+            about="What each port has agreed on with the other end. Devices often slow down while they sleep."
+            lines={named(data, "hw.network.bandwidth.limit").map((s) =>
+              line(s, interfaceOf(s)),
+            )}
+            {...time}
+            max={1000 / 8}
+            unit={1 / 8}
+            format={bitRate}
+          />
+        )}
       </Group>
-      <Group title="Device" cols={{ base: 1, md: 2, lg: heat.length ? 3 : 2 }}>
+      <Group title="Device">
         <Chart
           title="Processor"
           lines={named(data, "system.cpu.utilization").map((s) =>
@@ -181,11 +204,20 @@ function All({
         />
         <Chart
           title="Memory"
-          lines={memory(data)}
+          lines={used(data, "system.memory")}
           {...time}
           max={1}
           format={percent}
         />
+        {named(data, "system.filesystem.usage").length > 0 && (
+          <Chart
+            title="Storage"
+            lines={used(data, "system.filesystem")}
+            {...time}
+            max={1}
+            format={percent}
+          />
+        )}
         {heat.length > 0 && (
           <Chart
             title="Temperature"
@@ -201,11 +233,12 @@ function All({
 }
 
 const interfaceOf = (s: Series) => s.attributes["network.interface.name"] ?? "";
-function memory(data: Metrics): Line[] {
+/** How much is used of what there is. */
+function used(data: Metrics, what: string, count = "usage"): Line[] {
   const limit = Math.max(
-    ...named(data, "system.memory.limit").flatMap((s) => s.value),
+    ...named(data, `${what}.limit`).flatMap((s) => s.value),
   );
-  return named(data, "system.memory.usage").map((s) => {
+  return named(data, `${what}.${count}`).map((s) => {
     const { label, points } = line(s, "Used");
     return {
       label,
