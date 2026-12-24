@@ -114,7 +114,7 @@ pub fn check(settings: &mut DeviceSettings, old: &DeviceSettings) -> Result<()> 
     Ok(())
 }
 
-fn check_tailscale(new: &mut Tailscale, old: Option<&Tailscale>) -> Result<()> {
+pub fn check_tailscale(new: &mut Tailscale, old: Option<&Tailscale>) -> Result<()> {
     if new.auth_key.is_empty() {
         new.auth_key = old.map(|o| o.auth_key.clone()).unwrap_or_default();
     }

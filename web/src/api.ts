@@ -2,6 +2,7 @@ import {
   create,
   type DescMessage,
   fromBinary,
+  type MessageInitShape,
   type MessageShape,
   toBinary,
 } from "@bufbuild/protobuf";
@@ -15,6 +16,8 @@ import {
   BlueprintDetailSchema,
   BlueprintSchema,
   ClientsSchema,
+  ConnectionsSchema,
+  ConnectSitesRequestSchema,
   CopySettingsRequestSchema,
   CreateApiKeyRequestSchema,
   CreatedApiKeySchema,
@@ -228,7 +231,23 @@ export const copySettings = (site: bigint, from: bigint) =>
 
 export const removeSite = (id: bigint) => send("DELETE", `sites/${id}`);
 
-/** `of` is a site such as "sites/1", or a blueprint for all its sites. */
+export const connections = async () =>
+  read(ConnectionsSchema, await send("GET", "connections"));
+
+/** Only the settings, `connections` can then be reviewed. */
+export const connect = (
+  request: MessageInitShape<typeof ConnectSitesRequestSchema>,
+) =>
+  send(
+    "PUT",
+    "connections",
+    toBinary(
+      ConnectSitesRequestSchema,
+      create(ConnectSitesRequestSchema, request),
+    ),
+  );
+
+/** `of` is a site such as "sites/1", a blueprint for all its sites, or "connections". */
 export const preview = async (of: string) =>
   read(PreviewSchema, await send("GET", `${of}/preview`));
 

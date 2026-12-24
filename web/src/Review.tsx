@@ -338,7 +338,7 @@ export function Waiting({
 }
 
 /** Shows what would change on some routers, and applies it. */
-function Review({
+export function Review({
   of,
   name,
   only,

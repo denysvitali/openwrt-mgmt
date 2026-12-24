@@ -612,7 +612,62 @@ message FollowRequest {
   repeated uint32 items = 1;
 }
 
-// GET /api/sites/{id}/preview, or /api/blueprints/{id}/preview for all its sites
+// GET /api/connections: which sites reach each other over Tailscale.
+message Connections {
+  repeated ConnectedSite sites = 1;
+}
+
+message ConnectedSite {
+  int64 id = 1;
+  string name = 2;
+  // By its settings: its gateway offers networks to the tailnet, and uses those of others.
+  bool connected = 3;
+  // The gateway, or 0 if it is not clear.
+  int64 device_id = 4;
+  // What it can offer. The LAN comes first.
+  repeated Offer offers = 5;
+  // Why it cannot be connected, or why its connection cannot work.
+  string problem = 6;
+  // What is left to do until others reach it, such as approving its networks.
+  string waits_for = 7;
+  // To the other connected sites.
+  repeated Reach reaches = 8;
+  // Tailscale is not set up on it yet, so it needs an auth key or a login.
+  bool is_new = 9;
+
+  message Offer {
+    // Such as 192.168.1.0/24.
+    string network = 1;
+    // What the router calls it. Empty if an admin added it under Tailscale.
+    string name = 2;
+    bool offered = 3;
+  }
+
+  message Reach {
+    int64 site = 1;
+    // Why it does not reach it, or why nobody knows. Empty if it does.
+    string problem = 2;
+  }
+}
+
+// PUT /api/connections. Changes settings, which then have to be applied. If networks
+// overlap, it is refused and nothing changes. Other sites stay as they are.
+message ConnectSitesRequest {
+  repeated Site sites = 1;
+  // For routers without Tailscale. Without it, someone has to log in for each.
+  string auth_key = 2;
+  // Of these, if it is not Tailscale's own.
+  string login_server = 3;
+
+  message Site {
+    int64 id = 1;
+    // From Offer. None disconnects the site. Its router stays in the tailnet.
+    repeated string networks = 2;
+  }
+}
+
+// GET /api/sites/{id}/preview, or /api/blueprints/{id}/preview for all its sites,
+// or /api/connections/preview for sites where the settings of Tailscale changed
 message Preview {
   repeated PlannedChange changes = 1;
 }

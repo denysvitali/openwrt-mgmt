@@ -11,7 +11,8 @@ use base64::prelude::BASE64_URL_SAFE_NO_PAD as BASE64;
 use http_body_util::BodyExt;
 use openwrt_mgmt_proto::Message;
 use openwrt_mgmt_proto::portal::{
-    EventKind, Events, Members, Overview, Role, SaveMemberRequest, Session, Tokens,
+    ConnectSitesRequest, Connections, EventKind, Events, Members, Overview, Role,
+    SaveMemberRequest, Session, Tokens, connect_sites_request,
 };
 use openwrt_mgmt_server::{App, Config, MIGRATOR, Provider, router};
 use serde_json::{Value, json};
@@ -475,12 +476,33 @@ async fn orgs_cannot_reach_each_other(db: PgPool) {
     let revoke = format!("/api/tokens/{token}");
     let revoke = server.send(Method::DELETE, &revoke, &eve, theirs, ()).await;
     assert_eq!(revoke.status(), StatusCode::NOT_FOUND);
+    let connections = server.send(Method::GET, "/api/connections", &eve, theirs, ());
+    let connections: Connections = decode(connections.await).await;
+    assert_eq!(connections.sites.len(), 1);
+    assert!(!format!("{connections:?}").contains(&format!("id: {site},")));
+    let preview = server.send(Method::GET, "/api/connections/preview", &eve, theirs, ());
+    assert_eq!(preview.await.status(), StatusCode::OK);
+    let connect = ConnectSitesRequest {
+        sites: vec![connect_sites_request::Site {
+            id: site,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let connect = server.send(Method::PUT, "/api/connections", &eve, theirs, connect);
+    assert_eq!(connect.await.status(), StatusCode::NOT_FOUND);
     // Inviting her was an event there, and one in the other org.
     let events = server.send(Method::GET, "/api/events", &eve, theirs, ());
     let events: Events = decode(events.await).await;
     assert_eq!(events.events.len(), 2, "{events:?}");
     assert!(events.events.iter().all(|e| !e.detail.contains("ann")));
-    for path in ["/api/events", "/api/outages/24", "/api/tokens"] {
+    for path in [
+        "/api/events",
+        "/api/outages/24",
+        "/api/tokens",
+        "/api/connections",
+        "/api/connections/preview",
+    ] {
         let peek = server.send(Method::GET, path, &eve, ours, ()).await;
         assert_eq!(peek.status(), StatusCode::FORBIDDEN);
     }
@@ -838,6 +860,35 @@ async fn every_change_leaves_an_event_in_its_org(db: PgPool) {
     let follow = follow.encode_to_vec();
     ann(post(), &of_site, follow, EventKind::BlueprintFollowed).await;
     let blueprint = format!("/api/blueprints/{shared}");
+    let connected = DeviceSettings {
+        tailscale: Some(openwrt_mgmt_proto::v1::Tailscale {
+            advertise_routes: vec!["10.1.0.0/24".into()],
+            accept_routes: true,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    ann(
+        put(),
+        &path(&device, "settings"),
+        connected.encode_to_vec(),
+        EventKind::SettingsSaved,
+    )
+    .await;
+    let leave = ConnectSitesRequest {
+        sites: vec![connect_sites_request::Site {
+            id: site_id,
+            networks: Vec::new(),
+        }],
+        ..Default::default()
+    };
+    ann(
+        put(),
+        "/api/connections",
+        leave.encode_to_vec(),
+        EventKind::SettingsSaved,
+    )
+    .await;
     let settings = DeviceSettings {
         own_networks: vec![openwrt_mgmt_proto::settings::OwnNetwork {
             network: 0,

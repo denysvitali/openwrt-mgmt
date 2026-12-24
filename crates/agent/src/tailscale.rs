@@ -42,6 +42,8 @@ pub const COMMAND_TIMEOUT: Duration = Duration::from_secs(60);
 /// work for much longer either.
 const AGAIN_AFTER: Duration = Duration::from_secs(600);
 const MAX_PEERS: usize = 100;
+/// Of each machine.
+const MAX_ROUTES: usize = 32;
 
 const CUT_OFF: &str = "It cut the router off from the server, so it was turned off";
 const NEEDED: &str = "The router needs it to reach the server, so it was turned on again";
@@ -608,6 +610,19 @@ pub fn execute(command: &str, arguments: &[&str], timeout: Duration) -> Result {
     }
 }
 
+/// The networks behind a machine, without its own addresses and the way to the internet.
+fn routes(machine: &Value) -> Vec<String> {
+    let own: Vec<String> = items(&machine["TailscaleIPs"]).map(text).collect();
+    items(&machine["AllowedIPs"])
+        .map(text)
+        .filter(|route| {
+            let (address, prefix) = route.split_once('/').unwrap_or_default();
+            prefix != "0" && !own.iter().any(|a| a == address)
+        })
+        .take(MAX_ROUTES)
+        .collect()
+}
+
 fn parse(json: &Value) -> TailscaleStatus {
     let peer = |p: &Value| TailscalePeer {
         name: text(&p["DNSName"])
@@ -618,6 +633,7 @@ fn parse(json: &Value) -> TailscaleStatus {
         address: text(&p["TailscaleIPs"][0]),
         os: text(&p["OS"]),
         online: p["Online"] == true,
+        routes: routes(p),
     };
     let mut peers: Vec<_> = (json["Peer"].as_object().into_iter().flatten())
         .map(|(_, p)| peer(p))
@@ -637,6 +653,7 @@ fn parse(json: &Value) -> TailscaleStatus {
         tailnet: text(&json["CurrentTailnet"]["Name"]),
         peers,
         problems: items(&json["Health"]).map(text).take(10).collect(),
+        routes: routes(&json["Self"]),
         ..Default::default()
     }
 }
@@ -653,12 +670,21 @@ mod tests {
             "BackendState": "Running",
             "AuthURL": "",
             "TailscaleIPs": ["100.64.0.1", "fd7a::1"],
-            "Self": { "DNSName": "router.tail1234.ts.net." },
+            "Self": {
+                "DNSName": "router.tail1234.ts.net.",
+                "TailscaleIPs": ["100.64.0.1", "fd7a::1"],
+                "AllowedIPs": ["100.64.0.1/32", "fd7a::1/128", "10.1.0.0/24"]
+            },
             "Health": null,
             "CurrentTailnet": { "Name": "example.com" },
             "Peer": {
                 "nodekey:1": { "DNSName": "a.tail1234.ts.net.", "Online": false },
-                "nodekey:2": { "DNSName": "b.tail1234.ts.net.", "Online": true, "TailscaleIPs": ["100.64.0.2"] }
+                "nodekey:2": {
+                    "DNSName": "b.tail1234.ts.net.",
+                    "Online": true,
+                    "TailscaleIPs": ["100.64.0.2"],
+                    "AllowedIPs": ["100.64.0.2/32", "0.0.0.0/0", "::/0", "10.2.0.0/24"]
+                }
             }
         }));
         assert_eq!(
@@ -670,6 +696,9 @@ mod tests {
             (status.peers[0].name.as_str(), status.peers[0].online),
             ("b", true)
         );
+        assert_eq!(status.routes, ["10.1.0.0/24"]);
+        assert_eq!(status.peers[0].routes, ["10.2.0.0/24"]);
+        assert!(status.peers[1].routes.is_empty());
         assert_eq!(parse(&Value::Null), TailscaleStatus::default());
     }
 

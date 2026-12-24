@@ -10,6 +10,7 @@ import {
 import type { Act } from "./App";
 import * as api from "./api";
 import { AddBlueprint } from "./Blueprint";
+import { Connections } from "./Connections";
 import { urgency } from "./Devices";
 import { bitRate, downUp } from "./format";
 import { needsReview } from "./Review";
@@ -129,6 +130,9 @@ export function Sites({
             )}
           />
         </Card>
+      )}
+      {sites.length > 1 && (
+        <Connections sites={sites} devices={devices} act={act} />
       )}
       {(sites.length > 1 || blueprints.length > 0) && (
         <Section

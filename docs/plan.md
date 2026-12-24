@@ -271,6 +271,18 @@ The images are published with each version of the agent, and checked like the ag
 compares it at each start, as flash wears out. The same sources give the same image, so Tailscale only restarts after an agent update that brings
 another one.
 
+**Sites reach each other** if the gateway of each offers its LAN and uses what others offer (`connections.rs`). There is a switch for each site, which only
+fills in the settings of its router, so nothing about it is stored elsewhere, and review, trial and going back are as always.
+
+- **Overlaps are refused** before anything changes. The routes of Tailscale go before a router's own, so devices in a network that is also somewhere else would
+  lose their router. That goes for all networks a router knows a way to, such as the one between it and the router of the provider, and for what other
+  machines in the tailnet offer. One that comes later is shown, and is a warning in each review of these routers.
+- **Only networks in the zone of the LAN** can be offered, as the firewall keeps the tailnet out of the others. Sites see the address of the router and not
+  that of the device, so nobody needs a way back.
+- **What is left to do** comes from the routers: which networks the tailnet lets through, their own and those of others. That needs protocol version 10. We have
+  no key for the tailnet, so approving a network happens in its admin console.
+- Disconnecting leaves the router in the tailnet, as an admin may count on reaching it there.
+
 ### Software that config needs
 
 Some config needs packages that OpenWrt does not bring along. The agent has a fixed list of them (`policy::Feature`), and installs one from OpenWrt's own

@@ -80,6 +80,8 @@ const start = () => ({
     { deviceId: 10n, uplink: "wan" },
     { deviceId: 11n, parentId: 10n, parentPort: "lan1", speed: 1000 },
   ] as MessageInitShape<typeof P.RouterLinkSchema>[],
+  /** Networks that sites offer to each other. */
+  connected: [] as string[],
   settings: create(S.SiteSettingsSchema, { country: "CH" }),
   detail: {
     settings: {},
@@ -158,6 +160,41 @@ export async function serve(page: Page): Promise<State> {
         clients: state.clients,
         links: state.links,
       });
+    if (on("GET", /^connections$/))
+      return answer(P.ConnectionsSchema, {
+        sites: state.sites.map(({ id, name }) => {
+          const offers = [
+            { network: `10.${id}.0.0/24`, name: "lan" },
+            { network: `10.${id}.9.0/24`, name: "lab" },
+          ].map((o) => ({
+            ...o,
+            offered: state.connected.includes(o.network),
+          }));
+          const connected = offers.some((o) => o.offered);
+          const waitsFor = connected && id === 1n ? "Approve 10.1.0.0/24" : "";
+          const { length } = state.connected;
+          const reaches =
+            connected && length > 2
+              ? [{ site: 3n - id, problem: id === 2n ? "Offline" : "" }]
+              : [];
+          return {
+            reaches,
+            id,
+            name,
+            deviceId: 10n,
+            isNew: !connected,
+            offers,
+            connected,
+            waitsFor,
+          };
+        }),
+      });
+    if (on("PUT", /^connections$/)) {
+      const { sites } = fromBinary(P.ConnectSitesRequestSchema, body);
+      state.connected = sites.flatMap((s) => s.networks);
+      for (const d of state.devices) d.config = P.ConfigState.CHANGED;
+      return done();
+    }
     if (on("POST", /^sites$/)) {
       const { name } = fromBinary(P.AddSiteRequestSchema, body);
       state.sites.push({ id: BigInt(state.sites.length + 1), name });
@@ -181,7 +218,7 @@ export async function serve(page: Page): Promise<State> {
       for (const d of state.devices) d.config = P.ConfigState.CHANGED;
       return done();
     }
-    if (on("GET", /^sites\/\d+\/preview$/))
+    if (on("GET", /^(sites\/\d+|connections)\/preview$/))
       return answer(P.PreviewSchema, {
         changes: state.devices
           .filter((d) => d.config === P.ConfigState.CHANGED)

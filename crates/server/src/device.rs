@@ -600,11 +600,17 @@ fn sanitize_state(report: &mut Report) {
             tailscale.auth_url.clear();
         }
         all(&mut tailscale.addresses, 8);
+        let networks = |routes: &mut Vec<String>| {
+            routes.retain(|r| policy::is_network(r));
+            routes.truncate(32);
+        };
+        networks(&mut tailscale.routes);
         tailscale.peers.truncate(100);
         for peer in &mut tailscale.peers {
             fix(&mut peer.name);
             fix(&mut peer.address);
             fix(&mut peer.os);
+            networks(&mut peer.routes);
         }
     }
 }

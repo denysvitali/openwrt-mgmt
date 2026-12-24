@@ -121,6 +121,26 @@ test("a site shows what is behind which port", async ({ page }) => {
   );
 });
 
+test("sites are connected with a switch each", async ({ page, server }) => {
+  await page.goto("/#sites");
+  await page.getByRole("button", { name: "Connect sites" }).click();
+  const dialog = page.getByRole("dialog");
+  for (const name of ["Office", "Warehouse"])
+    await dialog.getByRole("switch", { name }).check({ force: true });
+  await dialog.getByLabel("10.2.9.0/24 (lab)").check();
+  await dialog.getByLabel("Auth key", { exact: true }).fill("tskey-auth-x");
+  await dialog.getByRole("button", { name: "Save and review" }).click();
+  await expect(dialog).toContainText("Review changes: Connected sites");
+  expect(server.connected).toEqual([
+    "10.1.0.0/24",
+    "10.2.0.0/24",
+    "10.2.9.0/24",
+  ]);
+  await dialog.getByRole("button", { name: "Close" }).first().click();
+  await expect(page.getByRole("main")).toContainText("Approve 10.1.0.0/24");
+  await expect(page.getByRole("main")).toContainText("Office: Offline");
+});
+
 test("a router leads to its LuCI", async ({ page, server }) => {
   const links = page.getByRole("menuitem", { name: "Open LuCI" });
   const open = () => page.getByRole("button", { name: "More" }).click();

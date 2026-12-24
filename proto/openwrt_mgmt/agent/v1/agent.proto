@@ -306,6 +306,9 @@ message TailscaleStatus {
   // It is the small one of this project, or would be, because OpenWrt's package
   // does not fit on the flash.
   bool small = 12;
+  // What the tailnet sends to this router, so without networks that nobody approved.
+  // Since protocol version 10, as is the same of its peers.
+  repeated string routes = 13;
 }
 
 message TailscalePeer {
@@ -313,6 +316,8 @@ message TailscalePeer {
   string address = 2;
   string os = 3;
   bool online = 4;
+  // Networks behind it.
+  repeated string routes = 5;
 }
 
 // Asks for the Wi-Fi networks the server did not create, with their passwords.

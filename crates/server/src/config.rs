@@ -11,8 +11,8 @@ use crate::review::{about_software, review, room_for_tailscale};
 use crate::telemetry::Subject;
 use crate::vault::Vault;
 use crate::{
-    App, blueprint, channels, edits, firmware, history, import, ports, render, rollout, telemetry,
-    updates, window,
+    App, blueprint, channels, connections, edits, firmware, history, import, ports, render,
+    rollout, telemetry, updates, window,
 };
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
@@ -275,6 +275,12 @@ pub async fn preview_of(app: &App, ids: &[i64]) -> Result<Proto<Preview>> {
     for id in ids {
         sites.insert(*id, open_site(app, *id).await.unwrap_or_default());
     }
+    // All sites are of one org.
+    let shares = |plan: &Plan| plan.settings.tailscale.is_some();
+    let overlaps = match (ids.first(), plans.iter().any(shares)) {
+        (Some(id), true) => connections::overlaps(app, *id).await?,
+        _ => HashMap::new(),
+    };
     let changes = (plans.iter())
         .filter(|plan| plan.device.approved)
         .filter_map(|plan| {
@@ -318,6 +324,8 @@ pub async fn preview_of(app: &App, ids: &[i64]) -> Result<Proto<Preview>> {
                                     router is updated.";
                         change.warnings.push(note.into());
                     }
+                    let overlaps = overlaps.get(&plan.device.id).into_iter().flatten();
+                    change.warnings.extend(overlaps.cloned());
                     let others = plans.iter().filter(|p| p.device.id != plan.device.id);
                     let others: Vec<_> = others
                         .filter_map(|p| {
