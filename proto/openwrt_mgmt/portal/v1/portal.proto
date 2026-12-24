@@ -401,6 +401,24 @@ enum ConfigState {
 // that are online see them.
 message Clients {
   repeated Client clients = 1;
+  // One for each router that is online.
+  repeated RouterLink links = 2;
+}
+
+// How a router is connected to the others of its site.
+message RouterLink {
+  int64 device_id = 1;
+  // The closest router on its way to the internet. 0 if that is no router of the
+  // site, or if nobody heard it.
+  int64 parent_id = 2;
+  // On that one. It may lead to a switch, with more behind it.
+  string parent_port = 3;
+  // In Mbit/s, 0 if unknown.
+  uint32 speed = 4;
+  // The port is a Wi-Fi.
+  bool wifi = 5;
+  // The port of this router that leads there or to the internet, if known.
+  string uplink = 6;
 }
 
 message Client {

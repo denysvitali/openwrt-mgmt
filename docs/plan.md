@@ -334,6 +334,8 @@ the thing belongs to it. Queries for lists filter by org themselves. Updates of 
 - `rollout`: what is still open about revisions that were created together. Without a row, nothing is.
 - `device`: applied and failed revision, last seen, model, OpenWrt version, and its radios and LAN as last reported.
 - Clients and leases are kept in memory for connected routers only, and put together when someone looks: the gateway knows names and addresses, an access point who is on its Wi-Fi.
+- Which router is behind which port comes from the same reports (`wiring.rs`): a router is behind all that hear it on a port that does not lead to the
+  internet, and connected to the closest of them. If their bridges contradict each other, it is behind none. It is a tree in words, not a map to arrange.
 - `outage`: when a router was away for more than three minutes, for a year. `ended_at IS NULL` while it is. `server_run` says when the server was there to notice.
 - `webhook`, `alert`: where an org gets its messages, and which problems there are to tell.
 - `event`: what happened and who did it, for a year. Outlives the router or site it is about.
@@ -475,7 +477,7 @@ Status: login with Google or another provider, orgs, roles and API keys work. Le
 Status: works on the VM, including the installation of Tailscale, and in tests with routers set up like a real pair without a `lan`. The small Tailscale
 also works on an emulated big-endian MIPS with 128 MB of RAM and 8 MB of JFFS2, as an exit node in a tailnet of Headscale. Left: a change on a real router, and a login to a real tailnet.
 
-**Not now:** 802.11v (the default `wpad` cannot do it), WireGuard mesh, RADIUS, captive portal, topology map, OpenWISP import.
+**Not now:** 802.11v (the default `wpad` cannot do it), WireGuard mesh, RADIUS, captive portal, OpenWISP import.
 
 ## Testing
 

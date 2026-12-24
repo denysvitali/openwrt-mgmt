@@ -39,6 +39,7 @@ mod telemetry;
 mod updates;
 mod vault;
 mod webhook;
+mod wiring;
 
 use axum::Router;
 use axum::http::Uri;

@@ -74,6 +74,7 @@ import {
   useLoad,
 } from "./ui";
 import { useView } from "./view";
+import { Wiring } from "./Wiring";
 
 const BANDS = [
   [Band.BAND_2G, "2.4 GHz"],
@@ -297,6 +298,12 @@ export function Site({
             )}
             {(routers.length > 0 || !guided) && (
               <Routers devices={routers} onAdd={onAddRouter} />
+            )}
+            {routers.some((d) => d.approved && d.online) && (
+              <Wiring
+                devices={routers.filter((d) => d.approved)}
+                loadedAt={loadedAt}
+              />
             )}
             {routers.some((d) => d.approved) && (
               <Outages

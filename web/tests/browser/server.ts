@@ -75,6 +75,10 @@ const start = () => ({
       port: "lan2",
     },
   ] as MessageInitShape<typeof P.ClientSchema>[],
+  links: [
+    { deviceId: 10n, uplink: "wan" },
+    { deviceId: 11n, parentId: 10n, parentPort: "lan1", speed: 1000 },
+  ] as MessageInitShape<typeof P.RouterLinkSchema>[],
   settings: create(S.SiteSettingsSchema, { country: "CH" }),
   detail: {
     settings: {},
@@ -127,7 +131,10 @@ export async function serve(page: Page): Promise<State> {
         latestAgent: "0.5.0",
       });
     if (on("GET", /^clients$/))
-      return answer(P.ClientsSchema, { clients: state.clients });
+      return answer(P.ClientsSchema, {
+        clients: state.clients,
+        links: state.links,
+      });
     if (on("POST", /^sites$/)) {
       const { name } = fromBinary(P.AddSiteRequestSchema, body);
       state.sites.push({ id: BigInt(state.sites.length + 1), name });

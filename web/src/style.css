@@ -725,6 +725,45 @@ tr:hover .list-name :is(a, button) {
   background: var(--mantine-color-brand-light);
 }
 
+/* What is behind the ports of routers */
+
+.tree,
+.tree ul {
+  margin: 0;
+  padding: 0;
+  /* With "none", Safari would not call it a list. */
+  list-style: "";
+}
+
+.tree ul {
+  margin: 4px 0 0 8px;
+  border-left: 1px solid var(--field);
+}
+
+.tree li {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 5px 0;
+}
+
+.tree div {
+  min-width: 0;
+}
+
+/* The line to it. */
+.tree ul > li::before {
+  content: "";
+  flex: none;
+  width: 10px;
+  margin-top: 10px;
+  border-top: 1px solid var(--field);
+}
+
+.tree ul > li > .mantine-Badge-root {
+  flex: none;
+}
+
 /* What is waiting to be applied */
 
 .change-bar {

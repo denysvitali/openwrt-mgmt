@@ -96,6 +96,21 @@ test("the main navigation, a filter and the way back", async ({ page }) => {
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("Clients");
 });
 
+test("a site shows what is behind which port", async ({ page }) => {
+  await page.goto("/#sites/1");
+  const items = page.getByRole("listitem");
+  await expect(items.filter({ hasText: /^gateway/ })).toContainText(
+    "Internet on wan",
+  );
+  await expect(items.filter({ hasText: /^lan1/ })).toHaveText(
+    /ap-upstairs.*1 Gbit\/s.*Wi-Fi.*laptop/,
+  );
+  await expect(items.filter({ hasText: /^lan2/ })).toContainText("printer");
+  await expect(items.filter({ hasText: /^ap-garden/ })).toContainText(
+    "Offline",
+  );
+});
+
 test("the search finds everything, with the keyboard too", async ({ page }) => {
   await page.goto("/#settings");
   const field = page.getByRole("combobox", { name: "Search" });
@@ -110,7 +125,14 @@ test("the search finds everything, with the keyboard too", async ({ page }) => {
   await page.keyboard.press("Control+k");
   await expect(field).toBeFocused();
   await page.keyboard.type("upst");
+  // The search closes with it, and nobody is as fast as this test.
+  await page.evaluate(() =>
+    addEventListener("hashchange", () =>
+      setTimeout(() => document.body.classList.add("changed")),
+    ),
+  );
   await page.keyboard.press("Enter");
+  await expect(page.locator("body.changed")).toBeVisible();
   await expect(page.getByRole("heading", { level: 1 })).toHaveText(
     "ap-upstairs",
   );

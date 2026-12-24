@@ -7,7 +7,7 @@ use crate::device::Event;
 use crate::http::{Proto, Result, refuse};
 use crate::own::{Own, from_site};
 use crate::render::Subnet;
-use crate::{App, awaited, fleet, render, telemetry};
+use crate::{App, awaited, fleet, render, telemetry, wiring};
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post};
@@ -84,7 +84,7 @@ async fn list(
             .fetch_all(&app.0.db)
             .await?;
     let known = fleet::known(&app, Some(access.org)).await?;
-    let mut clients = Vec::new();
+    let (mut clients, mut links) = (Vec::new(), Vec::new());
     for (site, sealed) in sites {
         // Without the key, only the names from there are missing.
         let settings = fleet::open_site(&app, site, sealed.as_deref()).unwrap_or_default();
@@ -103,16 +103,17 @@ async fn list(
         routers.sort_by_key(|r| r.access_point);
         let missing = awaited::missing(&app.0.db, site).await?;
         clients.extend(join(site, &settings, &routers, missing));
+        links.extend(wiring::links(&routers));
     }
-    Ok(Proto(Clients { clients }))
+    Ok(Proto(Clients { clients, links }))
 }
 
 /// A router and what it says.
-struct Seen<'a> {
-    id: i64,
-    report: Report,
-    own: Own<'a>,
-    access_point: bool,
+pub struct Seen<'a> {
+    pub id: i64,
+    pub report: Report,
+    pub own: Own<'a>,
+    pub access_point: bool,
 }
 
 impl Seen<'_> {
@@ -148,7 +149,7 @@ impl Seen<'_> {
     }
 
     /// Other devices, without those between a gateway and the internet.
-    fn neighbors(&self) -> impl Iterator<Item = &Neighbor> {
+    pub fn neighbors(&self) -> impl Iterator<Item = &Neighbor> {
         let uplinks = self.report.interfaces.iter();
         let uplinks: Vec<_> = uplinks.filter(|i| !i.gateways.is_empty()).collect();
         self.report.neighbors.iter().filter(move |n| {
@@ -159,7 +160,7 @@ impl Seen<'_> {
         })
     }
 
-    fn is_wifi(&self, port: &str) -> bool {
+    pub fn is_wifi(&self, port: &str) -> bool {
         self.report
             .access_points
             .iter()
@@ -481,5 +482,12 @@ mod tests {
                 .all(|c| c.site_id == 3 && c.fixed == (c.name == "tv"))
         );
         assert_eq!(found[0].wifi.as_ref().unwrap().downloaded_bytes, 9);
+
+        // Also with the internet behind the same port, on another VLAN.
+        let links = wiring::links(&routers);
+        let links: Vec<_> = (links.iter())
+            .map(|l| (l.device_id, l.parent_id, l.parent_port.as_str()))
+            .collect();
+        assert_eq!(links, [(7, 0, ""), (5, 7, "lan1")]);
     }
 }
