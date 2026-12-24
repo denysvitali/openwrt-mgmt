@@ -396,14 +396,14 @@ pub async fn roll_out(
         Start::InWindow => window::next(&app.0.db, &changes).await?,
         _ => HashMap::new(),
     };
-    // An offline router in front would hold up the others, and one without
-    // clients could not show whether they are locked out. So would one whose
-    // window opens later.
+    // An offline router in front would hold up the others, maybe over many windows,
+    // and so would one whose window opens later. One without clients could not show
+    // whether they are locked out.
     changes.sort_by_cached_key(|c| {
         let report = app.0.online.report(c.device);
         let has_clients = report.is_some_and(|r| awaited::has_wifi_clients(&r));
         let opens = opens.get(&c.device);
-        (opens, !app.0.online.contains(c.device), !has_clients)
+        (!app.0.online.contains(c.device), opens, !has_clients)
     });
     let mut tx = app.0.db.begin().await?;
     let rollout: i64 = sqlx::query_scalar("SELECT nextval('rollout_id')")

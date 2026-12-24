@@ -55,11 +55,11 @@ pub async fn of_org(db: &PgPool, org: i64) -> sqlx::Result<HashMap<i64, (Window,
     Ok(rows.into_iter().map(window).collect())
 }
 
-/// When the window of each of these routers opened or opens next, in Unix time.
+/// When the window of each of these routers opens, in Unix time. If it is open, that is now.
 pub async fn next(db: &PgPool, changes: &[Change]) -> sqlx::Result<HashMap<i64, i64>> {
     let devices: Vec<i64> = changes.iter().map(|c| c.device).collect();
     let rows: Vec<(i64, i64)> = sqlx::query_as(AssertSqlSafe(format!(
-        "SELECT device.id, extract(epoch FROM {OPENS})::bigint
+        "SELECT device.id, extract(epoch FROM greatest({OPENS}, now()))::bigint
          FROM device JOIN site ON site.id = site_id
          WHERE device.id = ANY($1) AND {OPENS} IS NOT NULL"
     )))

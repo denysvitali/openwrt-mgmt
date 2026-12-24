@@ -674,6 +674,31 @@ mod tests {
     }
 
     #[sqlx::test]
+    async fn an_offline_router_does_not_hold_up_a_window(db: PgPool) {
+        let (app, [first, second]) = two(&db).await;
+        // This one is online, and has a site of its own.
+        let elsewhere = "INSERT INTO site (org_id, name) SELECT org_id, 'Elsewhere' FROM site";
+        run(&db, elsewhere).await;
+        let moved = "UPDATE device SET site_id = (SELECT max(id) FROM site) WHERE id = $1";
+        let moved = sqlx::query(moved).bind(second);
+        moved.execute(&db).await.unwrap();
+        app.0.online.disconnect(first);
+        for later in [
+            "UPDATE site SET window_start = 0",
+            // The window of the offline one opened before.
+            "UPDATE site SET window_start = 0, window_minutes = 1440;
+             UPDATE site SET window_start = 1 WHERE name = 'Elsewhere'",
+        ] {
+            run(&db, CLOSED).await;
+            run(&db, later).await;
+            apply(&app, &[first, second], None, Start::InWindow).await;
+            let ahead = "SELECT device_id FROM revision WHERE first ORDER BY number DESC, rollout DESC LIMIT 1";
+            let ahead: i64 = sqlx::query_scalar(ahead).fetch_one(&db).await.unwrap();
+            assert_eq!(ahead, second);
+        }
+    }
+
+    #[sqlx::test]
     async fn another_change_replaces_a_planned_one(db: PgPool) {
         let (app, [first, second]) = two(&db).await;
         run(&db, CLOSED).await;
