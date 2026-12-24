@@ -56,7 +56,7 @@ What would make people choose this, in the order to build it.
 - [ ] **Sign releases** (M, agent). Package and checksum come from the same place, so whoever can write releases gets root on all routers. Ed25519 with `ring`, two keys in the agent, one of them offline. Publish signatures a release before the agent insists on them, also for Tailscale and the fallback.
 - [ ] **Update `golang.org/x/net` in `tailscale/go.mod`** (S). The weekly audit finds GO-2026-7051 in it, so it is red. Changes the image on small routers: try it with `mise run tailscale mips`.
 - [ ] **Any OpenID Connect provider** (M). Authentik, Keycloak, Entra. Brings 2FA without us building it.
-- [ ] **Change `ENCRYPTION_KEY`** (S). Today that means losing all settings. Accept the old one next to the new one, and encrypt again at the start.
+- [ ] **Change `ENCRYPTION_KEY`** (S). Also of `webhook.sealed`, `blueprint.settings` and `site.blueprint_links`. Today that means losing all settings. Accept the old one next to the new one, and encrypt again at the start.
 - [ ] **Limits for handshakes and status messages** (S). One router can cost all others the database. Too tight is dangerous: who cannot get through while a change is tested goes back.
 - [ ] **Take back access** (S). Offer to delete the keys of someone who is removed. "Log out everywhere".
 - [ ] **Limits set on the router** (M, agent). "Only monitor", "no Tailscale", "never send Wi-Fi passwords", which the server cannot change. Good for trying this out.
@@ -71,8 +71,6 @@ What would make people choose this, in the order to build it.
 
 ## Decisions for the owner
 
-- **A. May the server send messages itself?** The plan leaves that to Prometheus. Recommended: yes, for webhooks. HTTPS only, no private
-  addresses, no redirects, limited per org, as tenants could use it to reach into the server's network. Google is then no longer the only connection out.
 - **B. May the server have more installed than Tailscale?** Recommended: only a fixed list inside the agent, starting with SQM. Without it, SQM and WireGuard are off the table.
 
 ## Left out on purpose

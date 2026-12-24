@@ -10,7 +10,9 @@ use crate::own::Own;
 use crate::review::{review, room_for_tailscale};
 use crate::telemetry::Subject;
 use crate::vault::Vault;
-use crate::{App, blueprint, channels, edits, firmware, history, import, render, rollout, telemetry, updates};
+use crate::{
+    App, blueprint, channels, edits, firmware, history, import, render, rollout, telemetry, updates,
+};
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post, put};

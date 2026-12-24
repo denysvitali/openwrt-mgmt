@@ -25,7 +25,8 @@ use std::collections::HashMap;
 /// Older agents cannot do it.
 const MIN_PROTOCOL: i64 = 7;
 /// Agents give up sooner, except for writing the image.
-const RUNNING: &str = "(openwrt_sent <> '' AND openwrt_sent_at > now() - interval '30 minutes')";
+const RUNNING: &str =
+    "(approved AND openwrt_sent <> '' AND openwrt_sent_at > now() - interval '30 minutes')";
 /// Writing the image and the first start take a few minutes.
 const SILENT: &str = "(openwrt_sent <> ''
     AND greatest(openwrt_sent_at, last_seen) < now() - interval '15 minutes')";

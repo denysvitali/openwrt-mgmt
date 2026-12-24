@@ -77,7 +77,7 @@ camelCase, and 64-bit numbers as strings.
 
 The server needs `ENCRYPTION_KEY` for this, from `openssl rand -hex 32`. It protects the settings, which contain Wi-Fi passwords.
 **Keep a copy: without it, the stored settings are lost.** Routers keep working either way.
-To start over without it: `UPDATE site SET settings = NULL, blueprint_id = NULL, blueprint_links = NULL; DELETE FROM blueprint; UPDATE device SET sealed_settings = NULL; DELETE FROM revision;`
+To start over without it: `UPDATE site SET settings = NULL, blueprint_id = NULL, blueprint_links = NULL; DELETE FROM blueprint; DELETE FROM webhook; UPDATE device SET sealed_settings = NULL; DELETE FROM revision;`
 
 1. Open a site, set its country, and add Wi-Fi networks, networks and fixed addresses.
 2. If the site has several routers, make all but one of them access points, on the page of each router.

@@ -6,7 +6,7 @@
 
 use crate::exposure::{Firewall, Found};
 use crate::fleet::{is_access_point, plans, select};
-use crate::{App, config};
+use crate::{App, config, silent};
 use openwrt_mgmt_proto::portal::ConfigState;
 use sqlx::AssertSqlSafe;
 use std::collections::HashMap;
@@ -17,6 +17,21 @@ pub struct Glance {
     pub state: (ConfigState, String),
     pub access_point: bool,
     pub openings: Vec<Found>,
+    pub wifi: silent::Applied,
+}
+
+/// The Wi-Fi that is not on the air, of the routers of some orgs.
+pub async fn silent_wifi(
+    app: &App,
+    orgs: impl IntoIterator<Item = i64>,
+) -> Result<HashMap<i64, Vec<String>>, sqlx::Error> {
+    let mut found = HashMap::new();
+    for org in orgs {
+        for site in of_org(app, org).await? {
+            found.extend((site.iter()).map(|g| (g.device, silent::names(app, g.device, &g.wifi))));
+        }
+    }
+    Ok(found)
 }
 
 /// The routers of a site, and the hash of what they were planned from.
@@ -58,6 +73,7 @@ pub async fn of_org(app: &App, org: i64) -> Result<Vec<Arc<Vec<Glance>>>, sqlx::
                 state: config::state(&plan),
                 access_point: is_access_point(&plan.settings, &plan.report),
                 openings: Firewall::reported(&plan.settings, &plan.report).openings(),
+                wifi: silent::applied(&plan),
             };
             planned.entry(plan.device.site_id).or_default().push(glance);
         }

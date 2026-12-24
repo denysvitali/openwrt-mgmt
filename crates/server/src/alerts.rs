@@ -6,7 +6,7 @@
 //! is tried again. Problems from before the webhook are never mentioned.
 
 use crate::webhook::{self, Message};
-use crate::{App, awaited, rollout, updates};
+use crate::{App, awaited, firmware, glance, rollout, updates};
 use openwrt_mgmt_proto::portal::AgentUpdate;
 use openwrt_mgmt_proto::settings::Webhook;
 use serde_json::json;
@@ -37,18 +37,22 @@ enum Kind {
     ClientsMissing,
     UpdateFailed,
     UpdateSilent,
+    WifiSilent,
+    UpgradeSilent,
     Hot,
     PacketLoss,
 }
 
 impl Kind {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 10] = [
         Self::Offline,
         Self::ConfigFailed,
         Self::RolloutWaits,
         Self::ClientsMissing,
         Self::UpdateFailed,
         Self::UpdateSilent,
+        Self::WifiSilent,
+        Self::UpgradeSilent,
         Self::Hot,
         Self::PacketLoss,
     ];
@@ -61,6 +65,8 @@ impl Kind {
             Self::ClientsMissing => "clients_missing",
             Self::UpdateFailed => "agent_update_failed",
             Self::UpdateSilent => "agent_update_silent",
+            Self::WifiSilent => "wifi_silent",
+            Self::UpgradeSilent => "openwrt_upgrade_silent",
             Self::Hot => "hot",
             Self::PacketLoss => "packet_loss",
         }
@@ -73,7 +79,9 @@ impl Kind {
             Self::ConfigFailed => 0,
             // After a restart of the server, routers have to say who is there.
             Self::RolloutWaits | Self::ClientsMissing => 2,
-            Self::PacketLoss => 5,
+            // These have waited long before that.
+            Self::WifiSilent => 2,
+            Self::PacketLoss | Self::UpgradeSilent => 5,
             // Longer than an update of the server takes.
             Self::Offline | Self::UpdateSilent => 8,
             Self::Hot => 15,
@@ -136,6 +144,26 @@ impl Kind {
             (Self::UpdateSilent, true) => (
                 "Back after agent update",
                 format!("{{}} {is} back after an agent update."),
+            ),
+            (Self::WifiSilent, false) => (
+                "Wi-Fi not on the air",
+                format!(
+                    "{{}} {have} Wi-Fi that is not on the air. Often, its channel is not allowed \
+                     in the country."
+                ),
+            ),
+            (Self::WifiSilent, true) => (
+                "Wi-Fi on the air again",
+                "All Wi-Fi of {} is on the air.".into(),
+            ),
+            (Self::UpgradeSilent, false) => (
+                "Lost after OpenWrt upgrade",
+                "{} did not come back from an upgrade of OpenWrt. Someone may have to go there."
+                    .into(),
+            ),
+            (Self::UpgradeSilent, true) => (
+                "Back after OpenWrt upgrade",
+                format!("{{}} {is} back after an upgrade of OpenWrt."),
             ),
             (Self::Hot, false) => ("Too hot", format!("{{}} {is} over 100 °C hot.")),
             (Self::Hot, true) => ("Cooled down", format!("{{}} {have} cooled down.")),
@@ -375,6 +403,9 @@ async fn observe(app: &App, losses: &mut Losses, busy: &HashSet<i64>) -> sqlx::R
         let updates = updates::states(app, None).await?;
         let returned = awaited::returned(db, None).await?;
         let rollouts = rollout::open(app, None).await?;
+        let upgrades = firmware::open(app, None).await?;
+        let orgs: HashSet<i64> = routers.iter().map(|r| r.org_id).collect();
+        let silent = glance::silent_wifi(app, orgs).await?;
         for router in &routers {
             let id = router.id;
             let summary = app.0.online.summary(id);
@@ -397,6 +428,10 @@ async fn observe(app: &App, losses: &mut Losses, busy: &HashSet<i64>) -> sqlx::R
                     Kind::UpdateSilent => {
                         Now::is(update.is_some_and(|u| u.state == AgentUpdate::Silent))
                     }
+                    // After a disconnect, nobody knows.
+                    Kind::WifiSilent if !app.0.online.contains(id) => Now::Unknown,
+                    Kind::WifiSilent => Now::is(silent.get(&id).is_some_and(|s| !s.is_empty())),
+                    Kind::UpgradeSilent => Now::is(upgrades.get(&id).is_some_and(|u| u.silent)),
                     Kind::Hot => {
                         let temperature = summary.as_ref().and_then(|s| s.temperature);
                         Now::above(temperature, 100.0, 95.0, is_known)

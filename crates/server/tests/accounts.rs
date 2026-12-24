@@ -909,9 +909,17 @@ async fn every_change_leaves_an_event_in_its_org(db: PgPool) {
     let things = things(&site, &device).into_iter();
     for (method, path) in things.chain(blueprint_things(&blueprint)) {
         let tried = method == Method::GET
-            || ["scan", "restart", "log", "openwrt", "install", "replace/1", "move/1"]
-                .iter()
-                .any(|a| path.ends_with(&format!("/{a}")));
+            || [
+                "scan",
+                "restart",
+                "log",
+                "openwrt",
+                "install",
+                "replace/1",
+                "move/1",
+            ]
+            .iter()
+            .any(|a| path.ends_with(&format!("/{a}")));
         assert!(
             tried || used.borrow().contains(&(method, path.clone())),
             "{path}"

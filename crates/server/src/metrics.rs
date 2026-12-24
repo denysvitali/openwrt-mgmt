@@ -3,7 +3,7 @@
 
 use crate::auth::Access;
 use crate::exposure::Firewall;
-use crate::{App, awaited, firmware, fleet, rollout, silent, updates};
+use crate::{App, awaited, firmware, fleet, glance, rollout, updates};
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::get;
@@ -36,6 +36,10 @@ async fn metrics(app: &App, org: Option<i64>) -> Result<String, StatusCode> {
     let upgrades = firmware::open(app, org).await.map_err(failed)?;
     let returned = awaited::returned(&app.0.db, org).await.map_err(failed)?;
     let rollouts = rollout::open(app, org).await.map_err(failed)?;
+    let orgs = "SELECT id FROM org WHERE $1::bigint IS NULL OR id = $1";
+    let orgs = sqlx::query_scalar(orgs).bind(org).fetch_all(&app.0.db);
+    let orgs: Vec<i64> = orgs.await.map_err(failed)?;
+    let silent = glance::silent_wifi(app, orgs).await.map_err(failed)?;
     let mut out = String::new();
     let mut gauge = |name: &str, help: &str, value: &dyn Fn(&fleet::Known) -> Option<f64>| {
         let _ = writeln!(out, "# HELP {name} {help}\n# TYPE {name} gauge");
@@ -86,7 +90,7 @@ async fn metrics(app: &App, org: Option<i64>) -> Result<String, StatusCode> {
     gauge(
         "openwrt_mgmt_router_silent_wifi",
         "Wi-Fi networks it should have on the air, but does not.",
-        &|p| Some(silent::names(app, p).len() as f64),
+        &|p| Some(silent.get(&p.device.id).map_or(0, Vec::len) as f64),
     );
     gauge(
         "openwrt_mgmt_router_open_to_internet",

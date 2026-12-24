@@ -7,8 +7,8 @@ use crate::fleet;
 use crate::glance::{self, Glance};
 use crate::http::{self, Body, Proto, Result, refuse};
 use crate::{
-    App, awaited, blueprint, clients, config, firmware, hex, metrics, orgs, outages, place, random, rollout, silent,
-    updates, webhook,
+    App, awaited, blueprint, clients, config, firmware, hex, metrics, orgs, outages, place, random,
+    rollout, silent, updates, webhook,
 };
 use axum::Extension;
 use axum::Router;
@@ -18,7 +18,8 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use openwrt_mgmt_proto::portal::{
-    AddSiteRequest, AgentUpdate, ArchivedDevice, Blueprint, Device, EnrollmentToken, EventKind, Overview, Site,
+    AddSiteRequest, AgentUpdate, ArchivedDevice, Blueprint, Device, EnrollmentToken, EventKind,
+    Overview, Site,
 };
 use ring::digest;
 use std::collections::HashMap;
@@ -242,7 +243,7 @@ async fn overview(
             new_agent: update.version,
             openwrt_upgrade: upgrade.version,
             openwrt_silent: upgrade.silent,
-            silent_wifi: plan.map(|p| silent::names(&app, p)).unwrap_or_default(),
+            silent_wifi: glance.map_or_else(Vec::new, |g| silent::names(&app, row.id, &g.wifi)),
             local_changes: report.map_or(0, |r| r.local_changes.len() as u32),
             openings,
             site: row.site,

@@ -55,40 +55,52 @@ impl OnAir {
     }
 }
 
-/// The Wi-Fi of the site that a router has applied, for example "Home on 5 GHz".
-pub fn names(app: &App, plan: &Plan) -> Vec<String> {
-    let id = plan.device.id;
+/// The Wi-Fi of the site in what a router has applied: the radio and the name.
+pub type Applied = Vec<(String, String)>;
+
+/// Nothing if nobody knows what the router has.
+pub fn applied(plan: &Plan) -> Applied {
+    match plan.unknown {
+        true => Vec::new(),
+        false => networks(&plan.current),
+    }
+}
+
+fn networks(config: &Apply) -> Applied {
+    let wireless = config.packages.iter().filter(|p| p.name == "wireless");
+    (wireless.flat_map(|p| &p.sections))
+        .filter(|s| s.r#type == "wifi-iface" && is_from_site(&s.name) && !is_off(s))
+        .map(|s| (scalar(s, "device").into(), scalar(s, "ssid").into()))
+        .collect()
+}
+
+/// Those that are not on the air, for example "Home on 5 GHz".
+pub fn names(app: &App, id: i64, applied: &Applied) -> Vec<String> {
     let (Some(on_air), Some(report)) = (app.0.online.on_air(id), app.0.online.report(id)) else {
         return Vec::new();
     };
-    // Nobody knows what it has.
-    if plan.unknown {
-        return Vec::new();
-    }
-    let missing = wanted(&plan.current, &report);
+    let missing = wanted(applied, &report);
     let missing = missing.into_iter().filter(|n| on_air.lacks(n));
     let name = |(ssid, band): Network| format!("{ssid} on {}", band_names(&[band]));
     missing.map(name).collect()
 }
 
-fn wanted(applied: &Apply, report: &Report) -> BTreeSet<Network> {
+fn wanted(applied: &Applied, report: &Report) -> BTreeSet<Network> {
     // Without the tool, the router cannot tell.
     let mut packages = report.packages.iter();
     if !packages.any(|p| ["iw", "iw-full"].contains(&p.name.as_str())) {
         return BTreeSet::new();
     }
-    let wireless = applied.packages.iter().filter(|p| p.name == "wireless");
-    let networks = (wireless.flat_map(|p| &p.sections))
-        .filter(|s| s.r#type == "wifi-iface" && is_from_site(&s.name) && !is_off(s));
-    let network = |section| {
+    let network = |(name, ssid): &(String, String)| {
         let mut radios = report.radios.iter();
-        let radio = radios.find(|r| r.name == scalar(section, "device"))?;
+        let radio = radios.find(|r| r.name == *name)?;
         // Others have tools of their own.
         let known = scalar(radio, "type") == "mac80211" && !is_off(radio);
-        let ssid = scalar(section, "ssid").to_string();
-        known.then(|| Some((ssid, band_of(radio)?))).flatten()
+        known
+            .then(|| Some((ssid.clone(), band_of(radio)?)))
+            .flatten()
     };
-    networks.filter_map(network).collect()
+    applied.iter().filter_map(network).collect()
 }
 
 #[cfg(test)]
@@ -117,6 +129,7 @@ mod tests {
             )],
             ..Default::default()
         };
+        let applied = networks(&applied);
         let ap = |frequency_mhz| AccessPoint {
             ssid: "Home".into(),
             frequency_mhz,
