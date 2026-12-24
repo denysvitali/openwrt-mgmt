@@ -142,8 +142,8 @@ function Uplink({ device, report }: { device: Device; report: Report }) {
           >
             It runs with {bitRate(device.slowCable.speed * 125_000)}, and had{" "}
             {bitRate(device.slowCable.best * 125_000)} within the last week.
-            Often, the cable or its plug is broken. If this is on purpose, it is
-            forgotten after a week.
+            Often, the cable or its plug is broken. If this is how it should be,
+            the notice goes away after a week.
           </Alert>
         )}
         {uplinks.map((uplink) => (

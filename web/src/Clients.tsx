@@ -544,7 +544,7 @@ function Details({
           loading={busy}
           onClick={block}
         >
-          {client.blocked ? "Blocked, change" : "Block from the Wi-Fi"}
+          {client.blocked ? "Blocked" : "Block"}
         </Button>
       </Group>
       {(wifi || client.away) && (
