@@ -156,7 +156,7 @@ pub async fn store(
 ) -> std::result::Result<(), sqlx::Error> {
     let mut tx = app.0.db.begin().await?;
     match status.step() {
-        FirmwareStep::Downloading | FirmwareStep::Checking => {}
+        FirmwareStep::Downloading | FirmwareStep::Checking | FirmwareStep::Restoring => {}
         FirmwareStep::Installing => {
             // From here on, it is away for as long as this takes.
             let query = "UPDATE device SET openwrt_sent_at = now()

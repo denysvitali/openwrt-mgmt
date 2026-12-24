@@ -4,7 +4,8 @@
 # The new system has all of this on flash twice until its first boot is over, and may be
 # larger. If that does not fit, OpenWrt loses the settings too.
 openwrt_mgmt_fits() {
-	local free="$(df -k / | awk 'END { print $4 }')"
+	# The agent knows better if programs are on a disk.
+	local free="${OPENWRT_MGMT_FREE:-$(df -k / | awk 'END { print $4 }')}"
 	[ "$free" -ge $(($(wc -c <"$1") / 1024 + 1024)) ]
 }
 

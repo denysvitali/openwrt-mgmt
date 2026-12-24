@@ -2,6 +2,7 @@ mod agent;
 mod channels;
 mod clock;
 mod conn;
+mod extroot;
 mod firmware;
 mod fsops;
 mod identity;
@@ -129,7 +130,7 @@ fn start() -> Result<(), Box<dyn Error>> {
             let identity = Identity::open(&state, token)?;
             let tailscale = tailscale::Manager::new(upgrades.clone());
             tailscale.resume();
-            let firmware = firmware::Manager::new(builds, state, run_dir);
+            let firmware = firmware::Manager::new(builds, state, run_dir, endpoint.host().into());
             let metrics = metrics::Collector::new(endpoint.host());
             Agent {
                 store,

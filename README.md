@@ -280,4 +280,6 @@ uci commit openwrt-mgmt
 The agent still updates itself, unless that is turned off for the site. The server still sees the config without passwords, and who is connected.
 
 Within a release line, a router can also be upgraded from the portal, on its page under "System". It then asks OpenWrt's build
-service for an image with its packages. Not if a disk extends its flash (extroot): that has to be done by hand. To use another one, set `openwrt-mgmt.agent.builds` on the router to its address.
+service for an image with its packages. If a disk
+extends its flash (extroot), the router first runs from flash, then moves the new system to the disk and installs the other packages again.
+What was on the disk stays there in `openwrt-mgmt-before-VERSION`, until the next upgrade. To use another one, set `openwrt-mgmt.agent.builds` on the router to its address.

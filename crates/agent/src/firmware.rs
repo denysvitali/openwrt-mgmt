@@ -10,10 +10,11 @@
 
 use crate::agent::VERSION;
 use crate::conn::post;
+use crate::extroot::{self, Step};
 use crate::identity::release_field;
 use crate::report::read;
 use crate::store::is_applying;
-use crate::system::{free_memory, text, ubus};
+use crate::system::{free_memory, free_storage, text, ubus};
 use crate::upgrade::{Published, run, run_while};
 use openwrt_mgmt_proto::parse_version;
 use openwrt_mgmt_proto::v1::{FirmwareStatus, FirmwareStep};
@@ -21,6 +22,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::error::Error;
 use std::fs::{self, File};
+use std::net::{IpAddr, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -47,6 +49,11 @@ const MAX_ANSWER: u64 = 4 * 1024 * 1024;
 /// Not in OpenWrt's repositories. It takes care of itself.
 const OWN_PACKAGE: &str = "openwrt-mgmt-agent";
 
+/// When to try again to install what was on a disk.
+const AGAIN_AFTER: Duration = Duration::from_secs(600);
+/// What has to stay free on a disk with programs.
+const DISK_RESERVE: u64 = 32 * 1024 * 1024;
+
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 /// What decides about the image a router needs.
@@ -68,6 +75,9 @@ struct Installed {
     provides: Vec<String>,
     /// Another package brings it along.
     needed: bool,
+    /// The router may not get online without it.
+    essential: bool,
+    size: u64,
 }
 
 /// An image that was built for this router.
@@ -80,6 +90,9 @@ struct Image {
     size: u64,
     missing: Vec<String>,
     without: Vec<String>,
+    /// The section of the disk with the programs, and what gets installed on it later.
+    disk: Option<String>,
+    later: Vec<String>,
 }
 
 enum News {
@@ -88,6 +101,9 @@ enum News {
     Newest,
     Built(Box<Image>),
     Checked,
+    /// Except for these packages.
+    Restored(Vec<String>),
+    Again(String),
     Failed(String),
 }
 
@@ -102,11 +118,15 @@ pub struct Manager {
     asked: Option<Instant>,
     /// Everything is checked.
     ready: bool,
+    /// After an upgrade, if the router keeps its programs on a disk.
+    left: Option<Step>,
+    again: Option<Instant>,
+    host: String,
 }
 
 impl Manager {
-    pub fn new(builds: String, state: PathBuf, run_dir: PathBuf) -> Self {
-        let manager = Self {
+    pub fn new(builds: String, state: PathBuf, run_dir: PathBuf, host: String) -> Self {
+        let mut manager = Self {
             builds,
             state,
             run_dir,
@@ -115,7 +135,14 @@ impl Manager {
             running: None,
             asked: None,
             ready: false,
+            left: None,
+            again: None,
+            host,
         };
+        match extroot::left(&manager.state) {
+            Ok(left) => manager.left = left,
+            Err(e) => manager.fail(e),
+        }
         // Of an agent that was restarted meanwhile.
         let _ = fs::remove_file(manager.image_file());
         manager
@@ -127,7 +154,7 @@ impl Manager {
 
     /// Whether an upgrade was asked for and is not over.
     pub fn is_busy(&self) -> bool {
-        self.asked.is_some()
+        self.asked.is_some() || self.left.is_some() && self.again.is_none()
     }
 
     /// Finds out whether there is a newer version, and has an image built. Changes
@@ -141,8 +168,8 @@ impl Manager {
             step: FirmwareStep::Asking.into(),
             ..Default::default()
         };
-        let service = self.service();
-        self.start(move |news| service.build(news));
+        let (service, host) = (self.service(), self.host.clone());
+        self.start(move |news| service.build(news, &host));
     }
 
     /// Gets and checks the image that an admin has seen.
@@ -183,6 +210,7 @@ impl Manager {
                         image: image.hash.clone(),
                         missing: image.missing.clone(),
                         without: image.without.clone(),
+                        later: image.later.clone(),
                         ..Default::default()
                     };
                     self.image = Some(*image);
@@ -192,9 +220,33 @@ impl Manager {
                     self.ready = true;
                     self.running = None;
                 }
+                News::Restored(failed) => {
+                    self.left = None;
+                    self.running = None;
+                    self.status = FirmwareStatus::default();
+                    if !failed.is_empty() {
+                        self.status.failure = format!(
+                            "OpenWrt was upgraded, but these packages could not be installed \
+                             again: {}",
+                            failed.join(", ")
+                        );
+                    }
+                }
+                News::Again(why) => {
+                    self.running = None;
+                    self.again = Some(Instant::now());
+                    self.status = FirmwareStatus {
+                        failure: format!(
+                            "OpenWrt was upgraded, but its other packages are not back yet. The \
+                             router tries again: {why}"
+                        ),
+                        ..Default::default()
+                    };
+                }
                 News::Failed(why) => self.fail(why),
             }
         }
+        changed |= is_free && self.restore();
         // Nobody expects the router to go away hours later.
         if self.ready && self.asked.is_none_or(|t| t.elapsed() > ASKED_TIMEOUT) {
             self.fail("The router was busy with something else for too long".into());
@@ -207,15 +259,67 @@ impl Manager {
         changed
     }
 
-    /// The last step can begin once the server knows about it.
+    /// Goes on after an upgrade. Whether the status has changed.
+    fn restore(&mut self) -> bool {
+        if self.running.is_some()
+            || self.asked.is_some()
+            || self.again.is_some_and(|t| t.elapsed() < AGAIN_AFTER)
+            || self.status.step() == FirmwareStep::Restoring
+        {
+            return false;
+        }
+        match self.left {
+            None => return false,
+            Some(Step::Move) if !extroot::is_flash_ready() || is_applying(&self.state) => {
+                return false;
+            }
+            Some(Step::Move) => {}
+            Some(Step::Install) => {
+                self.again = None;
+                let state = self.state.clone();
+                self.start(move |_| {
+                    Ok(match extroot::install(&state) {
+                        Ok(failed) => News::Restored(failed),
+                        Err(e) => News::Again(e),
+                    })
+                });
+            }
+        }
+        self.status = FirmwareStatus {
+            step: FirmwareStep::Restoring.into(),
+            ..Default::default()
+        };
+        true
+    }
+
+    /// The router is about to restart, which can begin once the server knows about it.
     pub fn is_installing(&self) -> bool {
-        self.status.step() == FirmwareStep::Installing
+        match self.status.step() {
+            FirmwareStep::Installing => true,
+            FirmwareStep::Restoring => self.left == Some(Step::Move),
+            _ => false,
+        }
     }
 
     /// Writes the new system, which ends this process. Nothing else happens
     /// meanwhile, so no config can be on trial. Only returns if it did not work.
     pub fn install(&mut self) {
+        if self.left == Some(Step::Move) {
+            return self.move_back();
+        }
+        let image = self.image.clone().unwrap_or_default();
         let mut command = Command::new("sysupgrade");
+        if let Some(disk) = &image.disk {
+            let release = &image.router.release;
+            if let Err(e) = extroot::prepare(&self.state, disk, release, &image.later) {
+                extroot::cancel(&self.state);
+                return self.fail(e);
+            }
+            // Otherwise it would look at the disk.
+            if let Some(room) = room_on_flash(&read("/proc/mtd"), image.size) {
+                command.env("OPENWRT_MGMT_FREE", (room / 1024).to_string());
+            }
+        }
         // See /lib/upgrade/openwrt-mgmt.sh.
         command.env("OPENWRT_MGMT_REQUIRED", "1");
         command.arg(self.image_file());
@@ -226,7 +330,31 @@ impl Manager {
             }
             Err(e) => format!("OpenWrt refused to start: {e}"),
         };
+        if image.disk.is_some() {
+            extroot::cancel(&self.state);
+        }
         self.fail(failure);
+    }
+
+    /// If this fails, the router goes on without its disk.
+    fn move_back(&mut self) {
+        eprintln!("moving the new system to the disk");
+        let moved = extroot::move_back(&self.state, &self.run_dir);
+        let restarted = moved.and_then(|()| {
+            let reboot = self.explained(&mut Command::new("reboot"), CHECK_TIMEOUT);
+            reboot.map_err(|e| e.to_string())
+        });
+        let failure = match restarted {
+            Ok(()) => {
+                sleep(INSTALL_TIMEOUT);
+                "The router did not restart".into()
+            }
+            Err(e) => e,
+        };
+        self.left = None;
+        self.fail(format!(
+            "OpenWrt was upgraded, but runs from flash, without the disk and its packages: {failure}"
+        ));
     }
 
     fn service(&self) -> Service {
@@ -255,7 +383,8 @@ impl Manager {
 
     /// While the image is on its way, this has to wait until it is there.
     pub fn refuse(&mut self, why: &str) {
-        if !self.is_busy() || self.ready {
+        let is_moving = self.left.take().is_some();
+        if !self.is_busy() || self.ready || is_moving {
             self.fail(why.into());
         }
     }
@@ -284,14 +413,17 @@ impl Service {
         self.run_dir.join("openwrt.bin")
     }
 
-    fn build(&self, news: &Sender<News>) -> Result<News> {
+    fn build(&self, news: &Sender<News>, host: &str) -> Result<News> {
         fs::create_dir_all(&self.run_dir)?;
         let router = Router::read();
         router.check()?;
-        if has_extroot(&crate::report::run("uci", &["-q", "show", "fstab"])) {
-            return Err("This router keeps its programs on a disk (extroot). They are for the \
-                old system, so it might not come back from an upgrade. Do it by hand, next to the router"
-                .into());
+        let disk = extroot::find()?;
+        if disk.is_some() && is_in_tailnet(host) {
+            return Err(
+                "The router reaches this server through Tailscale, which does not fit on \
+                its flash next to the new system. Use an address of the server without it"
+                    .into(),
+            );
         }
         let latest: Value = serde_json::from_str(&self.get("json/v1/latest.json")?)?;
         let Some(version) = newest(&latest, &router.release)? else {
@@ -305,6 +437,10 @@ impl Service {
         let others = self.get(&format!("{place}/packages/{arch}-index.json"))?;
         let (wanted, mut missing) = select(&router.packages, &[&target, &others]);
         drop((target, others));
+        let (wanted, later) = match disk {
+            Some(_) => router.split(wanted)?,
+            None => (wanted, Vec::new()),
+        };
 
         let request = json!({
             "client": format!("openwrt-mgmt/{VERSION}"),
@@ -332,6 +468,7 @@ impl Service {
         missing.extend(wanted.iter().filter(has).cloned());
         image.missing = missing;
         image.router = router;
+        (image.disk, image.later) = (disk, later);
         Ok(News::Built(Box::new(image)))
     }
 
@@ -434,8 +571,31 @@ impl Router {
             target,
             filesystem: text(&board["rootfs_type"]),
             efi: Path::new("/sys/firmware/efi").exists(),
-            packages: installed(&read("/lib/apk/db/installed")),
+            packages: installed(
+                &read("/lib/apk/db/installed"),
+                &read("/rom/lib/apk/db/installed"),
+            ),
         }
+    }
+
+    /// What has to be in the image, and what gets installed on a disk afterwards.
+    fn split(&self, wanted: Vec<String>) -> Result<(Vec<String>, Vec<String>)> {
+        let others = || self.packages.iter().filter(|p| !p.essential);
+        let needed = others().map(|p| p.size).sum::<u64>() + DISK_RESERVE;
+        // The old ones stay on the disk too.
+        if free_storage() < needed {
+            let megabytes = needed.div_ceil(1024 * 1024);
+            return Err(format!(
+                "The disk with the programs needs {megabytes} MB of free space, as it \
+                keeps the old ones"
+            )
+            .into());
+        }
+        let is_other = |name: &String| others().any(|p| p.name == *name);
+        let (mut later, first): (Vec<_>, Vec<_>) = wanted.into_iter().partition(is_other);
+        // The others bring these along.
+        later.retain(|name| others().any(|p| p.name == *name && !p.needed));
+        Ok((first, later))
     }
 
     fn check(&self) -> Result<()> {
@@ -456,18 +616,6 @@ impl Router {
         }
         Ok(())
     }
-}
-
-/// Whether a disk takes the place of the flash. An upgrade only replaces what is on flash.
-fn has_extroot(fstab: &str) -> bool {
-    let is_root = |line: &str| {
-        let (option, value) = line.split_once('=')?;
-        let section = option.strip_suffix(".target")?;
-        let is_root = ["/", "/overlay"].contains(&value.trim_matches('\''));
-        let is_off = fstab.lines().any(|l| l == format!("{section}.enabled='0'"));
-        Some(is_root && !is_off)
-    };
-    fstab.lines().any(|line| is_root(line) == Some(true))
 }
 
 /// PCs and virtual machines all share one.
@@ -493,10 +641,35 @@ fn newest(latest: &Value, current: &str) -> Result<Option<String>> {
     }
 }
 
+/// Whether an address of the host is one of Tailscale.
+fn is_in_tailnet(host: &str) -> bool {
+    let mut addresses = (host.trim_matches(['[', ']']), 443)
+        .to_socket_addrs()
+        .into_iter()
+        .flatten();
+    addresses.any(|address| match address.ip() {
+        IpAddr::V4(ip) => ip.octets()[0] == 100 && ip.octets()[1] & 0xc0 == 64,
+        IpAddr::V6(ip) => ip.segments()[..3] == [0xfd7a, 0x115c, 0xa1e0],
+    })
+}
+
+/// What is left next to an image, in bytes. `None` if the flash is not divided like that.
+fn room_on_flash(partitions: &str, image: u64) -> Option<u64> {
+    let line = partitions.lines().find(|l| l.ends_with("\"firmware\""))?;
+    let size = u64::from_str_radix(line.split_whitespace().nth(1)?, 16).ok()?;
+    Some(size.saturating_sub(image))
+}
+
 /// Reads what `apk` knows: entries of lines such as `P:name`, separated by empty ones.
-fn installed(database: &str) -> Vec<Installed> {
+/// `stock` is the same for the image that is on flash.
+fn installed(database: &str, stock: &str) -> Vec<Installed> {
     let mut needed = BTreeSet::new();
-    let mut found = Vec::new();
+    let mut found: Vec<Installed> = Vec::new();
+    // Without a disk, both are the same, and this does not matter.
+    let stock = match stock {
+        "" => Vec::new(),
+        _ => installed(stock, ""),
+    };
     for entry in database.split("\n\n") {
         let field = |key: &str| {
             let line = entry.lines().find_map(|l| l.strip_prefix(key));
@@ -519,7 +692,23 @@ fn installed(database: &str) -> Vec<Installed> {
                 .into(),
             provides,
             needed: false,
+            // Drivers, what they load, and ways to go online.
+            essential: name.starts_with("kmod-")
+                || name == "block-mount"
+                || entry
+                    .lines()
+                    .any(|l| l.starts_with("F:lib/netifd") || l.starts_with("F:lib/firmware")),
+            size: field("I:").next().and_then(|n| n.parse().ok()).unwrap_or(0),
         });
+    }
+    // The image has them already, or something they took the place of.
+    let is_there = |name: &str| found.iter().any(|p| p.name == name);
+    let (kept, replaced): (Vec<_>, Vec<_>) = stock.iter().partition(|p| is_there(&p.name));
+    let kept: BTreeSet<&str> = kept.iter().map(|p| p.name.as_str()).collect();
+    let replaced: BTreeSet<&String> = replaced.iter().flat_map(|p| &p.provides).collect();
+    for package in &mut found {
+        package.essential |= kept.contains(package.name.as_str())
+            || package.provides.iter().any(|p| replaced.contains(p));
     }
     for package in &mut found {
         package.needed = package.provides.iter().any(|p| needed.contains(p));
@@ -636,7 +825,7 @@ mod tests {
             profile: "tplink_archer-c7-v2".into(),
             filesystem: "squashfs".into(),
             efi: false,
-            packages: installed(DATABASE),
+            packages: installed(DATABASE, ""),
         }
     }
 
@@ -729,17 +918,6 @@ mod tests {
     }
 
     #[test]
-    fn notices_a_disk_in_place_of_the_flash() {
-        let mount = |target: &str, enabled: &str| {
-            let name = "fstab.@mount[0]";
-            format!("{name}=mount\n{name}.target='{target}'\n{name}.enabled='{enabled}'\n")
-        };
-        assert!(has_extroot(&mount("/overlay", "1")) && has_extroot(&mount("/", "1")));
-        assert!(!has_extroot(&mount("/overlay", "0")) && !has_extroot(&mount("/mnt/sda1", "1")));
-        assert!(!has_extroot(""));
-    }
-
-    #[test]
     fn says_why_there_is_no_image() {
         let log = "x\n  WARNING: Image file /a/b.bin is too big: 16580612 > 16449536\nFailed\n";
         let too_large = "Error: Selected packages exceed device storage";
@@ -753,6 +931,32 @@ mod tests {
         for unclear in [json!(null), json!({ "detail": [{ "msg": "x" }] })] {
             assert!(refusal(&unclear).ends_with("did not say why"));
         }
+    }
+
+    #[test]
+    fn only_puts_on_flash_what_brings_it_online() {
+        let stock = "P:wpad-basic\nV:1\np:wpad hostapd\n\nP:busybox\nV:1\n\nP:libubox2025\nV:1\ng:openwrt:abiversion=2025\n\n";
+        let now = "P:wpad-openssl\nV:1\np:wpad hostapd\nD:libssl\nI:900\n\nP:busybox\nV:1\n\n\
+            P:libubox2026\nV:2\ng:openwrt:abiversion=2026\n\nP:kmod-usb-net\nV:1\n\n\
+            P:uqmi\nV:1\nF:lib/netifd/proto\nR:qmi.sh\n\nP:libssl\nV:1\nI:4000\n\n\
+            P:vim\nV:1\nD:terminfo\nI:800\n\nP:terminfo\nV:1\nI:30\n\n";
+        let packages = installed(now, stock);
+        let of = |essential| -> Vec<&str> {
+            let some = packages.iter().filter(|p| p.essential == essential);
+            some.map(|p| p.name.as_str()).collect()
+        };
+        assert_eq!(
+            of(true),
+            ["busybox", "kmod-usb-net", "libubox", "uqmi", "wpad-openssl"]
+        );
+        assert_eq!(of(false), ["libssl", "terminfo", "vim"]);
+        assert_eq!(packages.iter().map(|p| p.size).sum::<u64>(), 5730);
+
+        let mtd = "dev:    size   erasesize  name\nmtd3: 00fb0000 00010000 \"firmware\"\n";
+        assert_eq!(room_on_flash(mtd, 0xb0000), Some(0xf00000));
+        assert_eq!(room_on_flash("", 1), None);
+        assert!(is_in_tailnet("100.123.53.148") && is_in_tailnet("[fd7a:115c:a1e0::1]"));
+        assert!(!is_in_tailnet("100.1.2.3") && !is_in_tailnet("192.0.2.1"));
     }
 
     #[test]
@@ -802,7 +1006,8 @@ mod tests {
 
     #[test]
     fn only_tells_what_is_new() {
-        let mut manager = Manager::new(String::new(), PathBuf::new(), PathBuf::new());
+        let mut manager =
+            Manager::new(String::new(), PathBuf::new(), PathBuf::new(), String::new());
         let (sender, receiver) = channel();
         manager.running = Some(receiver);
         let mut hear = |step| {
@@ -818,7 +1023,7 @@ mod tests {
     fn only_installs_what_an_admin_has_seen() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().to_path_buf();
-        let mut manager = Manager::new(String::new(), path.clone(), path.clone());
+        let mut manager = Manager::new(String::new(), path.clone(), path.clone(), String::new());
         manager.begin("25.12.7", "ab");
         assert!(!manager.is_busy() && !manager.status().failure.is_empty());
         manager.image = Some(Image {

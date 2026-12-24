@@ -41,7 +41,6 @@ an FPU (`arm_cortex-a7`, `arm_cortex-a9`), and MIPS before release 2 (`mips_mips
 **25.12, and older ones only to watch.** Vendors such as GL.iNet still ship 23.05. There, the agent comes as an ipk and updates itself with `opkg`,
 but always behaves as if `only_monitor` was set: neither the rendered config nor its way back was ever tried on these, and their drivers and
 settings differ. The agent decides that itself (`limits.rs`), so no server can change it. One test in the VM runs on 23.05.
-OpenWrt is not upgraded on routers with extroot: the packages on the disk would stay those of the old kernel.
 The portal flags anything below 25.12.7, which fixes an unauthenticated root RCE in uhttpd's `/ubus`
 ([GHSA-788h-w5m4-j5xv](https://github.com/openwrt/uhttpd/security/advisories/GHSA-788h-w5m4-j5xv)).
 
@@ -441,6 +440,10 @@ router has reported and an admin has seen.
 - The router refuses while a config is tested, or Tailscale or the agent is changed, and if its packages changed since. The image has to fit into the
   memory with room to spare, have its checksum, and pass `sysupgrade -T`, which knows whether it is for this board.
 - Then `sysupgrade` starts, and ends before it has written anything if the agent would have to stay behind (`OPENWRT_MGMT_REQUIRED`).
+- With programs on a disk (extroot), the disk would put those of the old system over the new one, and OpenWrt does not notice. So the image only has what brings
+  the router online, and the new system starts from flash, with the disk turned off. Once it has reached the server, the agent sets aside what is on the disk,
+  copies the system there, turns it on and restarts, then installs the other packages again (`extroot.rs`). Until the disk is turned on, the router
+  can do without it. A server that is only reached through Tailscale is refused, as that does not fit on flash.
 - Until the router is back, for half an hour at most, it gets no config, no other agent and no restart. If it is not seen for 15 minutes, the portal
   says so and there is an alert.
 

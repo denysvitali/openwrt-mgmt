@@ -701,37 +701,7 @@ fn upgrades_openwrt_when_told() {
     server.wait_for(APPLY, |s| s.applied_revision == 1);
     let report = server.wait_for_report(APPLY, |r| !r.packages.is_empty());
 
-    let release = vm.run(". /etc/openwrt_release; echo $DISTRIB_RELEASE");
-    let (line, _) = release.lines().next().unwrap().rsplit_once('.').unwrap();
-    let version = format!("{line}.99");
-    let image = fs::read(images.join("combined.img.gz")).unwrap();
-    let hash = ring::digest::digest(&ring::digest::SHA256, &image);
-    let hash: String = hash.as_ref().iter().map(|b| format!("{b:02x}")).collect();
-    let build = "0f".repeat(32);
-    // Libraries have the version of their interface at the end, but not there.
-    let names = report.packages.iter().flat_map(|p| {
-        let digits = |c: char| c.is_ascii_digit();
-        [p.name.as_str(), p.name.trim_end_matches(digits)]
-    });
-    let index: Vec<String> = names.map(|n| format!("\"{n}\":\"1\"")).collect();
-    let index = format!("{{{}}}", index.join(","));
-    let answer = format!(
-        r#"{{"status":200,"version_number":"{version}","target":"x86/64","bin_dir":"{build}",
-        "default_packages":["busybox","another-tool"],"manifest":{index},"images":[
-        {{"type":"combined-efi","filesystem":"squashfs","name":"efi.img.gz","sha256":"{build}"}},
-        {{"type":"combined","filesystem":"squashfs","name":"bios.img.gz","sha256":"{hash}"}}]}}"#
-    );
-    let place = format!("/json/v1/releases/{version}");
-    let builds = serve(HashMap::from([
-        (
-            "/json/v1/latest.json".into(),
-            format!(r#"{{"latest":["99.1.0","{version}"]}}"#).into(),
-        ),
-        (format!("{place}/targets/x86/64/index.json"), "{}".into()),
-        (format!("{place}/packages/x86_64-index.json"), index.into()),
-        ("/api/v1/build".into(), answer.into()),
-        (format!("/store/{build}/bios.img.gz"), image),
-    ]));
+    let (builds, version, hash) = serve_builds(&mut vm, &images, &report);
     vm.ok(&format!(
         "uci set openwrt-mgmt.agent.builds=http://{HOST}:{builds} && uci commit openwrt-mgmt"
     ));
@@ -786,6 +756,123 @@ fn upgrades_openwrt_when_told() {
     assert_eq!(status.agent_version, RELEASE);
     vm.ok("[ ! -e /etc/of-the-old-system ] && ! apk info -e openwrt-mgmt-agent");
     assert_eq!(vm.run(remember), before);
+}
+
+/// OpenWrt's build service, which only has one image: the one that the VM runs already, as if
+/// it was newer.
+fn serve_builds(vm: &mut Vm, images: &Path, report: &Report) -> (u16, String, String) {
+    let release = vm.run(". /etc/openwrt_release; echo $DISTRIB_RELEASE");
+    let (line, _) = release.lines().next().unwrap().rsplit_once('.').unwrap();
+    let version = format!("{line}.99");
+    let image = fs::read(images.join("combined.img.gz")).unwrap();
+    let hash = ring::digest::digest(&ring::digest::SHA256, &image);
+    let hash: String = hash.as_ref().iter().map(|b| format!("{b:02x}")).collect();
+    let build = "0f".repeat(32);
+    // Libraries have the version of their interface at the end, but not there.
+    let names = report.packages.iter().flat_map(|p| {
+        let digits = |c: char| c.is_ascii_digit();
+        [p.name.as_str(), p.name.trim_end_matches(digits)]
+    });
+    let index: Vec<String> = names.map(|n| format!("\"{n}\":\"1\"")).collect();
+    let index = format!("{{{}}}", index.join(","));
+    let answer = format!(
+        r#"{{"status":200,"version_number":"{version}","target":"x86/64","bin_dir":"{build}",
+        "default_packages":["busybox","another-tool"],"manifest":{index},"images":[
+        {{"type":"combined-efi","filesystem":"squashfs","name":"efi.img.gz","sha256":"{build}"}},
+        {{"type":"combined","filesystem":"squashfs","name":"bios.img.gz","sha256":"{hash}"}}]}}"#
+    );
+    let place = format!("/json/v1/releases/{version}");
+    let builds = serve(HashMap::from([
+        (
+            "/json/v1/latest.json".into(),
+            format!(r#"{{"latest":["99.1.0","{version}"]}}"#).into(),
+        ),
+        (format!("{place}/targets/x86/64/index.json"), "{}".into()),
+        (format!("{place}/packages/x86_64-index.json"), index.into()),
+        ("/api/v1/build".into(), answer.into()),
+        (format!("/store/{build}/bios.img.gz"), image),
+    ]));
+    (builds, version, hash)
+}
+
+/// The disk must not bring the old system back, and the router has to do without it until the
+/// new one is there.
+#[test]
+#[ignore = "needs QEMU and an image, use `mise run e2e`"]
+fn upgrades_openwrt_with_programs_on_a_disk() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let images = root.join(".cache/openwrt");
+    let dir = tempfile::tempdir().unwrap();
+    let (flash, disk) = (dir.path().join("flash.img"), dir.path().join("disk.img"));
+    fs::copy(images.join("combined.img"), &flash).unwrap();
+    File::create(&disk).unwrap().set_len(DISK_SIZE).unwrap();
+    let server = FakeServer::start(HOST);
+    let boot = || Vm::boot_with(None, &[&flash, &disk]);
+    let mut vm = boot();
+    install(&mut vm, &root, &server, RELEASE);
+    vm.eventually("[ \"$(readlink /overlay/.fs_state)\" = 2 ]");
+    vm.eventually("apk update && apk add block-mount e2fsprogs");
+    // As OpenWrt's guide does it.
+    vm.ok("mkfs.ext4 -F /dev/sdb && mkdir /tmp/disk && mount /dev/sdb /tmp/disk");
+    vm.ok(
+        "uci add fstab mount && uci set fstab.@mount[-1].target=/overlay \
+         && uci set fstab.@mount[-1].uuid=$(block info /dev/sdb | sed 's/.* UUID=\"\\([^\"]*\\)\".*/\\1/') \
+         && uci set fstab.@mount[-1].enabled=1 && uci commit fstab",
+    );
+    vm.ok("tar -C /overlay -cf - . | tar -C /tmp/disk -xf - && umount /tmp/disk && sync");
+    let on_disk = "grep '^/dev/sdb /overlay ext4' /proc/mounts";
+    vm.ok(&format!("! {on_disk}"));
+    vm.ok("/etc/init.d/openwrt-mgmt enable; sync");
+    drop(vm);
+
+    let mut vm = boot();
+    vm.ok(on_disk);
+    vm.eventually("apk update && apk add terminfo");
+    vm.ok("echo old >/usr/bin/of-the-old-system && echo old >/etc/of-the-old-system");
+    server.desire(apply(1, false), true);
+    server.wait_for(APPLY, |s| s.applied_revision == 1);
+    let has = |r: &Report, name: &str| r.packages.iter().any(|p| p.name == name);
+    let report = server.wait_for_report(APPLY, |r| has(r, "terminfo"));
+    let (builds, version, image) = serve_builds(&mut vm, &images, &report);
+    vm.ok(&format!(
+        "uci set openwrt-mgmt.agent.builds=http://{HOST}:{builds} && uci commit openwrt-mgmt"
+    ));
+    vm.ok("/etc/init.d/openwrt-mgmt restart");
+    let step = |step| {
+        let report = server.wait_for_report(INSTALL, |r| {
+            let firmware = r.firmware.clone().unwrap_or_default();
+            firmware.step() == step || !firmware.failure.is_empty()
+        });
+        let firmware = report.firmware.unwrap();
+        assert_eq!(firmware.failure, "");
+        firmware
+    };
+    server.wait_for_report(APPLY, |r| r.firmware.clone().unwrap_or_default().step == 0);
+    server.say(Body::FindFirmware(FindFirmware {}));
+    let found = step(FirmwareStep::Ready);
+    assert!(found.later.contains(&"terminfo".into()), "{found:?}");
+    assert!(!found.later.contains(&"block-mount".into()), "{found:?}");
+    server.say(Body::InstallFirmware(InstallFirmware { version, image }));
+    vm.wait_for_exit();
+
+    // From flash, and the power is cut before the disk is ready.
+    let mut vm = boot();
+    vm.ok(&format!("! {on_disk}"));
+    vm.ok("! ls /usr/bin/of-the-old-system /etc/of-the-old-system");
+    drop(vm);
+    let mut vm = boot();
+    vm.ok("! ls /usr/bin/of-the-old-system");
+    vm.wait_for_exit();
+
+    let mut vm = boot();
+    vm.ok(on_disk);
+    vm.eventually("apk info -e terminfo && [ ! -e /etc/openwrt-mgmt/extroot ]");
+    vm.ok("! ls /usr/bin/of-the-old-system /etc/of-the-old-system");
+    vm.ok("ls /overlay/openwrt-mgmt-before-*/upper/usr/bin/of-the-old-system");
+    server.wait_for_report(APPLY, |r| {
+        has(r, "terminfo") && r.firmware.clone().unwrap_or_default() == Default::default()
+    });
+    assert!(vm.run("uci get network.guest.ipaddr").contains("10.99.0.1"));
 }
 
 /// OpenWrt only knows WireGuard after a restart, which comes before the config is tried.
@@ -1250,6 +1337,10 @@ struct Vm {
 impl Vm {
     /// Without a kernel, the disk has to have a boot loader.
     fn boot(kernel: Option<&Path>, disk: &Path) -> Self {
+        Self::boot_with(kernel, &[disk])
+    }
+
+    fn boot_with(kernel: Option<&Path>, disks: &[&Path]) -> Self {
         let mut command = Command::new("qemu-system-x86_64");
         if let Some(kernel) = kernel {
             let arguments = "root=/dev/sda console=ttyS0 loglevel=1";
@@ -1261,8 +1352,10 @@ impl Vm {
             .args(["-accel", "kvm", "-accel", "tcg"])
             .args(["-m", "256", "-nographic", "-vga", "none"])
             .arg("-no-reboot")
-            .arg("-drive")
-            .arg(format!("file={},format=raw", disk.display()))
+            .args(disks.iter().flat_map(|disk| {
+                let drive = format!("file={},format=raw", disk.display());
+                ["-drive".to_string(), drive]
+            }))
             // eth0 is LAN and isolated, eth1 is WAN.
             .args(["-nic", "user,model=e1000,restrict=on"])
             .args(["-nic", "user,model=e1000"])

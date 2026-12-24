@@ -319,7 +319,7 @@ impl Agent {
             }
             // What it needs comes first, as that may take minutes. Then the server
             // sends it again, unless an admin has something else in mind by then.
-            let is_free = !self.tailscale.is_busy();
+            let is_free = !self.tailscale.is_busy() && !self.firmware.is_busy();
             let is_good = self.store.accepts(&apply);
             let needs_restart = is_good && packages::needs_restart(&apply);
             if self.packages.is_busy()

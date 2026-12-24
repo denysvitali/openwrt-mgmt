@@ -444,6 +444,9 @@ message FirmwareStatus {
   repeated string without = 5;
   // Why the last step did not work. The router still runs what it had.
   string failure = 6;
+  // Packages that are on a disk and do not have to be in the image. They are installed
+  // again after the upgrade.
+  repeated string later = 7;
 }
 
 enum FirmwareStep {
@@ -460,6 +463,8 @@ enum FirmwareStep {
   FIRMWARE_STEP_CHECKING = 6;
   // The router writes it to its flash. Its next connection comes from the new system.
   FIRMWARE_STEP_INSTALLING = 7;
+  // The new system runs. The router moves it to its disk, and installs what was there.
+  FIRMWARE_STEP_RESTORING = 8;
 }
 
 // A Wi-Fi network that is on the air.

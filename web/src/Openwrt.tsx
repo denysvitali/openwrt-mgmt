@@ -32,6 +32,8 @@ const RUNNING: Partial<Record<FirmwareStep, string>> = {
   [FirmwareStep.DOWNLOADING]: "The router downloads the image…",
   [FirmwareStep.CHECKING]: "The router checks the image…",
   [FirmwareStep.INSTALLING]: "The router writes the image and restarts…",
+  [FirmwareStep.RESTORING]:
+    "OpenWrt was upgraded. The router moves it to its disk, restarts once more, and installs the other packages again…",
 };
 
 export function OpenwrtBadge({ device }: { device: Device }) {
@@ -150,12 +152,18 @@ export function Openwrt({
 }
 
 function Differences({ status }: { status: FirmwareStatus }) {
-  const { missing, without } = status;
+  const { missing, without, later } = status;
   return (
     <>
       {missing.length > 0 && (
         <Packages names={missing}>
           OpenWrt does not have these packages of the router. They will be gone:
+        </Packages>
+      )}
+      {later.length > 0 && (
+        <Packages names={later}>
+          This router keeps programs on a disk. It starts without the disk
+          first, moves the new system there, and installs these again:
         </Packages>
       )}
       {without.length > 0 && (
