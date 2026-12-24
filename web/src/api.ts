@@ -5,6 +5,7 @@ import {
   type MessageShape,
   toBinary,
 } from "@bufbuild/protobuf";
+import { SystemLogSchema } from "../gen/openwrt_mgmt/agent/v1/agent_pb";
 import {
   AddSiteRequestSchema,
   ApiKeysSchema,
@@ -182,6 +183,9 @@ export const updateAgent = (device: bigint) =>
 
 export const restart = (device: bigint) =>
   send("POST", `devices/${device}/restart`);
+
+export const systemLog = async (device: bigint) =>
+  read(SystemLogSchema, await send("POST", `devices/${device}/log`));
 
 export const scan = async (device: bigint) =>
   read(

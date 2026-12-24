@@ -6,9 +6,9 @@ use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade, close_
 use axum::response::Response;
 use openwrt_mgmt_proto::portal::{ReturnedClients, Summary};
 use openwrt_mgmt_proto::v1::{
-    AgentMessage, Challenge, Hello, ReadWifi, Report, Restart, ScanWifi, Section, ServerMessage,
-    Status, UpgradeStep, Welcome, WifiScan, WifiSecrets, agent_message, option::Value,
-    server_message,
+    AgentMessage, Challenge, Hello, ReadLog, ReadWifi, Report, Restart, ScanWifi, Section,
+    ServerMessage, Status, SystemLog, UpgradeStep, Welcome, WifiScan, WifiSecrets, agent_message,
+    option::Value, server_message,
 };
 use openwrt_mgmt_proto::{Message as _, policy, signed_content};
 use ring::digest;
@@ -76,6 +76,8 @@ pub enum Event {
     ReadWifi(oneshot::Sender<WifiSecrets>),
     /// An admin wants to know what other networks there are.
     ScanWifi(oneshot::Sender<WifiScan>),
+    /// An admin wants to see its system log.
+    ReadLog(oneshot::Sender<SystemLog>),
     /// An admin wants the router to restart. The answer is why it does not, if so.
     Restart(oneshot::Sender<String>),
 }
@@ -552,6 +554,17 @@ fn sanitize_scan(mut scan: WifiScan) -> WifiScan {
     scan
 }
 
+fn sanitize_log(mut log: SystemLog) -> SystemLog {
+    for lines in [&mut log.lines, &mut log.before_revert] {
+        lines.truncate(500);
+        for line in lines {
+            let text = line.chars().filter(|c| !c.is_control());
+            *line = text.take(400).collect();
+        }
+    }
+    log
+}
+
 /// Returns why the server ends the connection.
 async fn serve(
     app: &App,
@@ -580,6 +593,7 @@ async fn serve(
     let mut recorder = telemetry::Recorder::default();
     let mut uplink = String::new();
     let mut asked: Option<oneshot::Sender<WifiSecrets>> = None;
+    let mut reading: Vec<oneshot::Sender<SystemLog>> = Vec::new();
     let mut restarting: Option<oneshot::Sender<String>> = None;
     let mut scanning: Vec<oneshot::Sender<WifiScan>> = Vec::new();
     // Since the last tick of `seen`, which comes every minute.
@@ -631,6 +645,12 @@ async fn serve(
                             let _ = asked.send(scan.clone());
                         }
                     }
+                    Some(agent_message::Body::SystemLog(log)) if !reading.is_empty() => {
+                        let log = sanitize_log(log);
+                        for asked in reading.drain(..) {
+                            let _ = asked.send(log.clone());
+                        }
+                    }
                     Some(agent_message::Body::RestartAnswer(answer)) => {
                         if let Some(asked) = restarting.take() {
                             let _ = asked.send(clean(&answer.problem));
@@ -669,6 +689,13 @@ async fn serve(
                     }
                     scanning.push(answer);
                 }
+                Some(Event::ReadLog(answer)) if approved => {
+                    reading.retain(|a| !a.is_closed());
+                    if reading.is_empty() {
+                        send(socket, server_message::Body::ReadLog(ReadLog {})).await?;
+                    }
+                    reading.push(answer);
+                }
                 Some(Event::Restart(answer)) if approved && !busy => {
                     restarting = Some(answer);
                     send(socket, server_message::Body::Restart(Restart {})).await?;
@@ -676,7 +703,7 @@ async fn serve(
                 Some(Event::Restart(answer)) => {
                     let _ = answer.send("It is testing a config".into());
                 }
-                Some(Event::ReadWifi(_) | Event::ScanWifi(_)) => {}
+                Some(Event::ReadWifi(_) | Event::ScanWifi(_) | Event::ReadLog(_)) => {}
                 Some(Event::Config) => check = approved && !busy,
                 None => return Ok("removed or connected again"),
             },

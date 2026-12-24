@@ -16,8 +16,8 @@ use openwrt_mgmt_proto::settings::{
     Action, Band, DeviceSettings, Edit, OwnNetwork, Radio, Security, SiteSettings, Wifi,
 };
 use openwrt_mgmt_proto::v1::{
-    AgentMessage, Hello, Option as UciOption, Report, ServerMessage, Status, UpgradeFailure,
-    UpgradeProgress, UpgradeStep, agent_message, option::Value, server_message,
+    AgentMessage, Hello, Option as UciOption, Report, ServerMessage, Status, SystemLog,
+    UpgradeFailure, UpgradeProgress, UpgradeStep, agent_message, option::Value, server_message,
 };
 use openwrt_mgmt_proto::{Message, signed_content};
 use openwrt_mgmt_server::{App, Config, MIGRATOR, metrics, router};
@@ -497,6 +497,7 @@ async fn portal_is_closed_to_strangers(db: PgPool) {
             (Method::POST, "/api/devices/1/update"),
             (Method::POST, "/api/devices/1/scan"),
             (Method::POST, "/api/devices/1/restart"),
+            (Method::POST, "/api/devices/1/log"),
             (Method::GET, "/api/devices/1/metrics/1"),
             (Method::GET, "/api/sites/1/clients/x/metrics/1"),
             (Method::PUT, "/api/sites/1/auto-update"),
@@ -1489,6 +1490,30 @@ async fn a_router_restarts_when_nothing_else_is_going_on(db: PgPool) {
     agent.stop();
     server.wait(|all| all.iter().all(|d| !d.online)).await;
     refused("offline").await;
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn shows_the_log_of_a_router(db: PgPool) {
+    let (server, ca) = setup(db).await;
+    let router = router_dir(&ca, WIRELESS);
+    let logread = r#"#!/bin/sh
+[ "$*" = "-l 500" ] && printf 'netifd: \033[1mWAN is up\nkernel: %s\n' "$(printf '%0900d' 1)""#;
+    add_program(&router, "logread", logread);
+    fs::create_dir(router.path().join("run")).unwrap();
+    let kept = SystemLog {
+        before_revert: vec!["netifd: WAN is down".into()],
+        reverted_revision: 7,
+        ..Default::default()
+    };
+    fs::write(router.path().join("run/reverted.log"), kept.encode_to_vec()).unwrap();
+    let (_agent, id) = server.enroll(router).await;
+    server.wait_for_device("online", true, true).await;
+    let path = format!("/api/devices/{id}/log");
+    let log: SystemLog = decode(server.send(Method::POST, &path, ()).await).await;
+    assert_eq!(log.lines[0], "netifd: [1mWAN is up");
+    assert_eq!((log.lines.len(), log.lines[1].len()), (2, 400));
+    assert_eq!(log.before_revert, kept.before_revert);
+    assert_eq!(log.reverted_revision, 7);
 }
 
 /// A radio with two networks, and a client on one of them.

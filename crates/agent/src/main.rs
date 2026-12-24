@@ -2,6 +2,7 @@ mod agent;
 mod conn;
 mod fsops;
 mod identity;
+mod log;
 mod luci;
 mod metrics;
 mod ping;
@@ -106,10 +107,13 @@ fn start() -> Result<(), Box<dyn Error>> {
             let (store, recovered) = Store::open(&state, &config)?;
             let mut reload = Reload::open(&reload, &run_dir);
             if recovered == Recovered::RolledBack {
-                eprintln!("reverted an unconfirmed revision left by an earlier run");
+                let message = "reverted an unconfirmed revision left by an earlier run";
+                eprintln!("{message}");
                 if reload.run() {
                     reload.finish();
                 }
+                let revision = store.last_failure().map_or(0, |f| f.revision);
+                log::keep(&run_dir, revision, message);
             }
             let endpoint = Endpoint::new(&url, &ca)?;
             let token = std::env::var("ENROLLMENT_TOKEN").unwrap_or_default();

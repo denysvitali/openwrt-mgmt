@@ -257,6 +257,12 @@ the thing belongs to it. Queries for lists filter by org themselves. Updates of 
 One fixed message. The server refuses it while a config is tested or the agent is updated, and the agent itself while it or Tailscale is changed. A
 router also does it only after five minutes, so that a server that keeps asking cannot take it out of service for good.
 
+### The system log
+
+Shown when an editor asks, with a fixed command, and stored nowhere but on the router, as it can tell what people do. After a revert, the router keeps
+what the log said right before it, because that is why it went back. It looks only once the old config is back, so this never delays it. Like the
+log itself, this is in memory, so after a power cut there is nothing to see.
+
 ### Measurements
 
 The agent sends OpenTelemetry metrics (OTLP) over its connection, so they need no second login or port. The server uses its own

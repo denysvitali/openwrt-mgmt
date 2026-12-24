@@ -19,6 +19,8 @@ message AgentMessage {
     WifiScan wifi_scan = 7;
     // Answers Restart.
     RestartAnswer restart_answer = 8;
+    // Answers ReadLog.
+    SystemLog system_log = 9;
   }
 }
 
@@ -34,6 +36,8 @@ message ServerMessage {
     ScanWifi scan_wifi = 7;
     // Since protocol version 6.
     Restart restart = 8;
+    // Since protocol version 6.
+    ReadLog read_log = 9;
   }
 }
 
@@ -287,6 +291,19 @@ message Restart {}
 message RestartAnswer {
   // Why it does not. Empty if it does.
   string problem = 1;
+}
+
+// Asks for the end of the system log. It can tell what people do, so only editors
+// get it, and nobody stores it.
+message ReadLog {}
+
+message SystemLog {
+  // The oldest first.
+  repeated string lines = 1;
+  // What was in it right before the router went back from a revision, if that
+  // happened since it started.
+  repeated string before_revert = 2;
+  uint64 reverted_revision = 3;
 }
 
 // Asks the router to replace its agent with a newer release. The router gets it

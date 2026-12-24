@@ -68,7 +68,6 @@ What would make people choose this, in the order to build it. The first one make
 
 ## 5. Monitoring
 
-- [ ] **The system log on request** (M, agent). Fixed command, editors only, not stored. Second step: keep the last lines before a revert, so that one sees why. Must never delay the revert.
 - [ ] **Traffic of each client over time** (M, agent). "Who is using up the line?" Wi-Fi only. About a third more storage for clients.
 - [ ] **Daily totals for a year** (M). Data used per month, for LTE and metered lines, and availability for customers. CSV.
 - [ ] **Watch connections, storage, memory and cables** (M, partly agent). A full connection table looks like a dead line. Reported already, but without history or alert.

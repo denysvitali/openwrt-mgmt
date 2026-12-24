@@ -504,6 +504,8 @@ message RestoreRequest {
 // POST /api/devices/{id}/restart restarts the router. Refused while something is
 // being applied or updated.
 
+// POST /api/devices/{id}/log answers with the end of its system log, as SystemLog.
+
 // POST /api/devices/{id}/scan looks for other Wi-Fi networks. It interrupts the
 // Wi-Fi of the router for up to 40 seconds, and answers after that.
 message Neighborhood {

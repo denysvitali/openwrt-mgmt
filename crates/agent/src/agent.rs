@@ -8,7 +8,7 @@ use crate::scan::Scanner;
 use crate::store::Store;
 use crate::system::ubus;
 use crate::tailscale::{self, Change, Step};
-use crate::{luci, report, upgrade};
+use crate::{log, luci, report, upgrade};
 use openwrt_mgmt_proto::v1::{
     Apply, RestartAnswer, Status, UpgradeProgress, UpgradeStep, agent_message, server_message::Body,
 };
@@ -191,6 +191,11 @@ impl Agent {
                     self.scanner.start();
                     continue;
                 }
+                Some(Body::ReadLog(_)) => {
+                    let log = log::collect(&self.upgrades.run_dir);
+                    connection.send_body(agent_message::Body::SystemLog(log))?;
+                    continue;
+                }
                 Some(Body::Restart(_)) => {
                     let problem = self.restart().err().unwrap_or_default();
                     let is_restarting = problem.is_empty();
@@ -289,7 +294,7 @@ impl Agent {
             secs => secs.clamp(10, 1800),
         };
         let timeout = Duration::from_secs(timeout.into());
-        let _watchdog = watchdog(timeout + 2 * reload::TIMEOUT + CONFIRM_SLACK);
+        let guard = watchdog(timeout + 2 * reload::TIMEOUT + CONFIRM_SLACK);
 
         if luci::prepare_https(&self.store) {
             // Nothing else tells it if its config stays the same.
@@ -315,11 +320,14 @@ impl Agent {
             }
             sleep(Duration::from_secs(2));
         }
-        eprintln!("revision {} was not confirmed, reverting", apply.revision);
+        let message = format!("revision {} was not confirmed, reverting", apply.revision);
+        eprintln!("{message}");
         settled(self.store.recover());
         if self.reload.run() {
             self.reload.finish();
         }
+        drop(guard);
+        log::keep(&self.upgrades.run_dir, apply.revision, &message);
         None
     }
 

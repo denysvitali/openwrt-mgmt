@@ -1,7 +1,8 @@
 //! Runs the agent on this machine against temporary directories.
 
 use openwrt_mgmt_e2e::{FakeServer, section};
-use openwrt_mgmt_proto::v1::{Apply, FailureKind, Package, UpgradeStep};
+use openwrt_mgmt_proto::Message;
+use openwrt_mgmt_proto::v1::{Apply, FailureKind, Package, SystemLog, UpgradeStep};
 use std::fs;
 use std::path::Path;
 use std::process::{Child, Command};
@@ -19,6 +20,12 @@ if [ "$sum" != "$(cat sum)" ]; then
 	[ ! -f hangs ] || { rm hangs; exec sleep 5 2>/dev/null; }
 fi
 echo "$sum" >sum"#;
+/// Remembers which config there was when someone looked.
+const LOGREAD: &str = r#"
+cp config/dhcp seen
+echo "netifd: no address"
+echo "openwrt-mgmt: revision 1 was not confirmed, reverting"
+echo "netifd: an address""#;
 /// The service runs with what it finds when it is told.
 const UBUS: &str = r#"
 case "$4" in *config.change*dhcp*) cp config/dhcp running ;; esac"#;
@@ -34,7 +41,11 @@ impl Agent {
         let server = FakeServer::start("localhost");
         let dir = tempfile::tempdir().unwrap();
         fs::create_dir(dir.path().join("bin")).unwrap();
-        for (name, script) in [("reload_config", RELOAD), ("ubus", UBUS)] {
+        for (name, script) in [
+            ("reload_config", RELOAD),
+            ("ubus", UBUS),
+            ("logread", LOGREAD),
+        ] {
             let path = dir.path().join("bin").join(name);
             let script = format!("#!/bin/sh\ncd {}{script}\n", dir.path().display());
             write_program(&path, &script);
@@ -162,6 +173,11 @@ fn unconfirmed_config_is_reverted() {
     assert_eq!(status.last_failure.unwrap().kind(), FailureKind::RolledBack);
     assert_eq!(agent.dhcp(), DHCP);
     agent.runs(|config| config == DHCP);
+    // Keeping the log came after that, and it is only about what led there.
+    let file = |name: &str| fs::read(agent.dir.path().join(name)).unwrap();
+    assert_eq!(file("seen"), DHCP.as_bytes());
+    let log = SystemLog::decode(&*file("run/reverted.log")).unwrap();
+    assert_eq!((log.reverted_revision, log.before_revert.len()), (1, 2));
 }
 
 #[test]

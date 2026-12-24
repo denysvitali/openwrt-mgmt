@@ -184,6 +184,8 @@ fn router_survives_bad_config_and_power_loss() {
         vm.run("logread -e openwrt-mgmt")
             .contains("not confirmed yet")
     );
+    // Why it did is still there for the portal.
+    vm.eventually("grep 'revision 8 was not confirmed, reverting' /tmp/openwrt-mgmt/reverted.log");
 
     // Also if the reload hangs after it announced the bad config, but before it
     // wrote the checksums.

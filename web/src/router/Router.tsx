@@ -18,6 +18,7 @@ import {
   IconDevices,
   IconDotsVertical,
   IconDownload,
+  IconFileText,
   IconGauge,
   IconGitCompare,
   IconHistory,
@@ -54,6 +55,7 @@ import { Dhcp } from "./Dhcp";
 import { Firewall } from "./Firewall";
 import { History } from "./History";
 import { Import } from "./Import";
+import { Log } from "./Log";
 import { Network } from "./Network";
 import { Overview } from "./Overview";
 import { System } from "./System";
@@ -101,6 +103,7 @@ export function Router({
   });
   const [removing, setRemoving] = useState(false);
   const [importing, setImporting] = useState(false);
+  const [showingLog, setShowingLog] = useState(false);
   const [restarting, setRestarting] = useState(false);
   const active = TABS.find((t) => t.id === tab) ?? TABS[0];
   const open = (id: string) => {
@@ -172,6 +175,13 @@ export function Router({
                   Import to the site
                 </Menu.Item>
                 <Menu.Item
+                  leftSection={<IconFileText size={16} />}
+                  disabled={!device.online}
+                  onClick={() => setShowingLog(true)}
+                >
+                  System log
+                </Menu.Item>
+                <Menu.Item
                   leftSection={<IconRotate size={16} />}
                   disabled={!device.online}
                   onClick={() => setRestarting(true)}
@@ -214,6 +224,7 @@ export function Router({
               unclear={
                 active.id !== "network" && data?.networks.some((n) => n.problem)
               }
+              onLog={() => setShowingLog(true)}
               act={act}
             />
             <Returned device={device} />
@@ -260,6 +271,9 @@ export function Router({
           onClose={() => setImporting(false)}
         />
       )}
+      {showingLog && (
+        <Log device={device} onClose={() => setShowingLog(false)} />
+      )}
       {restarting && (
         <FormDialog
           title="Restart router?"
@@ -304,11 +318,13 @@ const COLORS: Partial<Record<ConfigState, string>> = {
 function Progress({
   device,
   unclear,
+  onLog,
   act,
 }: {
   device: Device;
   /** An admin has to choose what its networks are for. */
   unclear?: boolean;
+  onLog: () => void;
   act: Act;
 }) {
   const { busy, error, run } = useAction();
@@ -334,6 +350,11 @@ function Progress({
             onClick={() => run(() => act(() => api.cancel(device.id)))}
           >
             Cancel
+          </Button>
+        )}
+        {config === ConfigState.FAILED && device.online && (
+          <Button className="edits" variant="default" onClick={onLog}>
+            System log
           </Button>
         )}
         {config === ConfigState.BLOCKED && unclear && (

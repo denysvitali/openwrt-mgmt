@@ -20,14 +20,14 @@ use openwrt_mgmt_proto::portal::{
     Preview, Revision, RevisionState, Role, SaveSiteRequest, SiteDetail, SiteNetwork, SiteWifi,
 };
 use openwrt_mgmt_proto::settings::{DeviceSettings, Network, SiteSettings};
-use openwrt_mgmt_proto::v1::{Apply, Report};
+use openwrt_mgmt_proto::v1::{Apply, Report, SystemLog};
 use std::collections::HashMap;
 use std::time::Duration;
 use tokio::sync::oneshot;
 
 /// Since then, agents can look for other networks.
 const SCAN_PROTOCOL: i64 = 4;
-/// Since then, they can restart the router.
+/// Since then, they can restart the router and read its log.
 const RESTART_PROTOCOL: i64 = 6;
 /// For what a router does at once, unless it is busy with a report.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(15);
@@ -52,6 +52,7 @@ pub fn routes() -> Router<App> {
         .route("/api/devices/{id}/cancel", post(cancel))
         .route("/api/devices/{id}/update", post(update_agent))
         .route("/api/devices/{id}/restart", post(restart))
+        .route("/api/devices/{id}/log", post(read_log))
         .route("/api/devices/{id}/scan", post(scan))
         .route("/api/devices/{id}/metrics/{hours}", get(metrics))
         .route(
@@ -495,6 +496,12 @@ async fn ask<T>(
     let answer = tokio::time::timeout(timeout, answer).await;
     (answer.ok().and_then(|a| a.ok()))
         .ok_or_else(|| refuse("The router did not answer in time, try again"))
+}
+
+/// Not a GET, as viewers must not see it.
+async fn read_log(State(app): State<App>, DeviceId(id): DeviceId) -> Result<Proto<SystemLog>> {
+    let log = ask(&app, id, RESTART_PROTOCOL, ANSWER_TIMEOUT, Event::ReadLog).await?;
+    Ok(Proto(log))
 }
 
 async fn restart(State(app): State<App>, DeviceId(id): DeviceId) -> Result<StatusCode> {
