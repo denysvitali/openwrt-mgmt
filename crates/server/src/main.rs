@@ -1,4 +1,4 @@
-use openwrt_mgmt_server::{App, Config, Google, MIGRATOR, clean_up, metrics, router};
+use openwrt_mgmt_server::{App, Config, Google, clean_up, metrics, migrate, router};
 use sqlx::PgPool;
 use std::error::Error;
 use tokio::net::TcpListener;
@@ -68,7 +68,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let listen = std::env::var("LISTEN").unwrap_or("127.0.0.1:8080".into());
 
     let db = PgPool::connect(&database).await?;
-    MIGRATOR.run(&db).await?;
+    migrate(&db).await?;
     let app = App::new(db, config)?;
     tokio::spawn(clean_up(app.clone()));
     if let Ok(address) = std::env::var("METRICS_LISTEN") {

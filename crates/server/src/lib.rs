@@ -30,11 +30,27 @@ use openwrt_mgmt_proto::parse_version;
 use ring::hmac;
 use ring::rand::{SecureRandom, SystemRandom};
 use sqlx::PgPool;
+use sqlx::migrate::{MigrateError, Migrator};
 use std::error::Error;
 use std::sync::Arc;
 use tokio::sync::Semaphore;
 
-pub static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!();
+pub static MIGRATOR: Migrator = sqlx::migrate!();
+
+/// Brings the database up to date. One that a newer server has changed is fine,
+/// as migrations must leave the server before them working: this is how to get
+/// back to it.
+pub async fn migrate(db: &PgPool) -> Result<(), MigrateError> {
+    let mut migrator = Migrator::with_migrations(MIGRATOR.iter().cloned().collect());
+    migrator.set_ignore_missing(true).run(db).await?;
+    let known: Vec<i64> = MIGRATOR.iter().map(|m| m.version).collect();
+    let query = "SELECT version FROM _sqlx_migrations WHERE version <> ALL ($1) ORDER BY version";
+    let newer: Vec<i64> = sqlx::query_scalar(query).bind(known).fetch_all(db).await?;
+    if !newer.is_empty() {
+        tracing::warn!("a newer server has changed the database, with the migrations {newer:?}");
+    }
+    Ok(())
+}
 
 #[derive(Clone)]
 pub struct App(Arc<Inner>);
@@ -161,4 +177,23 @@ fn random<const N: usize>() -> [u8; N] {
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[sqlx::test]
+    async fn starts_after_a_newer_server(db: PgPool) {
+        let newer = "INSERT INTO _sqlx_migrations
+            (version, description, success, checksum, execution_time) VALUES (9999, '', true, '', 0)";
+        sqlx::query(newer).execute(&db).await.unwrap();
+        migrate(&db).await.unwrap();
+
+        // But not if one of its own migrations was another one.
+        let other = "UPDATE _sqlx_migrations SET checksum = '' WHERE version = 1";
+        sqlx::query(other).execute(&db).await.unwrap();
+        let refused = migrate(&db).await;
+        assert!(matches!(refused, Err(MigrateError::VersionMismatch(1))));
+    }
 }

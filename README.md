@@ -129,6 +129,9 @@ The chart in `charts/openwrt-mgmt` runs `ghcr.io/denysvitali/openwrt-mgmt:main`,
 publishes. Set `hostname`, create the Secret named in
 `secretName` with the keys described in `values.yaml`, and bring your own reverse proxy: point it at the Service, or run it in the pod through `sidecars`.
 
+If a new version causes trouble, run the one before it again, on the same database. Versions after 0.5.0 accept what a newer one has added there and
+say so in the log. They do not know its new settings though, and saving a site or router in the portal drops them. Routers keep their newer agent.
+
 ## Installing the agent
 
 Needs OpenWrt 25.12. "Add router" in the portal shows the commands to run. To do it by hand, copy the package for the
