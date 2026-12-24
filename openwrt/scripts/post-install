@@ -3,6 +3,12 @@
 [ -s "$IPKG_INSTROOT/lib/functions.sh" ] || exit 0
 . "$IPKG_INSTROOT/lib/functions.sh"
 export pkgname=openwrt-mgmt-agent
+# After an upgrade of OpenWrt, apk does not know the files that are there already, and
+# puts its own next to those in /etc.
+for new in "$IPKG_INSTROOT"/etc/init.d/openwrt-mgmt*.apk-new; do
+	[ ! -f "$new" ] || mv -f "$new" "${new%.apk-new}"
+done
+rm -f "$IPKG_INSTROOT/etc/config/openwrt-mgmt.apk-new"
 # Enables and starts the init scripts named in the package's file list.
 default_postinst
 # An upgrade leaves the old agent running.

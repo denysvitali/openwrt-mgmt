@@ -223,6 +223,21 @@ passes CI. Such a version is the release plus the number of commits that changed
 releases and the next one replaces it. The packages are in one GitHub prerelease that keeps the newest ones. Only the server image of
 `main` knows its rolling version. Agents before 0.3.0 do not understand such numbers and get the release first.
 
+### Upgrades of OpenWrt
+
+An upgrade only keeps settings, no packages. So the agent adds itself to what `sysupgrade` takes along, however that was started: the files of its
+package in one archive, a script for the first boot, and the links that start its services. The archive is in memory on both sides, and the flash
+only has to hold what is kept twice for a moment. If that could be too much, the agent stays behind, because OpenWrt would lose the settings too.
+
+- The script needs no internet and no `apk`: the binary is static, so it runs on any release. If the archive is damaged, nothing of it is unpacked,
+  and the router starts without the agent.
+- It runs before all others, as a config that was being tested has to go back before OpenWrt adapts the files to the new release, and before the network starts.
+- An image that has the agent already keeps its own.
+- `apk` only knows the agent again after its next update, whose package also replaces the scripts it finds.
+- Tailscale is not kept. The agent installs it again once the server can be reached.
+
+This does not make a bad image harmless: most routers have one firmware slot, so there is no way back.
+
 ### Data model
 
 `org -> site -> device`. Networks, SSIDs and DHCP reservations belong to a site, with per-device overrides, such as Wi-Fi

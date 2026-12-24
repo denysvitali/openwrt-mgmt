@@ -47,7 +47,7 @@ fn router_survives_bad_config_and_power_loss() {
     // The writable overlay lives behind the squashfs, as on a router.
     let file = File::options().write(true).open(&disk).unwrap();
     file.set_len(DISK_SIZE).unwrap();
-    let boot = || Vm::boot(&images.join("kernel"), &disk);
+    let boot = || Vm::boot(Some(&images.join("kernel")), &disk);
 
     let server = FakeServer::start(HOST);
     let mut vm = boot();
@@ -484,6 +484,70 @@ fn apply(revision: u64, cut_wan: bool) -> Apply {
     }
 }
 
+/// A new image of OpenWrt takes the place of everything but the settings. It is the
+/// same version, but the router cannot tell.
+#[test]
+#[ignore = "needs QEMU and an image, use `mise run e2e`"]
+fn survives_an_upgrade_of_openwrt() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let images = root.join(".cache/openwrt");
+    let dir = tempfile::tempdir().unwrap();
+    let disk = dir.path().join("disk.img");
+    fs::copy(images.join("combined.img"), &disk).unwrap();
+    let server = FakeServer::start(HOST);
+    let mut vm = Vm::boot(None, &disk);
+    install(&mut vm, &root, &server, RELEASE);
+    vm.eventually("[ \"$(readlink /overlay/.fs_state)\" = 2 ]");
+    vm.ok("/etc/init.d/openwrt-mgmt restart");
+    server.desire(apply(1, false), true);
+    server.wait_for(APPLY, |s| s.applied_revision == 1);
+    let remember = "cat /etc/config/openwrt-mgmt; sha256sum /etc/openwrt-mgmt/device.key";
+    let before = vm.run(remember);
+    let image = fs::read(images.join("combined.img.gz")).unwrap();
+    vm.download("/tmp/sysupgrade.img.gz", image);
+    vm.ok("sysupgrade -b /tmp/backup.tgz && tar tzf /tmp/backup.tgz | grep etc/mgmt-ca.pem");
+    vm.ok("! tar tzf /tmp/backup.tgz | grep openwrt-mgmt-kept");
+
+    // In the worst moment, while a config is live that cuts the router off.
+    let bad = Apply {
+        confirm_timeout_secs: 1200,
+        ..apply(2, true)
+    };
+    server.desire(bad, true);
+    vm.wait_until_wan_is_cut();
+    vm.ok("touch /etc/of-the-old-system");
+    writeln!(vm.stdin, "sysupgrade /tmp/sysupgrade.img.gz").unwrap();
+    vm.wait_for_exit();
+
+    let mut vm = Vm::boot(None, &disk);
+    let failure = server.wait_for(APPLY, |s| s.last_failure.is_some());
+    assert_eq!(failure.applied_revision, 1);
+    assert_eq!(failure.agent_version, RELEASE);
+    assert_eq!(
+        failure.last_failure.unwrap().kind(),
+        FailureKind::RolledBack
+    );
+    // Before the network started, not later by the agent.
+    vm.ok("logread -e openwrt-mgmt | grep 'recovery: RolledBack'");
+    vm.ok("ifstatus wan | grep '\"up\": true'");
+    assert!(vm.run("uci get network.guest.ipaddr").contains("10.99.0.1"));
+    assert_eq!(vm.run(remember), before);
+    vm.ok("[ ! -e /etc/of-the-old-system ] && ! apk info -e openwrt-mgmt-agent");
+    vm.ok("ls /etc/rc.d/S11openwrt-mgmt-recover /etc/rc.d/S99openwrt-mgmt");
+    vm.eventually("[ ! -e /etc/uci-defaults/00-openwrt-mgmt ] && [ ! -e /sysupgrade.tgz ]");
+    vm.ok("[ ! -e /tmp/openwrt-mgmt-kept.tgz ]");
+
+    // The next version brings the package back, with its own scripts.
+    vm.ok("echo '# old' >>/etc/init.d/openwrt-mgmt");
+    server.upgrade(ROLLING);
+    vm.eventually(&format!(
+        "apk info -v | grep -x openwrt-mgmt-agent-{ROLLING}-r1 && [ ! -f /etc/openwrt-mgmt/fallback.apk ]"
+    ));
+    vm.ok("[ ! -f /etc/openwrt-mgmt/upgrade-failed ]");
+    vm.ok("! grep '# old' /etc/init.d/openwrt-mgmt && ! find /etc | grep apk-new");
+    assert_eq!(vm.run(remember), before);
+}
+
 /// With simulated radios, but the real tools and drivers' interface: two access
 /// points, and a third radio as a client of the first.
 #[test]
@@ -497,7 +561,7 @@ fn measures_wifi() {
     let file = File::options().write(true).open(&disk).unwrap();
     file.set_len(DISK_SIZE).unwrap();
     let server = FakeServer::start(HOST);
-    let boot = || Vm::boot(&images.join("kernel"), &disk);
+    let boot = || Vm::boot(Some(&images.join("kernel")), &disk);
     let mut vm = boot();
     vm.eventually("ifstatus wan | grep '\"up\": true'");
     vm.eventually("apk update && apk add kmod-mac80211-hwsim iw wpad-basic-mbedtls");
@@ -669,18 +733,19 @@ struct Vm {
 }
 
 impl Vm {
-    fn boot(kernel: &Path, disk: &Path) -> Self {
-        let mut process = Command::new("qemu-system-x86_64")
+    /// Without a kernel, the disk has to have a boot loader.
+    fn boot(kernel: Option<&Path>, disk: &Path) -> Self {
+        let mut command = Command::new("qemu-system-x86_64");
+        if let Some(kernel) = kernel {
+            let arguments = "root=/dev/sda console=ttyS0 loglevel=1";
+            command.arg("-kernel").arg(kernel);
+            command.args(["-append", arguments]);
+        }
+        let mut process = command
             // KVM if the host has it.
             .args(["-accel", "kvm", "-accel", "tcg"])
             .args(["-m", "256", "-nographic", "-vga", "none"])
-            .args([
-                "-no-reboot",
-                "-append",
-                "root=/dev/sda console=ttyS0 loglevel=1",
-            ])
-            .arg("-kernel")
-            .arg(kernel)
+            .arg("-no-reboot")
             .arg("-drive")
             .arg(format!("file={},format=raw", disk.display()))
             // eth0 is LAN and isolated, eth1 is WAN.
@@ -765,6 +830,16 @@ impl Vm {
     fn add_package(&mut self, package: Vec<u8>) {
         self.download("/tmp/agent.apk", package);
         self.ok("apk add --allow-untrusted /tmp/agent.apk");
+    }
+
+    /// The router restarts, or was turned off.
+    fn wait_for_exit(&mut self) {
+        let deadline = Instant::now() + BOOT;
+        while self.process.try_wait().unwrap().is_none() {
+            let seen = self.console.lock().unwrap().clone();
+            assert!(Instant::now() < deadline, "it still runs:\n{seen}");
+            sleep(Duration::from_millis(100));
+        }
     }
 
     fn wait_until_wan_is_cut(&mut self) {

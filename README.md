@@ -22,7 +22,7 @@ mise run agent build x86_64 # or mips, mipsel, aarch64, armv7
 mise run tailscale x86_64   # the small Tailscale for routers without room for OpenWrt's package, needs Docker
 mise run image              # build the server image and check that it starts, needs Docker
 mise run audit              # look for known holes in what we use, also done every week
-mise run e2e                # OpenWrt in QEMU: upgrade the last release, lose WAN, lose power, recover
+mise run e2e                # OpenWrt in QEMU: upgrade the last release and OpenWrt, lose WAN, lose power, recover
 ```
 
 For a database: `docker run -d -p 5432:5432 -e POSTGRES_PASSWORD=postgres postgres:18-alpine`, then
@@ -161,4 +161,7 @@ The same command upgrades the agent and keeps its settings. From 0.2.0 on, agent
 site: the router downloads the version that fits the server from GitHub, and goes back if the new agent does not work. To use
 a mirror, set `openwrt-mgmt.agent.releases` on the router to what replaces `https://github.com/.../releases/download`. The
 small Tailscale comes from there as well.
-A firmware upgrade removes the package but keeps the settings and the router's identity, so install it again afterwards.
+
+The agent survives an upgrade of OpenWrt that keeps the settings, also from LuCI, if it is newer than 0.5.0 and about 2 MB of flash
+are free. Otherwise, only the settings and the router's identity stay, so install it again. `apk` does not know the agent
+afterwards, until its next update. To remove it before that, install it again first.

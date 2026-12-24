@@ -1,0 +1,22 @@
+# Brings the agent back after an upgrade of OpenWrt. /lib/upgrade/openwrt-mgmt.sh
+# takes it along as the first script in /etc/uci-defaults, so it runs once, before
+# the network starts and before OpenWrt adapts the old settings to the new version.
+# If the power is cut, OpenWrt starts over with the first boot.
+
+kept=/tmp/openwrt-mgmt-kept.tgz
+# There was no upgrade after all.
+[ -f $kept ] || exit 0
+
+if apk info -e openwrt-mgmt-agent >/dev/null; then
+	# The image has its own. This belongs to an update of the other one.
+	rm -f /etc/openwrt-mgmt/fallback.apk /etc/openwrt-mgmt/upgrade-failed
+elif ! gzip -t $kept || ! tar xzf $kept -C /; then
+	echo "openwrt-mgmt: the agent did not survive the upgrade" >/dev/kmsg
+	# Rather none than half of one.
+	tar tzf $kept | (cd / && xargs rm -f)
+	rm -f /etc/rc.d/S??openwrt-mgmt*
+fi
+rm -f $kept
+# Files that a transaction puts back have to be adapted too, so not only at its usual time.
+[ ! -x /usr/sbin/openwrt-mgmt-agent ] || /etc/init.d/openwrt-mgmt-recover boot
+exit 0

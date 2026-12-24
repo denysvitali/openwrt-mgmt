@@ -29,10 +29,9 @@ What would make people choose this, in the order to build it. The first one make
   - [ ] Count devices on a cable too, as a hint, because they sleep.
   - Phones leave at night and change their address, so going back by itself is never the default.
 - [ ] **OpenWrt upgrades from the portal** (L, agent). The largest gap: all others have it, and we only show that a router has a root hole.
-  - [ ] First, the agent has to survive an upgrade (M). Today it is gone afterwards, and with it the router. Keep its package and a script for the first
-        boot. *Done when* e2e runs a real `sysupgrade` and the router returns with its key and config.
+  - The agent survives them, on the VM. Try it by hand first, on a real router with little flash.
   - [ ] Show which upgrades there are, and whether an image can be built. Read only.
-  - [ ] Upgrade by version number, never by URL. One router per model first, within a release line, never automatic at first.
+  - [ ] Upgrade by version number, never by URL. Started by hand, one router at a time, within a release line.
   - Most routers have one firmware slot, so there is **no way back**. The portal has to say so. Start with models that have two.
 - [ ] **Notifications without Prometheus** (M). Orgs on a shared server cannot get any alert today. One webhook per org, with formats for ntfy, Slack
       and Discord, for what the Helm chart alerts about. One message when it starts and one when it ends, one per site if the power fails, also
@@ -112,7 +111,6 @@ What would make people choose this, in the order to build it. The first one make
 - **A. May the server send messages itself?** The plan leaves that to Prometheus. Recommended: yes, for webhooks. HTTPS only, no private
   addresses, no redirects, limited per org, as tenants could use it to reach into the server's network. Google is then no longer the only connection out.
 - **B. May the server have more installed than Tailscale?** Recommended: only a fixed list inside the agent, starting with SQM. Without it, SQM and WireGuard are off the table.
-- **C. OpenWrt upgrades without a way back?** Recommended: yes, but only by hand for each router, and after the agent survives them.
 
 ## Left out on purpose
 

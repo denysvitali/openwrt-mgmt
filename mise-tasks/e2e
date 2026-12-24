@@ -16,8 +16,12 @@ fetch() { # url-suffix sha256 output
 
 fetch kernel.bin e8d544aff217850dfefda7eb653ea2840660d89cccabf36bf7100dc6bb98a487 kernel
 fetch squashfs-rootfs.img.gz 31e57a8288e8a5c97d0e6305cadde4f718a7ecd1571f3d2025ff010ab9215d8f rootfs.img.gz
-# The image carries trailing metadata that gzip warns about (exit code 2).
-gunzip -c "$cache/rootfs.img.gz" >"$cache/rootfs.img" || [ $? -eq 2 ]
+# With a boot loader, for sysupgrade.
+fetch squashfs-combined.img.gz 3507d285d44b0f48edcedfad97f6c8d967f59be848abf23821b7898b86ba6039 combined.img.gz
+# The images carry trailing metadata that gzip warns about (exit code 2).
+for image in rootfs combined; do
+  gunzip -c "$cache/$image.img.gz" >"$cache/$image.img" || [ $? -eq 2 ]
+done
 
 # Routers with the last release have to be able to upgrade themselves to this build.
 releases=https://github.com/denysvitali/openwrt-mgmt/releases
