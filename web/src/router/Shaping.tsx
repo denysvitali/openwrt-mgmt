@@ -15,6 +15,7 @@ import {
 } from "@tabler/icons-react";
 import { useState } from "react";
 import type { DeviceSettings } from "../../gen/openwrt_mgmt/settings/v1/settings_pb";
+import { News } from "../announce";
 import { linkSpeed } from "../format";
 import { ErrorNotice, FormDialog, List, Section, useAction } from "../ui";
 import {
@@ -81,7 +82,7 @@ export function Software({ detail }: Pick<TabProps, "detail">) {
   if (progress)
     return (
       <Alert color="blue" icon={<Loader size={18} />}>
-        The router installs what its config needs. This takes a few minutes.
+        <News text="The router installs what its config needs. This takes a few minutes." />
       </Alert>
     );
   if (!problem) return null;

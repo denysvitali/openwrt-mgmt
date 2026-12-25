@@ -597,6 +597,7 @@ function PortChoice({
       description={link && (link.carrier ? "Something is plugged in" : "Empty")}
       disabled={busy || !canEdit}
       value={network}
+      errorProps={{ role: error ? "alert" : undefined }}
       error={error || (isGone && "Its network is gone")}
       onChange={(e) => {
         const chosen = Number(e.target.value);
@@ -654,6 +655,7 @@ export function NetworkChoice({
       label={isLan ? "LAN of the site" : `${name}, VLAN ${vlan}`}
       disabled={busy || !canEdit || own.length === 0}
       value={chosen}
+      errorProps={{ role: error ? "alert" : undefined }}
       error={error || problem}
       onChange={(e) => set(e.target.value)}
       data={choices}

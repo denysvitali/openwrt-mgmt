@@ -9,7 +9,6 @@ import {
   Group,
   Indicator,
   Menu,
-  SegmentedControl,
   Skeleton,
   Stack,
   Text,
@@ -20,7 +19,6 @@ import {
 } from "@mantine/core";
 import { useHotkeys } from "@mantine/hooks";
 import {
-  IconCheck,
   IconCloudOff,
   IconDevices,
   IconHistory,
@@ -51,19 +49,21 @@ import {
 } from "../gen/openwrt_mgmt/portal/v1/portal_pb";
 import { type Adding, AddRouter } from "./AddRouter";
 import { Archived } from "./Archived";
+import { News } from "./announce";
 import * as api from "./api";
 import { Blueprint } from "./Blueprint";
 import { Clients } from "./Clients";
 import { Crash } from "./Crash";
 import { Devices } from "./Devices";
 import { Events } from "./Events";
+import { useKeptFocus } from "./focus";
 import { Login } from "./Login";
 import { Outages } from "./Outages";
 import { Waiting } from "./Review";
-import { Router } from "./router/Router";
+import { partOfRouter, Router } from "./router/Router";
 import { Search } from "./Search";
 import { Settings } from "./Settings";
-import { Site as SitePage } from "./Site";
+import { partOfSite, Site as SitePage } from "./Site";
 import { Sites } from "./Sites";
 import { CanEdit, ErrorNotice, Header, useAction } from "./ui";
 import { setParams, useView } from "./view";
@@ -83,6 +83,7 @@ const PAGES = [
 export type Act = (change: () => Promise<unknown>) => Promise<void>;
 
 export function App() {
+  useKeptFocus();
   const [session, setSession] = useState<Session>();
   const [error, setError] = useState("");
   const [orgId, setOrgId] = useState(() => localStorage.getItem("org") ?? "");
@@ -256,7 +257,9 @@ function Portal({
     view.page === "routers"
       ? router && (router.hostname.trim() || "Unnamed router")
       : named?.find((s) => s.id === view.id)?.name;
-  const title = `${count}${subject ?? PAGES.find((p) => p.page === section)?.title} · ${NAME}`;
+  const partOf = view.page === "routers" ? partOfRouter : partOfSite;
+  const part = subject && view.page !== "blueprints" && partOf(view.tab);
+  const title = `${count}${part ? `${part} · ` : ""}${subject ?? PAGES.find((p) => p.page === section)?.title} · ${NAME}`;
   useEffect(() => {
     document.title = title;
     return () => {
@@ -423,6 +426,12 @@ function Portal({
           },
         }}
       >
+        <UnstyledButton
+          className="shell-skip"
+          onClick={() => main.current?.focus()}
+        >
+          Skip to content
+        </UnstyledButton>
         <AppShell.Header className="shell-bar">
           <Group h="100%" px="md" justify="space-between" wrap="nowrap">
             <a href="#routers" className="shell-brand">
@@ -513,6 +522,7 @@ function Portal({
             {loadedAt && loadError && (
               <Alert
                 color="orange"
+                role="alert"
                 icon={<IconCloudOff size={20} />}
                 title="Cannot refresh, showing old data"
               >
@@ -528,7 +538,7 @@ function Portal({
             {api.outdated && (
               <Alert
                 icon={<IconRefresh size={20} />}
-                title="The portal was updated"
+                title={<News text="The portal was updated" />}
               >
                 <Group justify="space-between">
                   This page is still the old one.
@@ -678,6 +688,12 @@ function Invited({
   );
 }
 
+const COLORS = [
+  ["auto", "Like the system"],
+  ["light", "Light colors"],
+  ["dark", "Dark colors"],
+] as const;
+
 /** Who is logged in, and for which organization. */
 function Account({
   session,
@@ -702,28 +718,29 @@ function Account({
         {session.orgs.length > 1 && <Menu.Divider />}
         {session.orgs.length > 1 &&
           session.orgs.map((o) => (
-            <Menu.Item
+            <Menu.RadioItem
               key={o.id}
-              rightSection={o.id === org.id && <IconCheck size={16} />}
-              onClick={() => o.id !== org.id && onOrg(o.id)}
+              value={String(o.id)}
+              checked={o.id === org.id}
+              closeMenuOnClick
+              onChange={() => onOrg(o.id)}
             >
               {o.name}
-            </Menu.Item>
+            </Menu.RadioItem>
           ))}
         <Menu.Divider />
-        <SegmentedControl
-          fullWidth
-          size="xs"
-          m={6}
-          aria-label="Colors"
-          value={colorScheme}
-          onChange={(value) => setColorScheme(value as typeof colorScheme)}
-          data={[
-            { value: "auto", label: "Automatic" },
-            { value: "light", label: "Light" },
-            { value: "dark", label: "Dark" },
-          ]}
-        />
+        <Menu.Label>Colors</Menu.Label>
+        {COLORS.map(([scheme, name]) => (
+          <Menu.RadioItem
+            key={scheme}
+            value={scheme}
+            checked={colorScheme === scheme}
+            closeMenuOnClick={false}
+            onChange={() => setColorScheme(scheme)}
+          >
+            {name}
+          </Menu.RadioItem>
+        ))}
         <Menu.Divider />
         <Menu.Item
           leftSection={<IconLogout size={16} />}

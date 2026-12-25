@@ -117,6 +117,8 @@ const TABS = [
   { id: "settings", title: "Settings", icon: IconSettings },
 ] as const;
 
+export const partOfSite = (id: string) => TABS.find((t) => t.id === id)?.title;
+
 /** So that 192.168.1.9 comes before 192.168.1.10. */
 const ipNumber = (ip: string) =>
   ip.split(".").reduce((n, part) => n * 256 + Number(part), 0);
@@ -363,7 +365,7 @@ export function Site({
         <div className="router-name">
           <Text size="xs">
             <Anchor href="#sites" inherit c="dimmed">
-              ‹ Sites
+              <span aria-hidden>‹</span> Sites
             </Anchor>
           </Text>
           <Title order={1} size="xl" lineClamp={2}>
@@ -378,10 +380,12 @@ export function Site({
         onChange={(to) => {
           location.hash = `#sites/${id}/${to}`;
         }}
+        // Each part is a step for the back button.
+        activateTabWithKeyboard={false}
         keepMounted={false}
         orientation={wide ? "vertical" : "horizontal"}
       >
-        <aside>
+        <div className="router-parts">
           <Tabs.List
             ref={list}
             className={wide ? "side-tabs" : "scroll-tabs"}
@@ -405,7 +409,7 @@ export function Site({
               </Tabs.Tab>
             ))}
           </Tabs.List>
-        </aside>
+        </div>
         <Tabs.Panel value={active}>
           <Stack gap="md">
             {detail.unavailable && (
@@ -933,8 +937,13 @@ function OtherPasswords({
     >
       <Stack gap="lg" mt="xs">
         {passwords.map((p, i) => (
-          // biome-ignore lint/suspicious/noArrayIndexKey: new ones have nothing else
-          <Stack key={i} gap="xs">
+          <Stack
+            // biome-ignore lint/suspicious/noArrayIndexKey: new ones have nothing else
+            key={i}
+            gap="xs"
+            role="group"
+            aria-label={p.name || "New password"}
+          >
             <TextInput
               label="For"
               required

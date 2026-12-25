@@ -131,6 +131,7 @@ function PasswordLogin({ onDone }: { onDone: () => void }) {
             "aria-label": visible ? "Hide password" : "Show password",
           }}
           error={error}
+          errorProps={{ role: "alert" }}
           onChange={() => setError("")}
         />
         <Button type="submit" size="md" loading={busy}>

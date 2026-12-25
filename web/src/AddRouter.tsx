@@ -20,6 +20,7 @@ import type {
 } from "../gen/openwrt_mgmt/portal/v1/portal_pb";
 import { installCommand, oldInstallCommand } from "./Agent";
 import type { Act } from "./App";
+import { announce } from "./announce";
 import * as api from "./api";
 import {
   Actions,
@@ -318,7 +319,10 @@ function Found({ device, act }: { device: Device; act: Act }) {
             loading={busy}
             aria-label={`Approve ${nameOf(device)}`}
             aria-describedby={keyId}
-            onClick={() => run(() => act(() => api.approve(device.id)))}
+            onClick={async () => {
+              if (await run(() => act(() => api.approve(device.id))))
+                announce(`${nameOf(device)} is approved`);
+            }}
           >
             Approve
           </Button>

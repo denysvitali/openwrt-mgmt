@@ -12,9 +12,9 @@ import * as api from "./api";
 import { AddBlueprint } from "./Blueprint";
 import { Connections } from "./Connections";
 import { urgency } from "./Devices";
-import { bitRate, downUp } from "./format";
+import { bitRate } from "./format";
 import { needsReview } from "./Review";
-import { FormDialog, Header, List, Section, Status } from "./ui";
+import { DownUp, FormDialog, Header, List, Section, Status } from "./ui";
 
 export function Sites({
   sites,
@@ -101,10 +101,13 @@ export function Sites({
                 title: "Internet",
                 plain: true,
                 cell: ({ devices }) =>
-                  devices.some(isGateway) &&
-                  downUp(
-                    bitRate(sum(devices, (d) => d.summary?.receivedPerSec)),
-                    bitRate(sum(devices, (d) => d.summary?.sentPerSec)),
+                  devices.some(isGateway) && (
+                    <DownUp
+                      down={bitRate(
+                        sum(devices, (d) => d.summary?.receivedPerSec),
+                      )}
+                      up={bitRate(sum(devices, (d) => d.summary?.sentPerSec))}
+                    />
                   ),
                 by: ({ devices }) =>
                   sum(devices, (d) => d.summary?.receivedPerSec),

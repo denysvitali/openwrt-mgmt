@@ -549,6 +549,10 @@ The search (Ctrl+K) looks at what the overview and the list of clients have, so 
 Filters and the order of a list are in the hash too. An open dialog has an entry of its own in the history (`back.ts`), so that the back button only closes it, and a form
 asks before it throws away what was typed.
 
+For screen readers, only what is new or failed is announced, and not again with each poll: `News` for a text that appears by itself, `announce` for
+what an action did, `ErrorNotice` for errors. Other notices are just text. When what had the focus goes away, the place it was in gets it (`focus.ts`).
+Charts have a slider for their values, a summary, and can be tables. Their lines differ in more than the color.
+
 It can be installed on a phone, but there is no service worker: an old portal from a cache would talk to a new server. After an update of the
 server, an open page says that it is old, by the `portal-build` header.
 
@@ -625,7 +629,7 @@ If it is needed after all, then with certificates that browsers know already, fo
 
 ## Testing
 
-- Portal: type checks, API tests and a few unit tests (`web/tests`), and the main paths in Chromium as wide as a desktop and in WebKit, which iPhones have, as wide as a phone (`web/tests/browser`). Its server is a fake one, so the API tests have to show that the real one answers like that.
+- Portal: type checks, API tests and a few unit tests (`web/tests`), and the main paths in Chromium as wide as a desktop and in WebKit, which iPhones have, as wide as a phone (`web/tests/browser`). `access.spec.ts` uses them with the keyboard only, at 400%, and listens to what is announced. Its server is a fake one, so the API tests have to show that the real one answers like that.
 - Renderer: golden files, settings in and UCI out.
 - Going back to the last release: CI starts it on an empty database, then the server of the commit, then the last release again (`mise-tasks/previous`). Each has to show
   the sites that were added so far. There are no routers in it.

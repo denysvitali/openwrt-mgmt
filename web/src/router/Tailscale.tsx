@@ -27,6 +27,7 @@ import {
   TailscaleStatusSchema,
   type Tailscale as Wanted,
 } from "../../gen/openwrt_mgmt/agent/v1/agent_pb";
+import { News } from "../announce";
 import {
   ErrorNotice,
   Facts,
@@ -105,7 +106,7 @@ export function Tailscale({ device, detail, act }: TabProps) {
         <Alert
           color="red"
           icon={<IconAlertTriangle size={20} />}
-          title="The last change did not work"
+          title={<News text="The last change did not work" />}
         >
           <Stack gap="sm" align="flex-start">
             {status.failure}
@@ -126,7 +127,7 @@ export function Tailscale({ device, detail, act }: TabProps) {
       {error && <ErrorNotice>{error}</ErrorNotice>}
       {status.progress && (
         <Alert color="blue" icon={<Loader size={18} />}>
-          {status.progress}…
+          <News text={`${status.progress}…`} />
         </Alert>
       )}
       {status.state === "NeedsLogin" && !status.progress && (

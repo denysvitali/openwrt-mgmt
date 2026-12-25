@@ -4,9 +4,19 @@ import type { Report } from "../../gen/openwrt_mgmt/agent/v1/agent_pb";
 import type { Device } from "../../gen/openwrt_mgmt/portal/v1/portal_pb";
 import { Charts } from "../Charts";
 import { Months } from "../Daily";
-import { bitRate, bytes, downUp, duration, percent } from "../format";
+import { bitRate, bytes, duration, percent } from "../format";
 import { Outages } from "../Outages";
-import { Facts, Key, nameOf, Section, Stat, Stats, Status } from "../ui";
+import {
+  DownUp,
+  Facts,
+  Key,
+  nameOf,
+  Section,
+  Stat,
+  Stats,
+  Status,
+  Way,
+} from "../ui";
 import type { TabProps } from "./Edit";
 import { Ports } from "./Ports";
 
@@ -98,10 +108,11 @@ function Gauges({ device, detail }: Pick<TabProps, "device" | "detail">) {
         value={summary.wifiClients}
         about={
           summary.wifiClients > 0 &&
-          summary.wifiDownloadPerSec !== undefined &&
-          downUp(
-            bitRate(summary.wifiDownloadPerSec),
-            bitRate(summary.wifiUploadPerSec ?? 0),
+          summary.wifiDownloadPerSec !== undefined && (
+            <DownUp
+              down={bitRate(summary.wifiDownloadPerSec)}
+              up={bitRate(summary.wifiUploadPerSec ?? 0)}
+            />
           )
         }
       />
@@ -129,8 +140,13 @@ function Uplink({ device, report }: { device: Device; report: Report }) {
         !accessPoint &&
         summary?.receivedPerSec !== undefined && (
           <Text size="sm" fw={600} ta="right">
-            ↓ {bitRate(summary.receivedPerSec)}
-            <br />↑ {bitRate(summary.sentPerSec ?? 0)}
+            <Way
+              arrow="↓"
+              name="Down"
+              value={bitRate(summary.receivedPerSec)}
+            />
+            <br />
+            <Way arrow="↑" name="Up" value={bitRate(summary.sentPerSec ?? 0)} />
           </Text>
         )
       }

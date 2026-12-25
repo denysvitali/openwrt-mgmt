@@ -31,6 +31,7 @@ import {
   type Site,
 } from "../gen/openwrt_mgmt/portal/v1/portal_pb";
 import type { Act } from "./App";
+import { announce } from "./announce";
 import * as api from "./api";
 import {
   Actions,
@@ -397,8 +398,12 @@ export function Review({
       window: { inWindow: true },
       time: { startsAt: BigInt(Math.floor(Date.parse(at) / 1000) || 0) },
     }[start];
-    if (await run(() => act(() => api.apply(items, Number(undo), when))))
+    if (await run(() => act(() => api.apply(items, Number(undo), when)))) {
+      announce(
+        `${start === "now" ? "Applying to" : "Planned for"} ${routers(items.length)}`,
+      );
       onClose();
+    }
   }
 
   return (

@@ -21,6 +21,7 @@ import {
   RolloutState,
 } from "../gen/openwrt_mgmt/portal/v1/portal_pb";
 import type { Act } from "./App";
+import { News } from "./announce";
 import * as api from "./api";
 import { dateTime, duration } from "./format";
 import { ErrorNotice, nameOf, useAction } from "./ui";
@@ -73,7 +74,9 @@ export function Rollout({ devices, act }: { devices: Device[]; act: Act }) {
         <Alert
           color="blue"
           icon={<IconGitCompare size={20} />}
-          title={`Applying changes: ${done} of ${all.length} done`}
+          title={
+            <News text={`Applying changes: ${done} of ${all.length} done`} />
+          }
         >
           <Stack gap="xs">
             <Text size="sm" role="status">
@@ -81,7 +84,7 @@ export function Rollout({ devices, act }: { devices: Device[]; act: Act }) {
             </Text>
             <Progress
               aria-label="Applying changes"
-              value={(done / all.length) * 100}
+              value={Math.round((done / all.length) * 100)}
             />
           </Stack>
         </Alert>
@@ -90,7 +93,7 @@ export function Rollout({ devices, act }: { devices: Device[]; act: Act }) {
         <Alert
           color="red"
           icon={<IconAlertTriangle size={20} />}
-          title={`Apply failed on ${routers(failed.length)}`}
+          title={<News text={`Apply failed on ${routers(failed.length)}`} />}
         >
           <Stack gap="xs">
             {failed.map((d) => (
@@ -111,8 +114,10 @@ export function Rollout({ devices, act }: { devices: Device[]; act: Act }) {
         undecided.size === 0 &&
         all.length > 0 &&
         done === all.length && (
-          <Alert color="green" icon={<IconCheck size={20} />} role="status">
-            {routers(done)} {done === 1 ? "has" : "have"} the changes.
+          <Alert color="green" icon={<IconCheck size={20} />}>
+            <News
+              text={`${routers(done)} ${done === 1 ? "has" : "have"} the changes.`}
+            />
           </Alert>
         )}
     </>
@@ -168,7 +173,7 @@ export function Undecided({
       : secondsLeft < 60
         ? "less than a minute"
         : duration(secondsLeft);
-  const [color, title, text] = {
+  const [color, title = "", text] = {
     [RolloutState.UNSPECIFIED]: ["", "", ""],
     [RolloutState.WAITING]: [
       "blue",
@@ -203,8 +208,8 @@ export function Undecided({
     <Alert
       color={color}
       icon={<IconHistory size={20} />}
-      title={title}
-      role="status"
+      // Not each time that less of it is left.
+      title={<News text={title} said={title.replace(` in ${left}`, " soon")} />}
     >
       <Group justify="space-between" gap="sm">
         <Text size="sm" flex="1 1 240px">
@@ -277,8 +282,9 @@ function Planned({
     <Alert
       color="blue"
       icon={<IconClock size={20} />}
-      title={`Changes for ${routers(all.length)} are planned ${when}`}
-      role="status"
+      title={
+        <News text={`Changes for ${routers(all.length)} are planned ${when}`} />
+      }
     >
       <Group justify="space-between" gap="sm">
         <Text size="sm" flex="1 1 240px">

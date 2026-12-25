@@ -18,7 +18,14 @@ import {
   IconPencil,
   IconPlus,
 } from "@tabler/icons-react";
-import { Fragment, type ReactNode, useContext, useState } from "react";
+import {
+  Fragment,
+  type ReactNode,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import type {
   Device,
   DeviceDetail,
@@ -201,6 +208,14 @@ export const FieldGroup = ({
 /** What few people need. Stays in the form, so that opening it is no change. */
 export function Rare({ children }: { children: ReactNode }) {
   const [open, setOpen] = useState(false);
+  const fields = useRef<HTMLDivElement>(null);
+  // The button goes away.
+  useEffect(() => {
+    if (open)
+      fields.current
+        ?.querySelector<HTMLElement>("input, select, textarea")
+        ?.focus();
+  }, [open]);
   return (
     <>
       {!open && (
@@ -215,7 +230,7 @@ export function Rare({ children }: { children: ReactNode }) {
           Show more options
         </Button>
       )}
-      <div hidden={!open}>
+      <div ref={fields} hidden={!open}>
         <Stack gap="md">{children}</Stack>
       </div>
     </>

@@ -1,4 +1,11 @@
-import { Combobox, Group, Text, TextInput, useCombobox } from "@mantine/core";
+import {
+  Combobox,
+  Group,
+  Text,
+  TextInput,
+  useCombobox,
+  VisuallyHidden,
+} from "@mantine/core";
 import {
   IconDevices,
   IconMapPin,
@@ -110,6 +117,7 @@ export function Search({
       },
     );
   const shown = groups.filter((g) => g.found.length > 0);
+  const count = shown.reduce((n, g) => n + g.found.length, 0);
 
   return (
     <Dialog title="Search" kind="wide" onClose={onClose}>
@@ -134,6 +142,9 @@ export function Search({
           />
         </Combobox.EventsTarget>
         {error && <ErrorNotice>{`Clients are missing: ${error}`}</ErrorNotice>}
+        <VisuallyHidden role="status">
+          {search && data && `${count} found`}
+        </VisuallyHidden>
         {/* As high as it gets, so that nothing jumps while typing. */}
         <Combobox.Options
           h="min(26rem, 55dvh)"

@@ -18,6 +18,11 @@
   --field: var(--mantine-color-gray-3);
   /* What floats above the page */
   --raised: #fff;
+  /* Lines of charts */
+  --chart-1: #1f80ff;
+  --chart-2: #9a4dff;
+  --chart-3: #c26a00;
+  --chart-4: #0b8f82;
   --added: #0b7a43;
   --removed: #c02a2a;
   /* Of buttons. */
@@ -45,6 +50,9 @@ html:root[data-mantine-color-scheme="dark"] {
   --hover: var(--mantine-color-dark-6);
   --field: var(--mantine-color-dark-4);
   --raised: var(--mantine-color-dark-6);
+  --chart-2: #b27aff;
+  --chart-3: #f5a524;
+  --chart-4: #17c3b2;
   --added: #5fd693;
   --removed: #ff8f8f;
   /* Mantine's own are heavy in the dark. They come later, hence html:root. */
@@ -183,9 +191,26 @@ body {
   flex-direction: column;
 }
 
-/* It gets the focus with each new view, which nobody has to see. */
-.shell-main:focus {
+/* They get the focus with a new view, or when what had it is gone. */
+:is(.shell-main, [role="tabpanel"], [role="dialog"]):focus {
   outline: none;
+}
+
+/* Only there for the keyboard. */
+.shell-skip {
+  position: fixed;
+  z-index: 200;
+  top: 8px;
+  left: 8px;
+  padding: 8px 14px;
+  border-radius: var(--mantine-radius-md);
+  background: var(--mantine-primary-color-filled);
+  color: #fff;
+}
+
+.shell-skip:not(:focus) {
+  opacity: 0;
+  pointer-events: none;
 }
 
 .shell-main > * {
@@ -343,6 +368,7 @@ body {
 }
 
 .list-box {
+  position: relative;
   container-type: inline-size;
   overflow-x: auto;
   overflow-wrap: break-word;
@@ -381,7 +407,9 @@ body {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 0;
+  /* Large enough for a finger */
+  margin: -4px 0;
+  padding: 4px 0;
   border: 0;
   background: none;
   color: inherit;
@@ -658,7 +686,7 @@ body {
   display: block;
 }
 
-.router > aside {
+.router-parts {
   margin-bottom: var(--mantine-spacing-md);
 }
 
@@ -696,7 +724,7 @@ body {
     gap: var(--mantine-spacing-lg);
   }
 
-  .router > aside {
+  .router-parts {
     position: sticky;
     top: calc(52px + var(--mantine-spacing-lg));
     align-self: start;
@@ -852,24 +880,27 @@ body {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .mantine-Drawer-content {
+  .mantine-Drawer-content,
+  .mantine-Progress-section {
     animation: none;
   }
 }
 
-.mantine-Drawer-body {
+.dialog-body {
+  padding: 0 var(--mantine-spacing-lg) var(--mantine-spacing-lg);
+}
+
+.mantine-Drawer-content .dialog-body {
   flex: 1;
   padding-top: var(--mantine-spacing-lg);
 }
 
-.mantine-Drawer-body {
+.mantine-Drawer-content .dialog-body {
   display: flex;
   flex-direction: column;
 }
 
-.mantine-Drawer-body > div,
-.mantine-Drawer-body form,
-.mantine-Drawer-body form > div {
+.mantine-Drawer-content :is(.dialog-body > div, form, form > div) {
   display: flex;
   flex: 1;
   flex-direction: column;
@@ -888,7 +919,7 @@ body {
 }
 
 /* The label at one side, the switch at the other */
-.mantine-Drawer-body .mantine-Switch-body {
+.mantine-Drawer-content .mantine-Switch-body {
   justify-content: space-between;
 }
 
@@ -912,6 +943,20 @@ body {
   place-items: center;
   border-radius: var(--mantine-radius-md);
   background: var(--soft);
+}
+
+/* As wide as the chart, not as its section. */
+.chart-table {
+  grid-row: span 2;
+  max-height: 260px;
+  margin-top: 10px;
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--mantine-radius-md);
+}
+
+.chart-table .list-box:last-child {
+  margin: 0;
 }
 
 /* Leaves room for the values at the right and the times below. */
@@ -995,6 +1040,7 @@ body {
   fill: none;
   stroke: var(--color);
   stroke-width: 1.75;
+  stroke-dasharray: var(--dash);
   stroke-linecap: round;
   stroke-linejoin: round;
   vector-effect: non-scaling-stroke;
@@ -1019,14 +1065,11 @@ body {
   stroke-dasharray: 3 3;
 }
 
-.chart-key::before {
-  content: "";
+.chart .chart-key {
   display: inline-block;
-  width: 8px;
+  width: 18px;
   height: 8px;
   margin-right: 6px;
-  border-radius: 2px;
-  background: var(--color);
 }
 
 /* Text for machines */
@@ -1186,5 +1229,90 @@ body {
   /* For a name with a badge next to it. */
   .list tr:has(.router-status) .list-name {
     min-width: 300px;
+  }
+}
+
+/* A phone on its side, or a page at 400%: the bars would cover what is between them. */
+@media (max-width: 48em) and (max-height: 320px) {
+  html {
+    scroll-padding: 0;
+  }
+
+  .mantine-AppShell-header,
+  .mantine-AppShell-footer,
+  .change-bar,
+  .form-actions,
+  .mantine-Drawer-header,
+  .mantine-Modal-header {
+    position: static;
+  }
+
+  .mantine-AppShell-main {
+    padding-block: var(--mantine-spacing-md);
+  }
+}
+
+/* For those who ask for it, as the usual lines are faint. */
+@media (prefers-contrast: more) {
+  html:root[data-mantine-color-scheme] {
+    --line: var(--mantine-color-dimmed);
+    --field: var(--mantine-color-text);
+    --mantine-color-dimmed: var(--mantine-color-text);
+  }
+}
+
+/* The system replaces backgrounds, which say here what is chosen or on. */
+@media (forced-colors: active) {
+  .status::before,
+  .port,
+  .chart {
+    forced-color-adjust: none;
+  }
+
+  .chart {
+    color: CanvasText;
+    --mantine-color-dimmed: CanvasText;
+  }
+
+  :is(.shell-link, .shell-tabs a)[aria-current],
+  .mantine-Tabs-tab[aria-selected="true"],
+  .mantine-Chip-label[data-checked],
+  .mantine-SegmentedControl-label[data-active],
+  .mantine-Combobox-option[data-combobox-selected],
+  .mantine-Menu-item[data-hovered] {
+    forced-color-adjust: none;
+    background: Highlight;
+    color: HighlightText;
+  }
+
+  .mantine-Tabs-tab[aria-selected="true"] * {
+    color: inherit;
+  }
+
+  .mantine-Switch-track {
+    forced-color-adjust: none;
+    border: 1px solid ButtonText;
+    background: Canvas;
+  }
+
+  .mantine-Switch-thumb {
+    background: ButtonText;
+  }
+
+  .mantine-Switch-input:checked + .mantine-Switch-track {
+    background: Highlight;
+  }
+
+  .mantine-Switch-input:checked + .mantine-Switch-track .mantine-Switch-thumb {
+    background: HighlightText;
+  }
+
+  .mantine-Progress-root {
+    border: 1px solid CanvasText;
+  }
+
+  .mantine-Progress-section {
+    forced-color-adjust: none;
+    background: CanvasText;
   }
 }

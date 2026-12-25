@@ -1,11 +1,15 @@
 import {
+  ActionIcon,
   Group,
   SegmentedControl,
   SimpleGrid,
   type SimpleGridProps,
   Text,
   Title,
+  VisuallyHidden,
 } from "@mantine/core";
+import { useLocalStorage } from "@mantine/hooks";
+import { IconTable } from "@tabler/icons-react";
 import {
   type CSSProperties,
   type KeyboardEvent,
@@ -22,6 +26,8 @@ import type {
 } from "../gen/openwrt_mgmt/portal/v1/portal_pb";
 import { EventKind } from "../gen/openwrt_mgmt/portal/v1/portal_pb";
 import * as api from "./api";
+import { summary } from "./buckets";
+import { ChartTable } from "./ChartTable";
 import { WHAT } from "./Events";
 import { availability } from "./format";
 import { ErrorNotice, Section, useLoad } from "./ui";
@@ -41,6 +47,8 @@ export type Time = {
   /** What is pointed at in any of them, in Unix time. */
   hovered?: number;
   setHovered: (at?: number) => void;
+  /** Numbers in place of lines. */
+  asTables: boolean;
   /** When the router was away. */
   outages: Outage[];
   /** What may be the reason for a change in the measurements. */
@@ -63,7 +71,8 @@ const MARKED = [
   EventKind.SCANNED,
 ];
 
-const COLORS = ["#1f80ff", "#a259ff", "#f5a524", "#17c3b2"];
+/** Of the lines, which are also told apart without their colors. */
+const DASHES = [undefined, "7 4", "1.5 4", "9 4 1.5 4"];
 const WIDTH = 600;
 const HEIGHT = 120;
 
@@ -109,6 +118,11 @@ export function Measurements({
 }) {
   const [hovered, setHovered] = useState<number>();
   const [hours, setHours] = useState<number>(24);
+  const [asTables, setAsTables] = useLocalStorage({
+    key: "charts-as-tables",
+    defaultValue: false,
+    getInitialValueInEffect: false,
+  });
   // Routers send once a minute.
   const minute = Math.floor((loadedAt?.getTime() ?? 0) / 60_000);
   const { data, error } = useLoad(() => load(hours), [subject, hours, minute]);
@@ -133,28 +147,46 @@ export function Measurements({
   const about = [
     outages.length > 0 &&
       online !== undefined &&
-      `Online ${availability(online)} of the time. It was away where the charts are gray.`,
-    events.some((e) => Number(e.at) >= start) &&
-      "Dashed lines are changes, updates and restarts.",
+      `Online ${availability(online)} of the time.`,
+    outages.length > 0 &&
+      online !== undefined &&
+      !asTables &&
+      "It was away where the charts are gray.",
+    !asTables &&
+      events.some((e) => Number(e.at) >= start) &&
+      "Upright lines are changes, updates and restarts.",
   ].filter(Boolean);
   return (
     <Section
       title={title}
       about={about.join(" ")}
       action={
-        <SegmentedControl
-          size="xs"
-          aria-label="Time range"
-          value={String(hours)}
-          onChange={(value) => {
-            setHours(Number(value));
-            setHovered(undefined);
-          }}
-          data={RANGES.map(([value, label]) => ({
-            value: String(value),
-            label,
-          }))}
-        />
+        <Group gap="xs" wrap="nowrap">
+          <ActionIcon
+            variant={asTables ? "light" : "subtle"}
+            color={asTables ? "brand" : "gray"}
+            size={30}
+            aria-label="Show as tables"
+            title="Show as tables"
+            aria-pressed={asTables}
+            onClick={() => setAsTables(!asTables)}
+          >
+            <IconTable size={18} />
+          </ActionIcon>
+          <SegmentedControl
+            size="xs"
+            aria-label="Time range"
+            value={String(hours)}
+            onChange={(value) => {
+              setHours(Number(value));
+              setHovered(undefined);
+            }}
+            data={RANGES.map(([value, label]) => ({
+              value: String(value),
+              label,
+            }))}
+          />
+        </Group>
       }
     >
       {error && <ErrorNotice>{error}</ErrorNotice>}
@@ -168,6 +200,7 @@ export function Measurements({
           hours,
           hovered,
           setHovered,
+          asTables,
           outages,
           events,
         })}
@@ -263,6 +296,7 @@ export function Chart({
   hours,
   hovered,
   setHovered,
+  asTables,
   outages,
   events,
   about,
@@ -414,14 +448,25 @@ export function Chart({
       most: value !== undefined && most !== text ? ` up to ${most}` : "",
     };
   });
+  // What a look at the lines tells.
+  const outline = lines
+    .map(({ label, points, highest }) => {
+      const all = summary(points, highest, { from: start, to: end + 1 });
+      return (
+        all &&
+        `${label}: ${format(all.average)} on average, from ${format(all.least)} to ${format(all.most)}`
+      );
+    })
+    .filter(Boolean)
+    .join(". ");
   const moment = `${hours > 24 ? `${day(at)}, ` : ""}${clock(at)}${happened && ` · ${happened}`}`;
   return (
-    <figure className="chart">
+    <figure className="chart" aria-labelledby={`${id}-title`}>
       <figcaption>
         <Group justify="space-between" mih={30} wrap="nowrap">
-          <Text size="sm" fw={600}>
+          <Title order={3} size="sm" id={`${id}-title`}>
             {title}
-          </Text>
+          </Title>
           {children}
         </Group>
         {about && (
@@ -434,6 +479,18 @@ export function Chart({
         <Text className="chart-none" c="dimmed" size="sm">
           No data
         </Text>
+      ) : asTables ? (
+        // Safari's keyboard does not get into what scrolls otherwise.
+        <section
+          className="chart-table"
+          aria-label={`${title}, values`}
+          // biome-ignore lint/a11y/noNoninteractiveTabindex: see above
+          tabIndex={0}
+        >
+          <ChartTable
+            {...{ lines, start, end, hours, outages, events, format }}
+          />
+        </section>
       ) : (
         <>
           <Group
@@ -442,12 +499,14 @@ export function Chart({
             className="number"
           >
             {shown.map(({ label, text, most }, i) => (
-              <Text
-                key={label}
-                size="sm"
-                className="chart-key"
-                style={color(i)}
-              >
+              <Text key={label} size="sm" style={color(i)}>
+                <svg
+                  className="chart-key"
+                  viewBox="0 0 18 8"
+                  aria-hidden="true"
+                >
+                  <path className="chart-line" d="M1 4H17" />
+                </svg>
                 {label} <strong>{text}</strong>
                 {most}
               </Text>
@@ -492,7 +551,8 @@ export function Chart({
               className="chart-area"
               role="slider"
               tabIndex={0}
-              aria-label={`${title}, at most ${format(Math.max(...values))}`}
+              aria-label={title}
+              aria-describedby={`${id}-outline`}
               aria-valuemin={first}
               aria-valuemax={last}
               aria-valuenow={at}
@@ -571,6 +631,7 @@ export function Chart({
                 {isDated && <line x1={x(at)} x2={x(at)} y1={0} y2={HEIGHT} />}
               </svg>
             </div>
+            <VisuallyHidden id={`${id}-outline`}>{outline}</VisuallyHidden>
             {isDated && (
               <span
                 className="chart-at"
@@ -603,4 +664,7 @@ const day = (time: number) =>
   });
 
 const color = (index: number) =>
-  ({ "--color": COLORS[index % COLORS.length] }) as CSSProperties;
+  ({
+    "--color": `var(--chart-${(index % DASHES.length) + 1})`,
+    "--dash": DASHES[index % DASHES.length],
+  }) as CSSProperties;

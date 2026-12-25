@@ -56,9 +56,6 @@ const gray: MantineColorsTuple = [
   "#212327",
 ];
 
-/** What is behind a dialog can still be read. */
-const OVERLAY = { backgroundOpacity: 0.35 };
-
 export const theme = createTheme({
   primaryColor: "brand",
   primaryShade: 6,
@@ -70,10 +67,14 @@ export const theme = createTheme({
   defaultRadius: "md",
   cursorType: "pointer",
   autoContrast: true,
+  respectReducedMotion: true,
   headings: { fontWeight: "600" },
   components: {
     ActionIcon: ActionIcon.extend({ defaultProps: { radius: "md" } }),
-    Alert: Alert.extend({ defaultProps: { radius: "lg" } }),
+    Alert: Alert.extend({
+      // Mantine's "alert" interrupts screen readers, which few of them deserve.
+      defaultProps: { radius: "lg", role: "note" },
+    }),
     Badge: Badge.extend({
       defaultProps: { variant: "light", radius: "sm", tt: "none", fw: 500 },
     }),
@@ -86,17 +87,15 @@ export const theme = createTheme({
     Card: Card.extend({
       defaultProps: { withBorder: true, radius: "lg", padding: "md" },
     }),
-    Drawer: Drawer.extend({
-      defaultProps: { padding: "lg", overlayProps: OVERLAY },
-    }),
+    DrawerRoot: Drawer.Root.extend({ defaultProps: { padding: "lg" } }),
     // As high as the buttons next to them.
     Input: Input.extend({
       vars: (_, { size }) => ({
         wrapper: size === "sm" ? { "--input-height": "var(--control)" } : {},
       }),
     }),
-    Modal: Modal.extend({
-      defaultProps: { radius: "lg", padding: "lg", overlayProps: OVERLAY },
+    ModalRoot: Modal.Root.extend({
+      defaultProps: { radius: "lg", padding: "lg" },
     }),
     NativeSelect: NativeSelect.extend({ defaultProps: { size: "sm" } }),
     PasswordInput: PasswordInput.extend({ defaultProps: { size: "sm" } }),

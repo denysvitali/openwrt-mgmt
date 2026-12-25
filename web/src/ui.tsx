@@ -1,6 +1,7 @@
 import {
   ActionIcon,
   Alert,
+  Box,
   Button,
   Card,
   Chip,
@@ -46,7 +47,9 @@ import {
 } from "react";
 import type { Device, Site } from "../gen/openwrt_mgmt/portal/v1/portal_pb";
 import type { Act } from "./App";
+import { announce } from "./announce";
 import { useBackButton } from "./back";
+import { openerOf } from "./focus";
 import { type Sortable, sorted } from "./sort";
 import { setParams, useView } from "./view";
 
@@ -79,7 +82,7 @@ export function Dialog({
   const mobile = useIsMobile();
   useBackButton(onClose);
   // Mantine only gives the focus back if a dialog closes before it goes away.
-  const [opener] = useState(() => document.activeElement);
+  const [opener] = useState(() => openerOf(document.activeElement));
   useEffect(
     () => () => {
       if (opener instanceof HTMLElement && opener.isConnected)
@@ -87,21 +90,41 @@ export function Dialog({
     },
     [opener],
   );
-  const common = {
-    opened: true,
-    onClose,
-    returnFocus: false,
-    closeButtonProps: { "aria-label": "Close" },
-    title: (
-      <Text span fw={600} size="lg">
-        {title}
-      </Text>
-    ),
-    children: <Stack gap="md">{children}</Stack>,
-  };
+  const common = { opened: true, onClose, returnFocus: false };
+  const content = <Stack gap="md">{children}</Stack>;
+  const parts = (Parts: typeof Drawer | typeof Modal) => (
+    <>
+      {/* What is behind it can still be read. */}
+      <Parts.Overlay backgroundOpacity={0.35} />
+      <Parts.Content>
+        <Parts.Header>
+          <Parts.Title>
+            <Text span fw={600} size="lg">
+              {title}
+            </Text>
+          </Parts.Title>
+          <Parts.CloseButton aria-label="Close" />
+        </Parts.Header>
+        {kind === "question" ? (
+          <Parts.Body>{content}</Parts.Body>
+        ) : (
+          // With Mantine's body, screen readers read all of it when it opens.
+          <Box className="dialog-body">{content}</Box>
+        )}
+      </Parts.Content>
+    </>
+  );
   if (kind === "side" || (mobile && kind === "wide"))
-    return <Drawer {...common} position="right" size={mobile ? "100%" : 420} />;
-  return <Modal {...common} centered size={kind === "wide" ? 840 : "md"} />;
+    return (
+      <Drawer.Root {...common} position="right" size={mobile ? "100%" : 420}>
+        {parts(Drawer)}
+      </Drawer.Root>
+    );
+  return (
+    <Modal.Root {...common} centered size={kind === "wide" ? 840 : "md"}>
+      {parts(Modal)}
+    </Modal.Root>
+  );
 }
 
 /** The buttons at the end of a dialog. */
@@ -145,6 +168,7 @@ export function FormDialog({
   remove?: { label?: string; action: () => Promise<unknown> };
   children: ReactNode;
 }) {
+  const removal = remove?.label ?? "Remove";
   const { busy, error, run } = useAction();
   const form = useRef<HTMLFormElement>(null);
   const before = useRef("");
@@ -153,13 +177,21 @@ export function FormDialog({
     if (element) before.current = contents(element);
   }, []);
   const [asking, setAsking] = useState(false);
+  const left = useRef<Element>(null);
   function close() {
     if (busy) return;
-    if (contents(form.current) === before.current) onClose();
-    else setAsking(true);
+    if (contents(form.current) === before.current) return onClose();
+    if (!asking) left.current = document.activeElement;
+    setAsking(true);
   }
-  const perform = async (what: () => Promise<unknown>) => {
-    if (await run(() => act(what))) onSaved();
+  function keepEditing() {
+    setAsking(false);
+    if (left.current instanceof HTMLElement) left.current.focus();
+  }
+  const perform = async (what: () => Promise<unknown>, name: string) => {
+    if (!(await run(() => act(what)))) return;
+    announce(`Done: ${name}`);
+    onSaved();
   };
   return (
     <Dialog title={title} kind={danger ? "question" : "side"} onClose={close}>
@@ -168,7 +200,7 @@ export function FormDialog({
         onSubmit={(event: SubmitEvent) => {
           event.preventDefault();
           setAsking(false);
-          perform(action);
+          perform(action, save);
         }}
       >
         <Stack gap="md">
@@ -184,7 +216,7 @@ export function FormDialog({
               <Button variant="default" onClick={onClose}>
                 Discard
               </Button>
-              <Button autoFocus onClick={() => setAsking(false)}>
+              <Button autoFocus onClick={keepEditing}>
                 Keep editing
               </Button>
             </Actions>
@@ -198,9 +230,9 @@ export function FormDialog({
                   px="xs"
                   leftSection={<IconTrash size={18} />}
                   disabled={busy}
-                  onClick={() => perform(remove.action)}
+                  onClick={() => perform(remove.action, removal)}
                 >
-                  {remove.label ?? "Remove"}
+                  {removal}
                 </Button>
               )}
               <Button variant="default" disabled={busy} onClick={onClose}>
@@ -229,6 +261,7 @@ export function useAction() {
   /** False if it failed, or if another one is still running. */
   async function run(action: () => Promise<unknown>) {
     if (running.current) return false;
+    const button = document.activeElement;
     running.current = true;
     setBusy(true);
     setError("");
@@ -241,6 +274,14 @@ export function useAction() {
     } finally {
       running.current = false;
       setBusy(false);
+      // Browsers take the focus from a button that is disabled meanwhile.
+      setTimeout(() => {
+        if (
+          document.activeElement === document.body &&
+          button instanceof HTMLElement
+        )
+          button.focus({ preventScroll: true });
+      });
     }
   }
   return { busy, error, run };
@@ -302,14 +343,23 @@ export function Code({ label, text }: { label: string; text: string }) {
               leftSection={
                 copied ? <IconCheck size={16} /> : <IconCopy size={16} />
               }
-              onClick={copy}
+              onClick={() => {
+                copy();
+                announce("Copied");
+              }}
             >
               {copied ? "Copied" : "Copy"}
             </Button>
           )}
         </CopyButton>
       </Group>
-      <pre className="code">{text}</pre>
+      {/* Safari's keyboard does not get into what scrolls otherwise. */}
+      <section aria-label={label}>
+        {/* biome-ignore lint/a11y/noNoninteractiveTabindex: see above */}
+        <pre className="code" tabIndex={0}>
+          {text}
+        </pre>
+      </section>
     </Card>
   );
 }
@@ -849,20 +899,47 @@ export function Stat({
           </Text>
         )}
       </Group>
-      {share !== undefined && <Share label={label} value={share} />}
+      {share !== undefined && <Share value={share} />}
     </div>
   );
 }
 
-/** Turns to a warning color when there is little left. */
-export const Share = ({ label, value }: { label: string; value: number }) => (
-  <Progress
-    aria-label={label}
-    size={4}
-    mt={4}
-    value={value * 100}
-    color={value > 0.9 ? "red" : value > 0.75 ? "orange" : "brand"}
-  />
+/**
+ * Turns to a warning color when there is little left. The number is next to it,
+ * so screen readers do not need it again.
+ */
+export const Share = ({ value }: { value: number }) => (
+  <Progress.Root size={4} mt={4} aria-hidden>
+    <Progress.Section
+      withAria={false}
+      value={value * 100}
+      color={value > 0.9 ? "red" : value > 0.75 ? "orange" : "brand"}
+    />
+  </Progress.Root>
+);
+
+/** Traffic both ways. A line may only end between the two. */
+export const DownUp = ({ down, up }: { down: string; up: string }) => (
+  <>
+    <Way arrow="↓" name="Down" value={down} />{" "}
+    <Way arrow="↑" name="Up" value={up} />
+  </>
+);
+
+/** Screen readers have no good name for the arrow. */
+export const Way = ({
+  arrow,
+  name,
+  value,
+}: {
+  arrow: string;
+  name: string;
+  value: string;
+}) => (
+  <span style={{ whiteSpace: "nowrap" }}>
+    <span aria-hidden>{arrow}</span>
+    <VisuallyHidden>{name}</VisuallyHidden> {value}
+  </span>
 );
 
 /** An icon that says what it does to a screen reader and on hover. */

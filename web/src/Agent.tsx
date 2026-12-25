@@ -15,6 +15,7 @@ import {
   type Device,
 } from "../gen/openwrt_mgmt/portal/v1/portal_pb";
 import type { Act } from "./App";
+import { News } from "./announce";
 import * as api from "./api";
 import { Code, ErrorNotice, useAction } from "./ui";
 
@@ -79,8 +80,8 @@ export function AgentNotice({ device, act }: { device: Device; act: Act }) {
   if (agentUpdate === AgentUpdate.UNSPECIFIED)
     return (
       wasRunning && (
-        <Alert color="green" icon={<IconCheck size={20} />} role="status">
-          The agent was updated to {agentVersion}.
+        <Alert color="green" icon={<IconCheck size={20} />}>
+          <News text={`The agent was updated to ${agentVersion}.`} />
         </Alert>
       )
     );
@@ -89,7 +90,12 @@ export function AgentNotice({ device, act }: { device: Device; act: Act }) {
   );
   const [color, title] = BADGES[agentUpdate] ?? [];
   return (
-    <Alert color={color} title={title} icon={<IconDownload size={20} />}>
+    <Alert
+      color={color}
+      // The others only say what could be done.
+      title={color === "red" && title ? <News text={title} /> : title}
+      icon={<IconDownload size={20} />}
+    >
       <Stack gap="sm">
         <Text size="sm">
           From {agentVersion || "an old version"} to {newAgent}.{" "}

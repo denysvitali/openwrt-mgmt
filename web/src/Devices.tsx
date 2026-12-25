@@ -30,11 +30,13 @@ import {
 } from "../gen/openwrt_mgmt/portal/v1/portal_pb";
 import { AgentBadge } from "./Agent";
 import type { Act } from "./App";
+import { announce } from "./announce";
 import * as api from "./api";
-import { ago, bitRate, downUp, percent } from "./format";
+import { ago, bitRate, percent } from "./format";
 import { OpenwrtBadge } from "./Openwrt";
 import { ConfigBadge, needsReview } from "./Review";
 import {
+  DownUp,
   ErrorNotice,
   type Filter,
   FormDialog,
@@ -52,6 +54,7 @@ import {
   useAction,
   useFilters,
   useIsMobile,
+  Way,
 } from "./ui";
 
 /** In a way that hardly anyone wants. Port forwards alone are fine. */
@@ -245,8 +248,9 @@ function Totals({ devices }: { devices: Device[] }) {
             label="Internet"
             value={
               <Text span size="sm" fw={600} display="block" lh="14px">
-                ↓ {down}
-                <br />↑ {up}
+                <Way arrow="↓" name="Down" value={down} />
+                <br />
+                <Way arrow="↑" name="Up" value={up} />
               </Text>
             }
           />
@@ -289,7 +293,10 @@ function Decide({
           aria-label={`Approve ${name}`}
           aria-describedby={`key-${device.id}`}
           loading={busy}
-          onClick={() => run(() => act(() => api.approve(device.id)))}
+          onClick={async () => {
+            if (await run(() => act(() => api.approve(device.id))))
+              announce(`${name} is approved`);
+          }}
         >
           Approve
         </Button>
@@ -335,7 +342,12 @@ export const RouterIcon = ({
   size?: number;
 }) =>
   device.accessPoint ? (
-    <IconAccessPoint size={size} stroke={1.6} />
+    <IconAccessPoint
+      size={size}
+      stroke={1.6}
+      role="img"
+      aria-label="Access point"
+    />
   ) : (
     <IconRouter size={size} stroke={1.6} />
   );
@@ -431,9 +443,7 @@ export function RouterList({ devices }: { devices: Device[] }) {
         {
           title: "Processor",
           cell: ({ summary }) =>
-            summary?.cpu !== undefined && (
-              <Used label="Processor" value={summary.cpu} />
-            ),
+            summary?.cpu !== undefined && <Used value={summary.cpu} />,
           by: ({ summary }) => summary?.cpu,
           minor: ({ summary }) => (summary?.cpu ?? 0) <= SCARCE,
           descending: true,
@@ -442,10 +452,7 @@ export function RouterList({ devices }: { devices: Device[] }) {
           title: "Memory",
           cell: ({ summary }) =>
             summary && (
-              <Used
-                label="Memory"
-                value={summary.memoryUsed / summary.memoryTotal}
-              />
+              <Used value={summary.memoryUsed / summary.memoryTotal} />
             ),
           by: ({ summary }) =>
             summary && summary.memoryUsed / summary.memoryTotal,
@@ -465,7 +472,9 @@ export function RouterList({ devices }: { devices: Device[] }) {
           cell: (d) => {
             const [down, up] = rates(d);
             return (
-              down !== undefined && downUp(bitRate(down), bitRate(up ?? 0))
+              down !== undefined && (
+                <DownUp down={bitRate(down)} up={bitRate(up ?? 0)} />
+              )
             );
           },
           by: (d) => {
@@ -490,10 +499,10 @@ export function RouterList({ devices }: { devices: Device[] }) {
   );
 }
 
-const Used = ({ label, value }: { label: string; value: number }) => (
+const Used = ({ value }: { value: number }) => (
   <span className="used">
     {percent(value)}
-    <Share label={label} value={value} />
+    <Share value={value} />
   </span>
 );
 

@@ -1,22 +1,4 @@
-import { test as base, expect } from "playwright/test";
-import { type State, serve } from "./server";
-
-/** A page with a server of its own. Anything that goes wrong in it fails the test. */
-const test = base.extend<{ server: State }>({
-  server: [
-    async ({ page }, use) => {
-      const problems: string[] = [];
-      page.on("pageerror", (error) => problems.push(String(error)));
-      page.on("console", (message) => {
-        // Mostly warnings of React and requests the server does not know.
-        if (message.type() === "error") problems.push(message.text());
-      });
-      await use(await serve(page));
-      expect(problems).toEqual([]);
-    },
-    { auto: true },
-  ],
-});
+import { expect, test } from "./fixture";
 
 const PAGES = [
   ["routers", "Routers"],
@@ -56,6 +38,8 @@ test("every page opens and fits on the screen", async ({ page }) => {
       () => document.documentElement.scrollWidth - innerWidth,
     );
     expect(tooWide, view).toBeLessThanOrEqual(0);
+    // It interrupts screen readers, so nothing that is always there may be one.
+    await expect(page.getByRole("alert")).toHaveCount(0);
     // Screen readers would only say what they are.
     for (const role of ["button", "link", "tab", "textbox", "switch"] as const)
       await expect(page.getByRole(role, { name: /^$/ })).toHaveCount(0);

@@ -47,7 +47,7 @@ export function Scan({
       </Button>
       {error && <ErrorNotice>{error}</ErrorNotice>}
       {failed.length > 0 && (
-        <Alert color="orange">
+        <Alert color="orange" role="status">
           The radio for {failed.join(" and ")} cannot scan right now. Some never
           can while they are in use, or have to watch their channel for radar.
         </Alert>

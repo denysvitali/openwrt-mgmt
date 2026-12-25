@@ -45,6 +45,7 @@ import {
 } from "../../gen/openwrt_mgmt/portal/v1/portal_pb";
 import { AgentNotice } from "../Agent";
 import { type Act, Loading } from "../App";
+import { News } from "../announce";
 import * as api from "../api";
 import {
   Exposed,
@@ -92,6 +93,8 @@ const TABS = [
   { id: "system", title: "System", icon: IconServerCog, Tab: System },
   { id: "history", title: "History", icon: IconHistory, Tab: History },
 ] as const;
+export const partOfRouter = (id: string) =>
+  TABS.find((t) => t.id === id)?.title;
 /** What routers with an old agent report too. */
 const BASICS = ["overview", "wifi", "clients", "history"];
 
@@ -259,10 +262,12 @@ export function Router({
         className="router"
         value={active.id}
         onChange={(id) => id && open(id)}
+        // Each part loads something and is a step for the back button.
+        activateTabWithKeyboard={false}
         keepMounted={false}
         orientation={wide ? "vertical" : "horizontal"}
       >
-        <aside>
+        <div className="router-parts">
           <Tabs.List
             ref={list}
             className={wide ? "side-tabs" : "scroll-tabs"}
@@ -278,7 +283,7 @@ export function Router({
               </Tabs.Tab>
             ))}
           </Tabs.List>
-        </aside>
+        </div>
         <Tabs.Panel value={active.id}>
           <Stack gap="md">
             {error && <ErrorNotice>{error}</ErrorNotice>}
@@ -432,7 +437,7 @@ function Progress({
     <Alert
       color={color}
       icon={<IconGitCompare size={20} />}
-      title={configText(device)}
+      title={<News text={configText(device) ?? ""} />}
     >
       <Group justify="space-between" gap="sm">
         <Text size="sm" flex="1 1 240px">

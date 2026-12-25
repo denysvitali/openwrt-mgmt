@@ -15,6 +15,7 @@ import {
 } from "../gen/openwrt_mgmt/agent/v1/agent_pb";
 import type { Device } from "../gen/openwrt_mgmt/portal/v1/portal_pb";
 import type { Act } from "./App";
+import { News } from "./announce";
 import * as api from "./api";
 import {
   ErrorNotice,
@@ -54,9 +55,13 @@ export function OpenwrtNotice({ device }: { device: Device }) {
       color={openwrtSilent ? "red" : "blue"}
       icon={<IconDownload size={20} />}
       title={
-        openwrtSilent
-          ? `Did not come back after the upgrade to OpenWrt ${openwrtUpgrade}`
-          : `Upgrading to OpenWrt ${openwrtUpgrade}`
+        <News
+          text={
+            openwrtSilent
+              ? `Did not come back after the upgrade to OpenWrt ${openwrtUpgrade}`
+              : `Upgrading to OpenWrt ${openwrtUpgrade}`
+          }
+        />
       }
     >
       <Text size="sm">

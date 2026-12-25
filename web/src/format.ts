@@ -25,10 +25,6 @@ export function inMac(mac: string, text: string) {
   return /^[0-9a-f]{4,12}$/.test(part) && digits(mac).includes(part);
 }
 
-/** Traffic both ways. A line may only end between the two. */
-export const downUp = (down: string, up: string) =>
-  [`↓ ${down}`, `↑ ${up}`].map((t) => t.replaceAll(" ", "\u00a0")).join(" ");
-
 /** Small ones get a decimal place, because 0.4% of something lost is not none. */
 export const percent = (value: number) => {
   const hundredths = value * 100;

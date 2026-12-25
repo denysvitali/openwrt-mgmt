@@ -19,7 +19,12 @@ What would make people choose this, in the order to build it.
 
 ## The portal
 
-- [ ] **Accessibility** (S). Try the portal with a real screen reader and on an iPhone, the charts most of all. WebKit and a checker for the usual mistakes are fine with the rest.
+- [ ] **Try it with a real screen reader** (S). Browser tests only cover the keyboard and what the browser tells screen readers. By hand, with VoiceOver on an iPhone and NVDA or VoiceOver on a computer:
+  - Charts: swipe up and down on one to go through its values, then "Show as tables".
+  - Lists on a phone: does each row still say its columns?
+  - Add a router, edit a Wi-Fi, review and apply: is "Done", "Copied" or "Applying" said once, also while a dialog is open?
+  - Leave the page of a site open during a rollout: it should only speak when something changes.
+  - The largest text size of iOS, and a contrast theme of Windows.
 
 ## Security of the server and the releases
 

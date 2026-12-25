@@ -8,6 +8,7 @@ import {
   NativeSelect,
   SegmentedControl,
   Text,
+  VisuallyHidden,
 } from "@mantine/core";
 import {
   IconArrowsDownUp,
@@ -38,10 +39,11 @@ import {
 } from "../gen/openwrt_mgmt/settings/v1/settings_pb";
 import { type Act, Loading } from "./App";
 import * as api from "./api";
-import { band, bitRate, bytes, dbm, downUp, duration, inMac } from "./format";
+import { band, bitRate, bytes, dbm, duration, inMac } from "./format";
 import { LimitForm, ReservationForm } from "./Site";
 import {
   Dialog,
+  DownUp,
   ErrorNotice,
   Facts,
   type Filter,
@@ -293,14 +295,18 @@ const quality = (dbm: number) =>
       : (["red", "Weak"] as const);
 
 const Signal = ({ dbm: value }: { dbm: number }) => (
-  <Status color={quality(value)[0]}>{dbm(value)}</Status>
+  <Status color={quality(value)[0]}>
+    {dbm(value)}
+    <VisuallyHidden>, {quality(value)[1]}</VisuallyHidden>
+  </Status>
 );
 
 const traffic = ({ wifi }: Client) =>
-  wifi &&
-  downUp(
-    bytes(Number(wifi.downloadedBytes)),
-    bytes(Number(wifi.uploadedBytes)),
+  wifi && (
+    <DownUp
+      down={bytes(Number(wifi.downloadedBytes))}
+      up={bytes(Number(wifi.uploadedBytes))}
+    />
   );
 const since = ({ wifi }: Client) =>
   wifi && duration(Number(wifi.connectedSecs));
@@ -341,6 +347,7 @@ export function ClientList({
             <IconPinFilled
               size={14}
               opacity={0.5}
+              role="img"
               aria-label="Has a fixed address"
             />
           )

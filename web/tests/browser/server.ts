@@ -84,6 +84,9 @@ const start = () => ({
   connected: [] as string[],
   /** A plan is there right after someone asks for it. */
   channels: {} as MessageInitShape<typeof P.ChannelPlanSchema>,
+  metrics: {} as MessageInitShape<typeof P.MetricsSchema>,
+  outages: {} as MessageInitShape<typeof P.OutagesSchema>,
+  events: {} as MessageInitShape<typeof P.EventsSchema>,
   settings: create(S.SiteSettingsSchema, { country: "CH" }),
   detail: {
     settings: {},
@@ -217,6 +220,8 @@ export async function serve(page: Page): Promise<State> {
     if (on("PUT", /^sites\/\d+$/)) {
       const { settings } = fromBinary(P.SaveSiteRequestSchema, body);
       if (settings) state.settings = settings;
+      // Those without an id are new.
+      for (const [i, w] of state.settings.wifi.entries()) w.id ||= i + 1;
       for (const d of state.devices) d.config = P.ConfigState.CHANGED;
       return done();
     }
@@ -287,9 +292,12 @@ export async function serve(page: Page): Promise<State> {
         ? answer(P.DeviceDetailSchema, state.detail)
         : refuse(404, "This router does not exist");
     if (on("GET", /\/import$/)) return answer(P.ImportSchema, {});
-    if (on("GET", /metrics\/\d+$/)) return answer(P.MetricsSchema, {});
-    if (on("GET", /outages\/\d+$/)) return answer(P.OutagesSchema, {});
-    if (on("GET", /^events$|\/events$/)) return answer(P.EventsSchema, {});
+    if (on("GET", /metrics\/\d+$/))
+      return answer(P.MetricsSchema, state.metrics);
+    if (on("GET", /outages\/\d+$/))
+      return answer(P.OutagesSchema, state.outages);
+    if (on("GET", /^events$|\/events$/))
+      return answer(P.EventsSchema, state.events);
     if (on("GET", /\/daily$/))
       return answer(P.DailySchema, {
         days: [
