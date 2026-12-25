@@ -76,12 +76,15 @@ export function OpenwrtNotice({ device }: { device: Device }) {
 export function Openwrt({
   device,
   status,
+  problem,
   others,
   act,
 }: {
   device: Device;
   /** Unset if its agent is too old. */
   status?: FirmwareStatus;
+  /** Why it cannot be upgraded from here, or empty. */
+  problem: string;
   /** Whether another router is gone since its upgrade. */
   others: boolean;
   act: Act;
@@ -97,6 +100,7 @@ export function Openwrt({
       about="Looking for a newer version changes nothing on the router. OpenWrt's build service learns its address, model, version and packages."
       action={
         !running &&
+        !problem &&
         status && (
           <Group className="edits" gap="xs">
             <Button
@@ -138,7 +142,8 @@ export function Openwrt({
       {step === FirmwareStep.NEWEST && (
         <Status color="green">The newest version of its release line</Status>
       )}
-      {status && ready && (
+      {status && problem && <Status color="yellow">{problem}</Status>}
+      {status && ready && !problem && (
         <>
           <Status color="blue">
             {`OpenWrt ${status.version} is ready for this router`}
@@ -146,7 +151,7 @@ export function Openwrt({
           <Differences status={status} />
         </>
       )}
-      {status && installing && (
+      {status && installing && !problem && (
         <Install
           {...{ device, status, others, act }}
           onClose={() => setInstalling(false)}

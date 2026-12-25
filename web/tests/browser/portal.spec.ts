@@ -1,5 +1,9 @@
 import { create } from "@bufbuild/protobuf";
 import {
+  FirmwareStatusSchema,
+  FirmwareStep,
+} from "../../gen/openwrt_mgmt/agent/v1/agent_pb";
+import {
   AgentUpdate,
   ConfigState,
   OpeningKind,
@@ -487,4 +491,24 @@ test("a router that is gone only shows what counts", async ({
   await page.reload();
   await expect(row("ap-garden")).toContainText("Waiting to apply");
   await expect(row("ap-garden")).not.toContainText("Agent update");
+});
+
+test("OpenWrt is not upgraded where that is known to go wrong", async ({
+  page,
+  server,
+}) => {
+  server.detail.report = {
+    ...server.detail.report,
+    firmware: create(FirmwareStatusSchema, {
+      step: FirmwareStep.READY,
+      version: "25.12.7",
+    }),
+  };
+  await page.goto("/#routers/10/system");
+  await expect(page.getByRole("button", { name: "Upgrade" })).toBeEnabled();
+  server.detail.openwrtProblem = "It keeps its programs on a disk";
+  await page.reload();
+  await expect(page.getByText("programs on a disk")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Upgrade" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /^Look/ })).toHaveCount(0);
 });

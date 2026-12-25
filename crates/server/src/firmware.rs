@@ -17,7 +17,7 @@ use axum::routing::post;
 use axum::{Extension, Router};
 use openwrt_mgmt_proto::portal::{EventKind, InstallOpenwrtRequest};
 use openwrt_mgmt_proto::v1::{
-    FindFirmware, FirmwareStatus, FirmwareStep, InstallFirmware, server_message,
+    FindFirmware, FirmwareStatus, FirmwareStep, InstallFirmware, Report, server_message,
 };
 use sqlx::PgConnection;
 use std::collections::HashMap;
@@ -30,6 +30,28 @@ const RUNNING: &str =
 /// Writing the image and the first start take a few minutes.
 const SILENT: &str = "(openwrt_sent <> ''
     AND greatest(openwrt_sent_at, last_seen) < now() - interval '15 minutes')";
+
+const ON_A_DISK: &str = "This router keeps its programs on a disk (extroot). Such a router did not come \
+     back from an upgrade that was started here, so this is turned off until the cause is known and \
+     fixed. Upgrade it by hand, and only with a way to reach it.";
+const MAYBE_ON_A_DISK: &str = "This router may keep its programs on a disk (extroot), as it has the \
+     package block-mount or does not say what it has. A router with such a disk did not come back \
+     from an upgrade that was started here, so this is turned off until the cause is known and fixed. \
+     If it has no such disk, remove block-mount, and look again after a minute.";
+
+/// Why this router must not be upgraded from here. OpenWrt cannot start from a disk
+/// without `block-mount`, and agents do not say more than that before they looked for a
+/// version.
+pub fn problem(report: &Report) -> Option<&'static str> {
+    let firmware = report.firmware.as_ref();
+    if firmware.is_some_and(|f| !f.later.is_empty()) {
+        return Some(ON_A_DISK);
+    }
+    let packages = &report.packages;
+    // Left out if there are too many.
+    let maybe = packages.is_empty() || packages.iter().any(|p| p.name == "block-mount");
+    maybe.then_some(MAYBE_ON_A_DISK)
+}
 
 pub fn routes() -> Router<App> {
     Router::new()
@@ -51,7 +73,8 @@ async fn check_agent(app: &App, id: i64) -> Result<()> {
         return Err(refuse("Update the agent on this router first"));
     }
     let report = app.0.online.report(id).unwrap_or_default();
-    fleet::check_control(&report).map_err(refuse)
+    fleet::check_control(&report).map_err(refuse)?;
+    problem(&report).map_or(Ok(()), |why| Err(refuse(why)))
 }
 
 /// Has the router look for a newer version. What it finds is in its reports.
@@ -231,4 +254,33 @@ pub async fn open(
         (id, Upgrade { version, silent })
     };
     Ok(found.into_iter().map(upgrade).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use openwrt_mgmt_proto::v1::InstalledPackage;
+
+    #[test]
+    fn a_disk_stops_an_upgrade_also_if_it_is_only_likely() {
+        let report = |packages: &[&str], later: &[&str]| Report {
+            packages: (packages.iter())
+                .map(|name| InstalledPackage {
+                    name: name.to_string(),
+                    ..Default::default()
+                })
+                .collect(),
+            firmware: Some(FirmwareStatus {
+                later: later.iter().map(|name| name.to_string()).collect(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert_eq!(problem(&report(&["busybox"], &[])), None);
+        let maybe = Some(MAYBE_ON_A_DISK);
+        assert_eq!(problem(&report(&["block-mount", "busybox"], &[])), maybe);
+        assert_eq!(problem(&report(&[], &[])), maybe);
+        assert_eq!(problem(&Report::default()), maybe);
+        assert_eq!(problem(&report(&["busybox"], &["vim"])), Some(ON_A_DISK));
+    }
 }

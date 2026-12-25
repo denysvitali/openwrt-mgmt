@@ -22,6 +22,7 @@ export function System(props: TabProps & { devices: Device[] }) {
         <Openwrt
           device={props.device}
           status={report?.firmware}
+          problem={props.detail.openwrtProblem}
           others={props.devices.some((d) => d.openwrtSilent)}
           act={props.act}
         />

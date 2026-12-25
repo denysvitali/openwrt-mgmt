@@ -514,6 +514,7 @@ async fn device(
     let lan_zone = own.lan_zone().unwrap_or_default().into();
     let internet_zone = own.internet_zone().unwrap_or_default().into();
     let tailscale_problem = room_for_tailscale(&device.report).and_then(|r| r.err());
+    let openwrt_problem = firmware::problem(&device.report).unwrap_or_default().into();
     let mut settings = device.settings;
     edits::hide_secrets(&mut settings);
     let revisions: Vec<RevisionRow> = sqlx::query_as(
@@ -562,6 +563,7 @@ async fn device(
         report: Some(report),
         full_control: device.full_control,
         can_install: device.can_install,
+        openwrt_problem,
         revisions: revisions.into_iter().map(revision).collect(),
         networks,
         lan_zone,

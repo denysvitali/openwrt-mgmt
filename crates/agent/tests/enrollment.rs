@@ -19,9 +19,9 @@ use openwrt_mgmt_proto::settings::{
     SiteSettings, WebhookFormat, Wifi, WifiPassword,
 };
 use openwrt_mgmt_proto::v1::{
-    AccessPoint, AgentMessage, DeviceInfo, FirmwareStatus, FirmwareStep, Hello, Interface,
-    Option as UciOption, Report, ServerMessage, Station, Status, System, SystemLog, UpgradeFailure,
-    UpgradeProgress, UpgradeStep, agent_message, option::Value, server_message,
+    AccessPoint, AgentMessage, DeviceInfo, FirmwareStatus, FirmwareStep, Hello, InstalledPackage,
+    Interface, Option as UciOption, Report, ServerMessage, Station, Status, System, SystemLog,
+    UpgradeFailure, UpgradeProgress, UpgradeStep, agent_message, option::Value, server_message,
 };
 use openwrt_mgmt_proto::{Message, signed_content};
 use openwrt_mgmt_server::{
@@ -3237,22 +3237,32 @@ async fn openwrt_is_upgraded_one_router_at_a_time(db: PgPool) {
     };
     let (router, id) = join(7, 1).await;
     let (other, other_id) = join(8, 2).await;
+    let with =
+        |router: &Scripted, step: FirmwareStep, failure: &str, package: &str, later: &str| {
+            let firmware = FirmwareStatus {
+                step: step.into(),
+                version: "25.12.7".into(),
+                image: "ab".into(),
+                failure: failure.into(),
+                later: later.split_whitespace().map(String::from).collect(),
+                ..Default::default()
+            };
+            let packages = package.split_whitespace().map(|name| InstalledPackage {
+                name: name.into(),
+                ..Default::default()
+            });
+            let options = [("type", "mac80211"), ("band", "5g"), ("channel", "36")];
+            let report = Report {
+                radios: vec![section("wifi-device", "radio0", &options)],
+                lan_device: "br-lan".into(),
+                firmware: Some(firmware),
+                packages: packages.collect(),
+                ..Default::default()
+            };
+            router.say(agent_message::Body::Report(Box::new(report)));
+        };
     let say = |router: &Scripted, step: FirmwareStep, failure: &str| {
-        let firmware = FirmwareStatus {
-            step: step.into(),
-            version: "25.12.7".into(),
-            image: "ab".into(),
-            failure: failure.into(),
-            ..Default::default()
-        };
-        let options = [("type", "mac80211"), ("band", "5g"), ("channel", "36")];
-        let report = Report {
-            radios: vec![section("wifi-device", "radio0", &options)],
-            lan_device: "br-lan".into(),
-            firmware: Some(firmware),
-            ..Default::default()
-        };
-        router.say(agent_message::Body::Report(Box::new(report)));
+        with(router, step, failure, "busybox", "");
     };
     let has_step = async |id, step| {
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -3261,6 +3271,13 @@ async fn openwrt_is_upgraded_one_router_at_a_time(db: PgPool) {
             if report.firmware.unwrap_or_default().step() == step {
                 return;
             }
+            assert!(Instant::now() < deadline);
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    let has_problem = async |wanted: bool| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while server.detail(id).await.openwrt_problem.is_empty() == wanted {
             assert!(Instant::now() < deadline);
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
@@ -3288,6 +3305,8 @@ async fn openwrt_is_upgraded_one_router_at_a_time(db: PgPool) {
     };
 
     let path = format!("/api/devices/{id}/openwrt");
+    say(&router, FirmwareStep::Newest, "");
+    has_step(id, FirmwareStep::Newest).await;
     server.change(Method::POST, &path, ()).await;
     router.wait(|b| matches!(b, FindFirmware(_))).await;
     has_event(EventKind::OpenwrtChecked, "").await;
@@ -3300,6 +3319,15 @@ async fn openwrt_is_upgraded_one_router_at_a_time(db: PgPool) {
     set("protocol_version = 6").await;
     assert!(install(id, "ab").await.contains("Update the agent"));
     set("protocol_version = 7").await;
+
+    // Its programs are on a disk, which did not go well.
+    with(&router, FirmwareStep::Ready, "", "busybox", "vim");
+    has_problem(true).await;
+    assert!(install(id, "ab").await.contains("on a disk"));
+    let response = server.send(Method::POST, &path, ()).await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    say(&router, FirmwareStep::Ready, "");
+    has_problem(false).await;
 
     // Once it is told, nothing else happens to it, or to others.
     assert_eq!(install(id, "ab").await, "");

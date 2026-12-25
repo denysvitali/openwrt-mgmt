@@ -495,6 +495,9 @@ router has reported and an admin has seen.
   the router online, and the new system starts from flash, with the disk turned off. Once it has reached the server, the agent sets aside what is on the disk,
   copies the system there, turns it on and restarts, then installs the other packages again (`extroot.rs`). Until the disk is turned on, the router
   can do without it. A server that is only reached through Tailscale is refused, as that does not fit on flash.
+- Turned off for these since 2026-12-24, when the first real one did not come back. The server refuses, as agents
+  in the field cannot be changed: if the router said that it has a disk, but also if it has `block-mount`, without which
+  OpenWrt cannot start from one, or does not say what it has (`firmware::problem`).
 - Until the router is back, for half an hour at most, it gets no config, no other agent and no restart. If it is not seen for 15 minutes, the portal
   says so and there is an alert.
 
