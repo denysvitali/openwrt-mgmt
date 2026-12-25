@@ -483,6 +483,23 @@ fn is_valid_peer(option: &str, value: &str) -> bool {
     }
 }
 
+/// The script of WireGuard expands `\n` in what it reads, so a port could bring along
+/// other ends of a tunnel that nobody checks.
+fn is_valid_interface(option: &str, value: &str) -> bool {
+    match option {
+        "listen_port" => {
+            value.bytes().all(|b| b.is_ascii_digit()) && value.parse::<u16>().is_ok_and(|p| p > 0)
+        }
+        "addresses" => value.parse::<IpAddr>().is_ok() || is_network(value),
+        _ => true,
+    }
+}
+
+/// The addresses of a tunnel also say what goes through it.
+fn is_valid_tunnel(option: &str, value: &str) -> bool {
+    is_valid_interface(option, value) && (option != "addresses" || is_private_network(value))
+}
+
 fn scalar<'a>(section: &'a Section, option: &str) -> Option<&'a str> {
     let mut options = section.options.iter();
     match &options.find(|o| o.name == option)?.value {
@@ -644,6 +661,8 @@ pub fn check(apply: &Apply) -> Result<(), String> {
                 let is_valid = match kind.as_str() {
                     "queue" => is_valid_queue,
                     WIREGUARD_PEER => is_valid_peer,
+                    "interface" if is_wireguard(section) => is_valid_tunnel,
+                    "interface" => is_valid_interface,
                     WIFI_PASSWORD | WIFI_NETWORK => is_valid_for_wifi,
                     "wifi-iface" if option.name == "nasid" => is_valid_for_wifi,
                     _ => continue,
@@ -852,6 +871,23 @@ mod tests {
         // The router has its own.
         let theirs = apply("network", "interface", WIREGUARD, "private_key", key);
         assert!(check(&theirs).is_err());
+        let with = |option: &str, value: &str| {
+            let mut tunnel = tunnel(WIREGUARD);
+            let more = apply("network", "interface", WIREGUARD, option, value);
+            let options = &mut tunnel.packages[0].sections[0].options;
+            options.extend(more.packages[0].sections[0].options.clone());
+            check(&tunnel)
+        };
+        assert_eq!(with("listen_port", "51820"), Ok(()));
+        assert_eq!(with("addresses", "10.9.0.1/24"), Ok(()));
+        // These are no control characters, but the script makes some of them.
+        let more = r"51820\n[Peer]\nAllowedIPs=0.0.0.0/0";
+        assert!(with("listen_port", more).is_err() && with("listen_port", "0").is_err());
+        assert!(with("addresses", "203.0.113.1/1").is_err());
+        let own = apply("network", "interface", "vpn", "listen_port", more);
+        assert!(check(&own).is_err());
+        let own = |value| apply("network", "interface", "vpn", "addresses", value);
+        assert!(check(&own("203.0.113.1")).is_ok() && check(&own("x")).is_err());
         let host = |value| apply("network", WIREGUARD_PEER, "mgvp2", "endpoint_host", value);
         assert!(check(&host("a.example")).is_ok() && check(&host("a;reboot")).is_err());
     }
