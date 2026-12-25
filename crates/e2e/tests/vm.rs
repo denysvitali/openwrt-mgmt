@@ -1153,6 +1153,7 @@ ucode miss.uc
 /// A client and a device on the LAN, each with a network stack of its own, or the router would
 /// answer itself.
 fn puts_a_password_in_another_network(vm: &mut Vm, server: &FakeServer, report: &Report) {
+    let inside = |command: &str| format!("ip netns exec phone {command}");
     let can = |c: &RadioChannels| c.radio == "radio0" && c.several_networks;
     assert!(report.radio_channels.iter().any(can));
     let mut router = report.clone();
@@ -1217,25 +1218,12 @@ fn puts_a_password_in_another_network(vm: &mut Vm, server: &FakeServer, report: 
                   && ip route add default via $router\n";
     vm.download("/tmp/lease", format!("#!/bin/sh\n{script}").into_bytes());
     vm.ok("chmod +x /tmp/lease");
-    let inside = |command: &str| format!("ip netns exec phone {command}");
-    let join = |vm: &mut Vm, password: &str| {
-        let network = format!("network={{\nssid=\"Split\"\npsk=\"{password}\"\n}}\n");
-        vm.download("/tmp/phone.conf", network.into_bytes());
-        vm.run("kill $(cat /tmp/phone.pid)");
-        vm.eventually("! ls /tmp/phone.pid");
-        vm.ok("ip -n phone addr flush dev phone");
-        vm.ok(&inside(
-            "wpa_supplicant -B -P /tmp/phone.pid -i phone -c /tmp/phone.conf",
-        ));
-    };
-    let is_on =
-        |interface: &str| format!("iw dev {interface} station dump | grep 'authorized:.*yes'");
     // Only to find out that it does not answer.
     let reach = |address: &str| inside(&format!("ping -c 3 -w 10 {address}"));
     let address = inside("ip addr show phone");
     let lease = inside("udhcpc -i phone -n -q -s /tmp/lease");
 
-    join(vm, "the one of Camera");
+    join_split(vm, "the one of Camera");
     vm.eventually(&is_on(&other));
     vm.ok("logread | grep 'dnsmasq missed a change'");
     vm.eventually(&format!("{lease}; {address} | grep 10.0.30."));
@@ -1253,7 +1241,9 @@ fn puts_a_password_in_another_network(vm: &mut Vm, server: &FakeServer, report: 
     assert_eq!(split(&report).unwrap().stations.len(), 1);
 
     // The others are where they were.
-    join(vm, "the one of Anna");
+    leads_nowhere_else(vm, &main, &other);
+    let both = site.clone();
+    join_split(vm, "the one of Anna");
     vm.eventually(&is_on(&main));
     vm.ok(&inside("ip addr add 192.168.1.77/24 dev phone"));
     vm.eventually(&reach("192.168.1.50"));
@@ -1274,17 +1264,77 @@ fn puts_a_password_in_another_network(vm: &mut Vm, server: &FakeServer, report: 
     vm.eventually(&reach("192.168.1.50"));
     vm.ok(&format!("! {members} | grep {other}"));
 
-    // Some install the full hostapd, which has bridges of its own for this.
-    vm.ok("apk del wpad-basic-mbedtls && apk add wpad-mbedtls");
-    vm.ok("/etc/init.d/wpad restart && wifi up radio0");
-    site.wifi[0].passwords[0].network = Some(cameras);
-    server.desire(apply(8, &site), true);
+    // hostapd can also make bridges for such interfaces, but only in the full version.
+    vm.eventually("apk update && apk add wpad-mbedtls '!wpad-basic-mbedtls'");
+    vm.ok("/etc/init.d/wpad restart; wifi up");
+    let mut old = apply(8, &both);
+    for section in old.packages.iter_mut().flat_map(|p| &mut p.sections) {
+        section.options.retain(|o| o.name != "dynamic_vlan");
+    }
+    server.desire(old, true);
     server.wait_for(APPLY, |s| s.applied_revision == 8);
-    join(vm, "the one of Anna");
-    vm.eventually(&is_on(&other));
-    vm.eventually(&format!("{lease}; {address} | grep 10.0.30."));
-    vm.ok(&format!("! {}", reach("192.168.1.50")));
-    vm.ok("! ls /sys/class/net | grep brvlan");
+    // What servers sent before, and why that was not enough: a bridge without anything else.
+    vm.eventually(&format!(
+        "[ \"$(ls /sys/class/net/brvlan4001/brif)\" = {other} ]"
+    ));
+    server.desire(apply(9, &both), true);
+    server.wait_for(APPLY, |s| s.applied_revision == 9);
+    vm.eventually(&format!(
+        "ls /sys/class/net/br-mg{cameras}/brif | grep -x {other}"
+    ));
+    vm.ok(&format!("! ls /sys/class/net/brvlan4001/brif/{other}"));
+    leads_nowhere_else(vm, &main, &other);
+}
+
+fn is_on(interface: &str) -> String {
+    format!("iw dev {interface} station dump | grep 'authorized:.*yes'")
+}
+
+fn join_split(vm: &mut Vm, password: &str) {
+    let network = format!("network={{\nssid=\"Split\"\npsk=\"{password}\"\n}}\n");
+    vm.download("/tmp/phone.conf", network.into_bytes());
+    vm.run("kill $(cat /tmp/phone.pid)");
+    vm.eventually("! ls /tmp/phone.pid");
+    vm.ok("ip -n phone addr flush dev phone");
+    vm.ok("ip netns exec phone wpa_supplicant -B -P /tmp/phone.pid -i phone -c /tmp/phone.conf");
+}
+
+/// Each password leads to its network and no other, also after one for another network, and
+/// one that nobody has leads nowhere.
+fn leads_nowhere_else(vm: &mut Vm, main: &str, other: &str) {
+    let reach = |address: &str| format!("ip netns exec phone ping -c 3 -w 10 {address}");
+    for (password, is_other) in [
+        ("the one of all", false),
+        ("the one of Camera", true),
+        ("the one of Anna", false),
+        ("the one of Camera", true),
+        ("the one of all", false),
+    ] {
+        let (on, off) = match is_other {
+            true => (other, main),
+            false => (main, other),
+        };
+        join_split(vm, password);
+        vm.eventually(&is_on(on));
+        vm.ok(&format!("! {}", is_on(off)));
+        if is_other {
+            vm.eventually(
+                "ip netns exec phone udhcpc -i phone -n -q -s /tmp/lease; \
+                 ip -n phone addr show phone | grep 10.0.30.",
+            );
+        }
+        // As if it was in the LAN.
+        vm.ok("ip -n phone addr add 192.168.1.77/24 dev phone");
+        match is_other {
+            true => vm.ok(&format!("! {}", reach("192.168.1.50"))),
+            false => vm.eventually(&reach("192.168.1.50")),
+        }
+    }
+    join_split(vm, "the one of nobody");
+    for _ in 0..10 {
+        sleep(Duration::from_secs(1));
+        vm.ok(&format!("! {} && ! {}", is_on(main), is_on(other)));
+    }
 }
 
 fn keeps_a_device_off_the_wifi(vm: &mut Vm, server: &FakeServer, report: &Report) {

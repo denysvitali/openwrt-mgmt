@@ -834,7 +834,13 @@ mod tests {
         assert!(check(&apply("wireless", "wifi-iface", "x", "nasid", "a1")).is_ok());
         assert!(check(&apply("wireless", "wifi-iface", "x", "nasid", "a b")).is_err());
         let dynamic = |value| apply("wireless", "wifi-iface", "x", "dynamic_vlan", value);
-        assert!(check(&dynamic("1")).is_ok() && check(&dynamic("2")).is_err());
+        assert_eq!(check(&dynamic("1")), Ok(()));
+        for value in ["", "0", "2", "01", "1 ", "1 vlan_bridge=br-lan"] {
+            assert!(check(&dynamic(value)).is_err(), "{value}");
+        }
+        for option in ["vlan_no_bridge", "vlan_bridge", "vlan_file", "vlan_naming"] {
+            assert!(check(&apply("wireless", "wifi-iface", "x", option, "1")).is_err());
+        }
     }
 
     #[test]

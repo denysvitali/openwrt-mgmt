@@ -1049,14 +1049,16 @@ async fn one_wifi_has_several_passwords(db: PgPool) {
         let query = format!("UPDATE device SET protocol_version = {to}");
         sqlx::query(sqlx::AssertSqlSafe(query)).execute(&db)
     };
-    // Rolling versions had 11 before the full `wpad` worked too.
-    change(11).await.unwrap();
-    let blocked = server.wait_for_config(id, ConfigState::Blocked).await;
-    let problem = blocked.config_message;
-    assert!(
-        problem.contains("networks for single passwords"),
-        "{problem}"
-    );
+    // The second one knows them, but refuses an option they need by now.
+    for version in [10, 11] {
+        change(version).await.unwrap();
+        let blocked = server.wait_for_config(id, ConfigState::Blocked).await;
+        let problem = blocked.config_message;
+        assert!(
+            problem.contains("networks for single passwords"),
+            "{problem}"
+        );
+    }
     change(12).await.unwrap();
     // The last report may be from before the update, which said nothing about the radios.
     let report_of = |version: &str| {
@@ -1079,6 +1081,7 @@ async fn one_wifi_has_several_passwords(db: PgPool) {
     let wireless = agent.config("wireless");
     assert!(wireless.contains("config wifi-vlan 'mgy"), "{wireless}");
     assert_eq!(wireless.matches("option vid '4001'").count(), 2);
+    assert!(wireless.contains("option dynamic_vlan '1'"), "{wireless}");
 
     server.change_wifi(|w| w.passwords.clear()).await;
     server.wait_for_config(id, ConfigState::Changed).await;
@@ -1086,7 +1089,7 @@ async fn one_wifi_has_several_passwords(db: PgPool) {
     server.wait_for_config(id, ConfigState::Unspecified).await;
     let wireless = agent.config("wireless");
     assert!(
-        !["wifi-station", "wifi-vlan", "nasid"]
+        !["wifi-station", "wifi-vlan", "nasid", "dynamic_vlan"]
             .iter()
             .any(|o| wireless.contains(o))
     );

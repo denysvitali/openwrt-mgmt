@@ -361,17 +361,23 @@ impl<'a> Reviewer<'a> {
             ));
         }
         // See `render::add_passwords`.
-        let digests = |sections| -> BTreeMap<&str, &str> {
+        let state = |sections| -> BTreeMap<&str, (&str, &str)> {
             let networks = all(sections, "w").into_iter();
             networks
-                .map(|(name, s)| (name, scalar(s, "nasid")))
+                .map(|(name, s)| (name, (scalar(s, "nasid"), scalar(s, "dynamic_vlan"))))
                 .collect()
         };
-        let (old, new) = (digests(&self.old), digests(&self.new));
-        if new
-            .iter()
-            .any(|(name, now)| old.get(name).is_some_and(|was| was != now))
-        {
+        let (old, new) = (state(&self.old), state(&self.new));
+        let both = || (new.iter()).filter_map(|(name, now)| Some((*old.get(name)?, *now)));
+        // From a server that did not know this option yet.
+        if both().any(|(was, now)| !was.0.is_empty() && was.1.is_empty() && !now.1.is_empty()) {
+            self.say(format!(
+                "Makes sure that devices with a password for another network get there from the \
+                 Wi-Fi {}, whichever wpad the router has",
+                wifi.ssid
+            ));
+        }
+        if both().any(|(was, now)| was != now) {
             self.warn(format!(
                 "Everyone on {} is disconnected for a few seconds, so that all devices end up in \
                  the right network.",
@@ -1562,6 +1568,17 @@ mod tests {
         );
 
         let now = wanted(&site, &device, &router, &old);
+        // As protocol version 11 got it.
+        let mut before = now.clone();
+        for section in before.packages.iter_mut().flat_map(|p| &mut p.sections) {
+            section.options.retain(|o| o.name != "dynamic_vlan");
+        }
+        let review = of(&site, &device, &router, &before);
+        assert_eq!(review.summary.len(), 1, "{:?}", review.summary);
+        assert!(review.summary[0].starts_with("Makes sure that devices"));
+        assert!(review.warnings.iter().any(|w| w.starts_with(line)));
+        assert!(of(&site, &device, &router, &now).summary.is_empty());
+
         site.wifi[0].passwords[1].network = None;
         let review = of(&site, &device, &router, &now);
         assert_eq!(

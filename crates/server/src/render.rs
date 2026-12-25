@@ -1831,7 +1831,10 @@ mod tests {
         // As before this was a choice.
         let mut new = old.clone();
         new.wifi[0].passwords.retain(|p| p.network != Some(guests));
-        assert_eq!(digest(&check_site(new, &old).unwrap()), "");
+        let new = check_site(new, &old).unwrap();
+        assert_eq!(digest(&new), "");
+        let packages = render(&new, &Default::default(), &router(), &[], 1).unwrap();
+        assert!(!text(&packages).contains("vlan"));
     }
 
     #[test]
