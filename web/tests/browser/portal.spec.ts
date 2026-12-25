@@ -451,6 +451,8 @@ test("a router that only allows monitoring is no problem", async ({
   await expect(dialog.getByRole("alert")).toHaveCount(0);
   await dialog.getByRole("button", { name: "Apply to 1" }).click();
   await expect(dialog).toHaveCount(0);
+  // Closing it goes one step back a moment later, see `back.ts`.
+  await page.waitForFunction(() => history.state !== "dialog");
   await page.goto("/#sites/1/wifi");
   await expect(page.getByText(note)).toBeVisible();
   await expect(page.getByText("All online")).toBeVisible();
