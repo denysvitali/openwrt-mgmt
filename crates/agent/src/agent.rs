@@ -115,6 +115,8 @@ impl Agent {
                 }
                 Err(e) => {
                     eprintln!("no connection: {e}");
+                    self.firmware
+                        .is_offline(offline.map_or(Duration::ZERO, |t| t.elapsed()));
                     if started.elapsed() > MAX_BACKOFF {
                         backoff = Duration::from_secs(1);
                     }

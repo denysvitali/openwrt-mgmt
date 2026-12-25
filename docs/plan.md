@@ -495,9 +495,17 @@ router has reported and an admin has seen.
   the router online, and the new system starts from flash, with the disk turned off. Once it has reached the server, the agent sets aside what is on the disk,
   copies the system there, turns it on and restarts, then installs the other packages again (`extroot.rs`). Until the disk is turned on, the router
   can do without it. A server that is only reached through Tailscale is refused, as that does not fit on flash.
+- What the config needs may have stayed on the disk, such as an ad blocker that answers all DNS questions, or what starts a modem. Three things help:
+  - Next to drivers and what `netifd` uses, the image gets more that a router may be online with (`WAYS_OUT` in `firmware.rs`).
+  - Until all is back, the router itself asks the DNS servers of its internet provider if it cannot find the server or OpenWrt's packages (`dns.rs`).
+    This is in memory. Its clients have no DNS until the packages are back.
+  - Without the server for 10 minutes, the agent turns the disk on again as it was, once, and restarts. The old programs then run on the new system.
+    OpenWrt allows that, and it works within a release line, as the image has all `kmod-*`. The portal says so. Not once the disk was touched.
+- The settings have to fit on flash, or the router loses them and the agent. The agent looks at the flash itself (`room_on_flash`), as `df` only sees the disk,
+  and refuses if it is not sure. `sysupgrade` counts again with the real sizes, and also refuses.
 - Turned off for these since 2026-12-24, when the first real one did not come back. The server refuses, as agents
   in the field cannot be changed: if the router said that it has a disk, but also if it has `block-mount`, without which
-  OpenWrt cannot start from one, or does not say what it has (`firmware::problem`).
+  OpenWrt cannot start from one, or does not say what it has (`firmware::problem`). The cause is not proven until someone has seen that router.
 - Until the router is back, for half an hour at most, it gets no config, no other agent and no restart. If it is not seen for 15 minutes, the portal
   says so and there is an alert.
 

@@ -4,9 +4,17 @@
 # The new system has all of this on flash twice until its first boot is over, and may be
 # larger. If that does not fit, OpenWrt loses the settings too.
 openwrt_mgmt_fits() {
-	# The agent knows better if programs are on a disk.
-	local free="${OPENWRT_MGMT_FREE:-$(df -k / | awk 'END { print $4 }')}"
-	[ "$free" -ge $(($(wc -c <"$1") / 1024 + 1024)) ]
+	local needed=$(($(wc -c <"$1") / 1024)) free settings
+	if [ -n "$OPENWRT_MGMT_FREE" ]; then
+		# Programs are on a disk, so nothing of this is on flash yet, and the agent has looked
+		# how much room there is. Settings of programs that are not on flash count too.
+		free=$OPENWRT_MGMT_FREE
+		settings=$(sort -u "$2" | tr '\n' '\0' | xargs -0 du -k 2>/dev/null | awk '{ n += $1 } END { print n + 0 }')
+		needed=$((2 * (needed + settings)))
+	else
+		free=$(df -k / | awk 'END { print $4 }')
+	fi
+	[ "$free" -ge $((needed + 1024)) ]
 }
 
 openwrt_mgmt_keep() {
@@ -24,7 +32,7 @@ openwrt_mgmt_keep() {
 			case "$file" in /etc/config/*) continue ;; esac
 			[ ! -f "$file" ] || echo "${file#/}"
 		done </lib/apk/packages/openwrt-mgmt-agent.list | tar c -C / -T - | gzip >$kept
-	) && openwrt_mgmt_fits $kept && cp /usr/share/openwrt-mgmt/restore /etc/uci-defaults/00-openwrt-mgmt; then
+	) && openwrt_mgmt_fits $kept "$1" && cp /usr/share/openwrt-mgmt/restore /etc/uci-defaults/00-openwrt-mgmt; then
 		# Last, so that the settings come first if there is too little space. The links have to be
 		# there when the router starts, as nobody looks for them again afterwards.
 		{

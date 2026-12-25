@@ -12,6 +12,7 @@ the transaction, `agent.rs` or the init scripts need the e2e job.
 What would make people choose this, in the order to build it.
 
 - [ ] **Try OpenWrt upgrades on real routers** (S). The VM only has a fake build service. First by hand, on one with little flash, then from the portal.
+- [ ] **Allow OpenWrt upgrades with programs on a disk again** (S). Once it is known why one did not come back on 2026-12-24, and one worked on a real router. Then `firmware::problem` only has to refuse agents without the way back to the disk, by their protocol version.
 
 ## Wi-Fi
 

@@ -799,21 +799,18 @@ fn serve_builds(vm: &mut Vm, images: &Path, report: &Report) -> (u16, String, St
     (builds, version, hash)
 }
 
-/// The disk must not bring the old system back, and the router has to do without it until the
-/// new one is there.
-#[test]
-#[ignore = "needs QEMU and an image, use `mise run e2e`"]
-fn upgrades_openwrt_with_programs_on_a_disk() {
+const ON_DISK: &str = "grep '^/dev/sdb /overlay ext4' /proc/mounts";
+
+/// A router with its programs on a disk. Also returns what starts it again.
+fn boot_from_disk(dir: &Path, server: &FakeServer) -> (Vm, impl Fn() -> Vm + use<>) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let images = root.join(".cache/openwrt");
-    let dir = tempfile::tempdir().unwrap();
-    let (flash, disk) = (dir.path().join("flash.img"), dir.path().join("disk.img"));
+    let (flash, disk) = (dir.join("flash.img"), dir.join("disk.img"));
     fs::copy(images.join("combined.img"), &flash).unwrap();
     File::create(&disk).unwrap().set_len(DISK_SIZE).unwrap();
-    let server = FakeServer::start(HOST);
-    let boot = || Vm::boot_with(None, &[&flash, &disk]);
+    let boot = move || Vm::boot_with(None, &[&flash, &disk]);
     let mut vm = boot();
-    install(&mut vm, &root, &server, RELEASE);
+    install(&mut vm, &root, server, RELEASE);
     vm.eventually("[ \"$(readlink /overlay/.fs_state)\" = 2 ]");
     vm.eventually("apk update && apk add block-mount e2fsprogs");
     // As OpenWrt's guide does it.
@@ -824,15 +821,27 @@ fn upgrades_openwrt_with_programs_on_a_disk() {
          && uci set fstab.@mount[-1].enabled=1 && uci commit fstab",
     );
     vm.ok("tar -C /overlay -cf - . | tar -C /tmp/disk -xf - && umount /tmp/disk && sync");
-    let on_disk = "grep '^/dev/sdb /overlay ext4' /proc/mounts";
-    vm.ok(&format!("! {on_disk}"));
+    vm.ok(&format!("! {ON_DISK}"));
     vm.ok("/etc/init.d/openwrt-mgmt enable; sync");
     drop(vm);
 
     let mut vm = boot();
-    vm.ok(on_disk);
+    vm.ok(ON_DISK);
     vm.eventually("apk update && apk add terminfo");
     vm.ok("echo old >/usr/bin/of-the-old-system && echo old >/etc/of-the-old-system");
+    (vm, boot)
+}
+
+/// The disk must not bring the old system back, and the router has to do without it until the
+/// new one is there.
+#[test]
+#[ignore = "needs QEMU and an image, use `mise run e2e`"]
+fn upgrades_openwrt_with_programs_on_a_disk() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let images = root.join(".cache/openwrt");
+    let dir = tempfile::tempdir().unwrap();
+    let server = FakeServer::start(HOST);
+    let (mut vm, boot) = boot_from_disk(dir.path(), &server);
     server.desire(apply(1, false), true);
     server.wait_for(APPLY, |s| s.applied_revision == 1);
     let has = |r: &Report, name: &str| r.packages.iter().any(|p| p.name == name);
@@ -858,12 +867,15 @@ fn upgrades_openwrt_with_programs_on_a_disk() {
     assert!(!found.later.contains(&"block-mount".into()), "{found:?}");
     vm.ok("[ -s /etc/openwrt-mgmt/fingerprint.key ]");
     let before = vm.run(REMEMBER);
+    // An ad blocker on the disk answers all questions, and stays there.
+    vm.ok("uci set dhcp.@dnsmasq[0].noresolv=1 && uci commit dhcp");
+    vm.ok("uci add_list dhcp.@dnsmasq[0].server=127.0.0.1#5053 && uci commit dhcp");
     server.say(Body::InstallFirmware(InstallFirmware { version, image }));
     vm.wait_for_exit();
 
     // From flash, and the power is cut before the disk is ready.
     let mut vm = boot();
-    vm.ok(&format!("! {on_disk}"));
+    vm.ok(&format!("! {ON_DISK}"));
     vm.ok("! ls /usr/bin/of-the-old-system /etc/of-the-old-system");
     drop(vm);
     let mut vm = boot();
@@ -871,7 +883,7 @@ fn upgrades_openwrt_with_programs_on_a_disk() {
     vm.wait_for_exit();
 
     let mut vm = boot();
-    vm.ok(on_disk);
+    vm.ok(ON_DISK);
     vm.eventually("apk info -e terminfo && [ ! -e /etc/openwrt-mgmt/extroot ]");
     assert_eq!(vm.run(REMEMBER), before);
     vm.ok("! ls /usr/bin/of-the-old-system /etc/of-the-old-system");
@@ -880,6 +892,52 @@ fn upgrades_openwrt_with_programs_on_a_disk() {
         has(r, "terminfo") && r.firmware.clone().unwrap_or_default() == Default::default()
     });
     assert!(vm.run("uci get network.guest.ipaddr").contains("10.99.0.1"));
+}
+
+/// The new system has no way to the server without a program on the disk. The router must not
+/// wait for someone to come.
+#[test]
+#[ignore = "needs QEMU and an image, use `mise run e2e`"]
+fn goes_back_to_its_disk_if_the_new_system_is_cut_off() {
+    let images = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.cache/openwrt");
+    let dir = tempfile::tempdir().unwrap();
+    let server = FakeServer::start(HOST);
+    let (mut vm, boot) = boot_from_disk(dir.path(), &server);
+    // The agent has to run before there is a plan, or it takes the upgrade for a failed one.
+    server.desire(apply(1, false), true);
+    server.wait_for(APPLY, |s| s.applied_revision == 1);
+    // Kept by hand, as the image of this test has no block-mount. A real one does.
+    vm.ok("printf '/sbin/block\\n/lib/libblkid-tiny.so\\n' >>/etc/sysupgrade.conf");
+    vm.ok("printf '#!/bin/sh\\nip addr add 10.0.2.15/24 dev eth1\\nip link set eth1 up\\nip route add default via 10.0.2.2\\n' >/usr/bin/dial && chmod +x /usr/bin/dial");
+    vm.ok("printf '[ ! -x /usr/bin/dial ] || dial\\nexit 0\\n' >/etc/rc.local");
+    let image = fs::read(images.join("combined.img.gz")).unwrap();
+    vm.download("/tmp/new.img.gz", image);
+    vm.ok("uci set network.wan.proto=none && uci -q delete network.wan6; uci commit network");
+    // As the agent does it, from a version before this one.
+    vm.ok("disk=$(uci show fstab | sed -n \"s/\\.enabled='1'$//p\" | tail -n 1) && uci set $disk.enabled=0 && uci commit fstab");
+    vm.ok("echo '{\"from\":\"25.12.0\",\"section\":\"'$disk'\",\"packages\":[]}' >/etc/openwrt-mgmt/extroot");
+    // Without room for the settings, it does not even begin.
+    vm.ok("! OPENWRT_MGMT_FREE=2000 OPENWRT_MGMT_REQUIRED=1 sysupgrade /tmp/new.img.gz");
+    vm.ok(ON_DISK);
+    writeln!(
+        vm.stdin,
+        "OPENWRT_MGMT_FREE=60000 OPENWRT_MGMT_REQUIRED=1 sysupgrade /tmp/new.img.gz"
+    )
+    .unwrap();
+    vm.wait_for_exit();
+
+    let mut vm = boot();
+    vm.ok(&format!("! {ON_DISK} && [ ! -e /usr/bin/dial ]"));
+    vm.wait_for_exit_within(Duration::from_secs(900));
+
+    let mut vm = boot();
+    vm.ok(&format!("{ON_DISK} && [ -e /usr/bin/dial ]"));
+    let report = server.wait_for_report(INSTALL, |r| {
+        !r.firmware.clone().unwrap_or_default().failure.is_empty()
+    });
+    let failure = report.firmware.unwrap().failure;
+    assert!(failure.contains("from its disk again"), "{failure}");
+    vm.ok("[ ! -e /etc/openwrt-mgmt/extroot ]");
 }
 
 /// OpenWrt only knows WireGuard after a restart, which comes before the config is tried.
@@ -1728,7 +1786,11 @@ impl Vm {
 
     /// The router restarts, or was turned off.
     fn wait_for_exit(&mut self) {
-        let deadline = Instant::now() + BOOT;
+        self.wait_for_exit_within(BOOT);
+    }
+
+    fn wait_for_exit_within(&mut self, timeout: Duration) {
+        let deadline = Instant::now() + timeout;
         while self.process.try_wait().unwrap().is_none() {
             let seen = self.console.lock().unwrap().clone();
             assert!(Instant::now() < deadline, "it still runs:\n{seen}");

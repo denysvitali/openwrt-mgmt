@@ -10,9 +10,10 @@
 
 use crate::agent::VERSION;
 use crate::conn::post;
+use crate::dns;
 use crate::extroot::{self, Step};
 use crate::identity::release_field;
-use crate::report::read;
+use crate::report::{read, run as run_quietly};
 use crate::store::is_applying;
 use crate::system::{free_memory, free_storage, text, ubus};
 use crate::upgrade::{Published, run, run_while};
@@ -49,8 +50,27 @@ const MAX_ANSWER: u64 = 4 * 1024 * 1024;
 /// Not in OpenWrt's repositories. It takes care of itself.
 const OWN_PACKAGE: &str = "openwrt-mgmt-agent";
 
+/// How long the new system may be without the server before the router goes back to its disk.
+const RETURN_AFTER: Duration = Duration::from_secs(600);
 /// When to try again to install what was on a disk.
 const AGAIN_AFTER: Duration = Duration::from_secs(600);
+/// For the settings and this agent on flash, both twice for a moment. `sysupgrade` looks again,
+/// when it knows how large they are.
+const FLASH_RESERVE: u64 = 4 * 1024 * 1024;
+/// What UBIFS needs for itself, in blocks.
+const UBIFS_BLOCKS: u64 = 20;
+/// Images for PCs have a root of this size, and may replace a larger one.
+const PC_ROOT: u64 = 100 * 1024 * 1024;
+/// More that a router may be online with. Neither drivers nor known by their files: modems that
+/// start as a CD, phones, Wi-Fi as a client, and what tells it that a server is real.
+const WAYS_OUT: [&str; 6] = [
+    "usb-modeswitch",
+    "usbmuxd",
+    "hostapd",
+    "wpa-supplicant",
+    "ca-bundle",
+    "ca-certificates",
+];
 /// What has to stay free on a disk with programs.
 const DISK_RESERVE: u64 = 32 * 1024 * 1024;
 
@@ -292,6 +312,29 @@ impl Manager {
         true
     }
 
+    /// The server cannot be reached for this long. Without what is on its disk, the router may
+    /// never find the way.
+    pub fn is_offline(&mut self, since: Duration) {
+        if self.left.is_none() {
+            return;
+        }
+        dns::repair(&self.host);
+        if self.left != Some(Step::Move) || since < RETURN_AFTER || !extroot::is_flash_ready() {
+            return;
+        }
+        let back = extroot::go_back(&self.state, &self.run_dir);
+        match back {
+            Ok(()) => {
+                eprintln!("no server since the upgrade, going back to the disk");
+                match self.explained(&mut Command::new("reboot"), CHECK_TIMEOUT) {
+                    Ok(()) => sleep(INSTALL_TIMEOUT),
+                    Err(e) => eprintln!("cannot restart: {e}"),
+                }
+            }
+            Err(e) => eprintln!("cannot go back to the disk: {e}"),
+        }
+    }
+
     /// The router is about to restart, which can begin once the server knows about it.
     pub fn is_installing(&self) -> bool {
         match self.status.step() {
@@ -316,9 +359,8 @@ impl Manager {
                 return self.fail(e);
             }
             // Otherwise it would look at the disk.
-            if let Some(room) = room_on_flash(&read("/proc/mtd"), image.size) {
-                command.env("OPENWRT_MGMT_FREE", (room / 1024).to_string());
-            }
+            let room = room_on_flash(image.size).unwrap_or_default();
+            command.env("OPENWRT_MGMT_FREE", (room / 1024).to_string());
         }
         // See /lib/upgrade/openwrt-mgmt.sh.
         command.env("OPENWRT_MGMT_REQUIRED", "1");
@@ -469,6 +511,17 @@ impl Service {
         image.missing = missing;
         image.router = router;
         (image.disk, image.later) = (disk, later);
+        if image.disk.is_some() {
+            let room = room_on_flash(image.size)
+                .ok_or("The router cannot tell how much room its flash has for the new system")?;
+            if room < FLASH_RESERVE {
+                return Err(
+                    "The flash has too little room for the new system and the settings, \
+                    without which the router would be lost"
+                        .into(),
+                );
+            }
+        }
         Ok(News::Built(Box::new(image)))
     }
 
@@ -653,8 +706,69 @@ fn is_in_tailnet(host: &str) -> bool {
     })
 }
 
-/// What is left next to an image, in bytes. `None` if the flash is not divided like that.
-fn room_on_flash(partitions: &str, image: u64) -> Option<u64> {
+/// What is left on flash next to an image, in bytes. `None` if it is unclear.
+fn room_on_flash(image: u64) -> Option<u64> {
+    room_in_firmware(&read("/proc/mtd"), image)
+        .or_else(|| room_in_ubi(Path::new("/sys/class/ubi"), image))
+        .or_else(|| room_on_block_device(&run_quietly("block", &["info"]), image))
+}
+
+/// The volumes that an upgrade makes anew share what they have now.
+fn room_in_ubi(ubi: &Path, image: u64) -> Option<u64> {
+    let text = |path: PathBuf| fs::read_to_string(path).unwrap_or_default();
+    let number = |path: PathBuf| text(path).trim().parse::<u64>().ok();
+    let volumes: Vec<(PathBuf, String)> = (fs::read_dir(ubi).ok()?.flatten())
+        .map(|entry| (entry.path(), text(entry.path().join("name"))))
+        .collect();
+    let (data, _) = volumes.iter().find(|(_, n)| n.trim() == "rootfs_data")?;
+    let (device, _) = data.file_name()?.to_str()?.split_once('_')?;
+    let own = format!("{device}_");
+    let blocks: u64 = volumes
+        .iter()
+        .filter(|(path, _)| {
+            path.file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with(&own))
+        })
+        .filter(|(_, name)| ["rootfs_data", "rootfs", "kernel", "fit"].contains(&name.trim()))
+        .filter_map(|(path, _)| number(path.join("reserved_ebs")))
+        .sum();
+    let free = number(ubi.join(device).join("avail_eraseblocks"))?;
+    let size = number(data.join("usable_eb_size"))?;
+    let room = (blocks + free).saturating_sub(UBIFS_BLOCKS) * size;
+    Some(room.saturating_sub(image))
+}
+
+/// On PCs, SD cards and eMMC. What was added is behind the system in its partition, or in one
+/// of its own.
+fn room_on_block_device(devices: &str, image: u64) -> Option<u64> {
+    let size = |device: &str| {
+        let sectors = read(&format!("/sys/class/block/{device}/size"));
+        Some(sectors.trim().parse::<u64>().ok()? * 512)
+    };
+    let has_name = |entry: &fs::DirEntry| {
+        let about = fs::read_to_string(entry.path().join("uevent")).unwrap_or_default();
+        about.lines().any(|l| l == "PARTNAME=rootfs_data")
+    };
+    let mut all = fs::read_dir("/sys/class/block").ok()?.flatten();
+    if let Some(data) = all.find(has_name) {
+        return size(&data.file_name().to_string_lossy());
+    }
+    let root = root_device(devices)?;
+    Some(size(root)?.min(PC_ROOT).saturating_sub(image))
+}
+
+/// From lines such as `/dev/sda2: UUID="..." MOUNT="/rom" TYPE="squashfs"`.
+fn root_device(devices: &str) -> Option<&str> {
+    let line = devices.lines().find(|l| l.contains(" MOUNT=\"/rom\""))?;
+    let device = line.split_once(':')?.0.strip_prefix("/dev/")?;
+    // Others are too special to know.
+    ["sd", "vd", "nvme", "mmcblk"]
+        .iter()
+        .any(|kind| device.starts_with(kind))
+        .then_some(device)
+}
+
+fn room_in_firmware(partitions: &str, image: u64) -> Option<u64> {
     let line = partitions.lines().find(|l| l.ends_with("\"firmware\""))?;
     let size = u64::from_str_radix(line.split_whitespace().nth(1)?, 16).ok()?;
     Some(size.saturating_sub(image))
@@ -685,6 +799,7 @@ fn installed(database: &str, stock: &str) -> Vec<Installed> {
         needed.extend(field("D:").filter_map(bare));
         let mut provides: Vec<String> = field("p:").filter_map(bare).collect();
         provides.push(name.into());
+        let is_way_out = provides.iter().any(|p| WAYS_OUT.contains(&p.as_str()));
         let version = field("g:").find_map(|t| t.strip_prefix("openwrt:abiversion="));
         found.push(Installed {
             name: version
@@ -695,6 +810,7 @@ fn installed(database: &str, stock: &str) -> Vec<Installed> {
             // Drivers, what they load, and ways to go online.
             essential: name.starts_with("kmod-")
                 || name == "block-mount"
+                || is_way_out
                 || entry
                     .lines()
                     .any(|l| l.starts_with("F:lib/netifd") || l.starts_with("F:lib/firmware")),
@@ -939,7 +1055,7 @@ mod tests {
         let now = "P:wpad-openssl\nV:1\np:wpad hostapd\nD:libssl\nI:900\n\nP:busybox\nV:1\n\n\
             P:libubox2026\nV:2\ng:openwrt:abiversion=2026\n\nP:kmod-usb-net\nV:1\n\n\
             P:uqmi\nV:1\nF:lib/netifd/proto\nR:qmi.sh\n\nP:libssl\nV:1\nI:4000\n\n\
-            P:vim\nV:1\nD:terminfo\nI:800\n\nP:terminfo\nV:1\nI:30\n\n";
+            P:usb-modeswitch\nV:1\n\nP:vim\nV:1\nD:terminfo\nI:800\n\nP:terminfo\nV:1\nI:30\n\n";
         let packages = installed(now, stock);
         let of = |essential| -> Vec<&str> {
             let some = packages.iter().filter(|p| p.essential == essential);
@@ -947,16 +1063,57 @@ mod tests {
         };
         assert_eq!(
             of(true),
-            ["busybox", "kmod-usb-net", "libubox", "uqmi", "wpad-openssl"]
+            [
+                "busybox",
+                "kmod-usb-net",
+                "libubox",
+                "uqmi",
+                "usb-modeswitch",
+                "wpad-openssl"
+            ]
         );
         assert_eq!(of(false), ["libssl", "terminfo", "vim"]);
         assert_eq!(packages.iter().map(|p| p.size).sum::<u64>(), 5730);
 
         let mtd = "dev:    size   erasesize  name\nmtd3: 00fb0000 00010000 \"firmware\"\n";
-        assert_eq!(room_on_flash(mtd, 0xb0000), Some(0xf00000));
-        assert_eq!(room_on_flash("", 1), None);
+        assert_eq!(room_in_firmware(mtd, 0xb0000), Some(0xf00000));
+        assert_eq!(room_in_firmware("", 1), None);
+        // Wi-Fi was added to a PC, whose image has none.
+        assert!(installed("P:wpad-openssl\nV:1\np:hostapd\n\n", "P:busybox\nV:1\n\n")[0].essential);
         assert!(is_in_tailnet("100.123.53.148") && is_in_tailnet("[fd7a:115c:a1e0::1]"));
         assert!(!is_in_tailnet("100.1.2.3") && !is_in_tailnet("192.0.2.1"));
+    }
+
+    #[test]
+    fn knows_the_room_on_flash() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |path: &str, text: &str| {
+            let path = dir.path().join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        };
+        assert_eq!(room_in_ubi(dir.path(), 1), None);
+        write("ubi0/avail_eraseblocks", "5\n");
+        // One of the manufacturer stays, and another chip does not count.
+        let volumes = [
+            ("0_0", "kernel", 40),
+            ("0_1", "rootfs", 100),
+            ("0_2", "rootfs_data", 200),
+        ];
+        for (id, name, blocks) in volumes
+            .into_iter()
+            .chain([("0_3", "art", 9), ("1_0", "rootfs", 9)])
+        {
+            write(&format!("ubi{id}/name"), &format!("{name}\n"));
+            write(&format!("ubi{id}/reserved_ebs"), &format!("{blocks}\n"));
+            write(&format!("ubi{id}/usable_eb_size"), "1000\n");
+        }
+        assert_eq!(room_in_ubi(dir.path(), 25_000), Some(300_000));
+        assert_eq!(room_in_ubi(dir.path(), 900_000), Some(0));
+        let devices = "/dev/sda1: MOUNT=\"/boot\" TYPE=\"ext4\"\n\
+            /dev/sda2: VERSION=\"4.0\" MOUNT=\"/rom\" TYPE=\"squashfs\"\n";
+        assert_eq!(root_device(devices), Some("sda2"));
+        assert_eq!(root_device(&devices.replace("sda2", "mtdblock5")), None);
     }
 
     #[test]

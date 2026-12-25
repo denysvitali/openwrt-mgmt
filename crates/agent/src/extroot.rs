@@ -12,9 +12,14 @@
 //!    new system is copied to it. The disk is turned on again, and the router restarts.
 //! 3. The other packages are installed again.
 //!
+//! If the new system does not reach the server, the disk is turned on again as it was, once.
+//! The old programs then run on the new system, which works within a release line.
+//!
 //! What is left to do is in the state directory, which moves along.
 
+use crate::dns;
 use crate::fsops;
+use crate::identity::release_field;
 use crate::report::{read, run};
 use crate::tailscale::{COMMAND_TIMEOUT, execute};
 use serde_json::{Value, json};
@@ -28,6 +33,8 @@ const COPY_TIMEOUT: Duration = Duration::from_secs(300);
 const FILE: &str = "extroot";
 /// Followed by the version that was there. Only the last one is kept.
 const SET_ASIDE: &str = "openwrt-mgmt-before-";
+/// Where packages come from.
+const PACKAGES: &str = "downloads.openwrt.org";
 const GONE: &str = "The disk that this router keeps its programs on (extroot) is not there";
 
 type Result<T> = std::result::Result<T, String>;
@@ -45,6 +52,8 @@ struct Plan {
     begun: bool,
     /// Whether the disk has the new system.
     moved: bool,
+    /// Whether the old one on the disk got another chance, as the new one was cut off.
+    returned: bool,
     /// The version before the upgrade, for the name of what is set aside.
     from: String,
     /// The disk in the config `fstab`.
@@ -61,6 +70,7 @@ impl Plan {
         Some(Self {
             begun: plan["begun"] == true,
             moved: plan["moved"] == true,
+            returned: plan["returned"] == true,
             from: text("from")?,
             section: text("section")?,
             packages: packages.filter_map(|p| Some(p.as_str()?.into())).collect(),
@@ -71,6 +81,7 @@ impl Plan {
         let plan = json!({
             "begun": self.begun,
             "moved": self.moved,
+            "returned": self.returned,
             "from": self.from,
             "section": self.section,
             "packages": self.packages,
@@ -82,10 +93,10 @@ impl Plan {
     }
 }
 
-/// The section of the disk in the config `fstab`, if there is one that is turned on, and
-/// what it replaces.
-fn configured(fstab: &str) -> Option<(&str, &str)> {
-    fstab.lines().find_map(|line| {
+/// The sections of disks for programs in the config `fstab` that are turned on, and what
+/// they replace.
+fn configured(fstab: &str) -> impl Iterator<Item = (&str, &str)> {
+    fstab.lines().filter_map(move |line| {
         let (option, value) = line.split_once('=')?;
         let section = option.strip_suffix(".target")?;
         let target = value.trim_matches('\'');
@@ -147,15 +158,21 @@ fn is_in_use(fstab: &str, section: &str) -> bool {
 /// The section of the disk that the router runs from, if it does.
 pub fn find() -> Result<Option<String>> {
     let fstab = fstab();
-    match configured(&fstab) {
-        None => Ok(None),
-        Some((_, "/")) => Err(
+    let disks: Vec<_> = configured(&fstab).collect();
+    if disks.is_empty() {
+        return Ok(None);
+    }
+    if disks.iter().any(|(_, target)| *target == "/") {
+        return Err(
             "The whole system of this router is on a disk, and not only what was \
             added to it. Only an extroot on /overlay can be upgraded from here"
                 .into(),
-        ),
-        Some((section, _)) if is_in_use(&fstab, section) => Ok(Some(section.into())),
-        Some(_) => Err(format!(
+        );
+    }
+    let used = disks.iter().find(|(section, _)| is_in_use(&fstab, section));
+    match used {
+        Some((section, _)) => Ok(Some(section.to_string())),
+        None => Err(format!(
             "{GONE}. Bring it back, or turn it off under Mount Points in LuCI, and look again"
         )),
     }
@@ -176,12 +193,17 @@ pub fn prepare(state: &Path, section: &str, from: &str, packages: &[String]) -> 
     let plan = Plan {
         begun: false,
         moved: false,
+        returned: false,
         from: from.into(),
         section: section.into(),
         packages: packages.to_vec(),
     };
     plan.write(state)?;
-    turn(section, false, Path::new(CONFIG))
+    // Another section may be about the same disk, and bring the old system back.
+    for (other, _) in configured(&fstab()) {
+        turn(other, false, Path::new(CONFIG))?;
+    }
+    Ok(())
 }
 
 /// There was no upgrade after all.
@@ -212,7 +234,11 @@ pub fn left(state: &Path) -> Result<Option<Step>> {
         (true, true) => Ok(Some(Step::Install)),
         (true, false) => {
             cancel(state);
-            Ok(None)
+            let now = release_field(&read("/etc/openwrt_release"), "DISTRIB_RELEASE");
+            match now == plan.from {
+                true => Ok(None),
+                false => Err(RETURNED.into()),
+            }
         }
         (false, true) if is_on => Err(format!(
             "{GONE} since the upgrade, so it runs from its flash"
@@ -226,11 +252,46 @@ pub fn is_flash_ready() -> bool {
     fs::read_link("/overlay/.fs_state").is_ok_and(|state| state == Path::new("2"))
 }
 
+const RETURNED: &str = "OpenWrt was upgraded, but the new system could not reach this server without \
+    the programs on the disk. So the router runs the old ones from its disk again. Install its \
+    packages again, or upgrade it by hand";
+
+/// Turns the disk on again as it was. For a new system that does not reach the server, and
+/// only once, as the router might never stop restarting. It counts once it has restarted.
+pub fn go_back(state: &Path, run_dir: &Path) -> Result<()> {
+    let mut plan = Plan::read(state).ok_or("The router does not know what to do")?;
+    if plan.begun || plan.moved || plan.returned {
+        return Err("The disk does not have the old system anymore, or it did not help".into());
+    }
+    let devices = run("block", &["info"]);
+    let device = device_of(&fstab(), &plan.section, &devices).ok_or(GONE)?;
+    let disk = run_dir.join("disk");
+    let path = disk.to_string_lossy();
+    fs::create_dir_all(&disk).map_err(|e| e.to_string())?;
+    execute("mount", &["-o", "ro", device, &path], COMMAND_TIMEOUT)?;
+    let is_there = disk.join("upper/etc").exists();
+    execute("umount", &[&path], COMMAND_TIMEOUT)?;
+    if !is_there {
+        return Err("The disk has no system".into());
+    }
+    turn(&plan.section, true, Path::new(CONFIG))?;
+    plan.returned = true;
+    plan.write(state)?;
+    execute("sync", &[], COPY_TIMEOUT)
+}
+
+/// Makes sure that `apk` can reach its repositories. Whether that took a repair.
+fn update_packages() -> Result<bool> {
+    let repaired = dns::repair(PACKAGES);
+    execute("apk", &["--wait", "60", "update"], INSTALL_TIMEOUT)?;
+    Ok(repaired)
+}
+
 /// Puts the new system on the disk. It counts once the router has restarted.
 pub fn move_back(state: &Path, run_dir: &Path) -> Result<()> {
     let mut plan = Plan::read(state).ok_or("The router does not know what to do")?;
     if !Path::new("/sbin/block").exists() {
-        execute("apk", &["--wait", "60", "update"], INSTALL_TIMEOUT)?;
+        update_packages()?;
         let add = ["--wait", "60", "add", "block-mount"];
         execute("apk", &add, INSTALL_TIMEOUT)?;
     }
@@ -305,9 +366,7 @@ fn set_aside(disk: &Path, version: &str) -> std::io::Result<()> {
 pub fn install(state: &Path) -> Result<Vec<String>> {
     let plan = Plan::read(state).ok_or("The router does not know its packages")?;
     let mut failed = Vec::new();
-    if !plan.packages.is_empty() {
-        execute("apk", &["--wait", "60", "update"], INSTALL_TIMEOUT)?;
-    }
+    let repaired = !plan.packages.is_empty() && update_packages()?;
     // One by one, so that one that is gone does not keep the others away.
     for package in plan.packages {
         let add = ["--wait", "60", "add", &package];
@@ -315,6 +374,10 @@ pub fn install(state: &Path) -> Result<Vec<String>> {
             eprintln!("{package}: {e}");
             failed.push(package);
         }
+    }
+    if repaired {
+        // The packages that the config was about are back.
+        let _ = execute("/etc/init.d/dnsmasq", &["restart"], COMMAND_TIMEOUT);
     }
     forget(state)?;
     Ok(failed)
@@ -332,9 +395,12 @@ mod tests {
     #[test]
     fn finds_the_disk() {
         let section = "fstab.@mount[0]";
-        assert_eq!(configured(FSTAB), Some((section, "/overlay")));
+        let all = |fstab| configured(fstab).collect::<Vec<_>>();
+        assert_eq!(all(FSTAB), [(section, "/overlay")]);
         let off = FSTAB.replace("[0].enabled='1'", "[0].enabled='0'");
-        assert_eq!((configured(&off), configured("")), (None, None));
+        assert!(all(&off).is_empty() && all("").is_empty());
+        let twice = format!("{FSTAB}{}", FSTAB.replace("[0]", "[1]"));
+        assert_eq!(all(&twice).len(), 2);
         let devices = "/dev/mtdblock6: MOUNT=\"/rwm\" TYPE=\"jffs2\"\n\
             /dev/sda1: PARTUUID=\"4dfd-e5\" TYPE=\"ext4\"\n\
             /dev/mmcblk0p1: UUID=\"4dfd-e5\" VERSION=\"1.0\" TYPE=\"ext4\"\n";
@@ -387,6 +453,7 @@ mod tests {
         let new = Plan {
             begun: false,
             moved: false,
+            returned: false,
             from: "25.12.6".into(),
             section: "fstab.rwm".into(),
             packages: Vec::new(),
@@ -411,6 +478,7 @@ mod tests {
         let plan = Plan {
             begun: false,
             moved: false,
+            returned: false,
             from: "25.12.6".into(),
             section: "fstab.@mount[0]".into(),
             packages: vec!["vim".into()],
@@ -423,5 +491,21 @@ mod tests {
             (plan.section, plan.packages)
         );
         assert_eq!(left(dir.path()), Ok(Some(Step::Move)));
+        // Nothing to go back to once the disk was touched, or if that did not help.
+        for change in [
+            |p: &mut Plan| p.begun = true,
+            |p: &mut Plan| p.returned = true,
+        ] {
+            let mut plan = Plan::read(dir.path()).unwrap();
+            change(&mut plan);
+            plan.write(dir.path()).unwrap();
+            assert!(
+                go_back(dir.path(), dir.path())
+                    .unwrap_err()
+                    .contains("anymore")
+            );
+            (plan.begun, plan.returned) = (false, false);
+            plan.write(dir.path()).unwrap();
+        }
     }
 }

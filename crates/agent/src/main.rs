@@ -2,6 +2,7 @@ mod agent;
 mod channels;
 mod clock;
 mod conn;
+mod dns;
 mod dnsmasq;
 mod extroot;
 mod fingerprint;
