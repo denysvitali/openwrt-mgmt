@@ -1607,9 +1607,15 @@ impl Vm {
 impl Drop for Vm {
     fn drop(&mut self) {
         if std::thread::panicking() {
-            // Ends up in the console log.
-            let _ = writeln!(self.stdin, "logread -e openwrt-mgmt; ifstatus wan");
-            sleep(Duration::from_secs(5));
+            // Ends up in the console log. In lines of their own, as the console cuts long ones.
+            for command in [
+                "logread -e openwrt-mgmt; ifstatus wan",
+                "logread | tail -n 150; ip addr; iw dev; ls /sys/class/net/*/brif",
+                "cat /var/etc/dnsmasq.conf*; head /var/run/*.dhcp; nft list ruleset",
+            ] {
+                let _ = writeln!(self.stdin, "{command}");
+            }
+            sleep(Duration::from_secs(10));
         }
         let _ = self.process.kill();
         let _ = self.process.wait();
