@@ -557,6 +557,7 @@ mod tests {
             full_control: true,
             all_wifi_options: true,
             can_install: true,
+            password_networks: true,
         }
     }
 

@@ -1283,6 +1283,27 @@ fn add_passwords(out: &mut Output, site: &SiteSettings, own: &Own) -> Result<()>
     Ok(())
 }
 
+/// Adds what older servers left out for passwords that lead to another network, to a config
+/// of theirs that a router gets again. See `add_passwords`.
+pub fn complete_password_networks(config: &mut Apply) {
+    let sections = config.packages.iter().flat_map(|p| &p.sections);
+    let networks = sections.filter(|s| s.r#type == policy::WIFI_NETWORK && !s.remove);
+    let wifi: BTreeSet<String> = networks
+        .flat_map(|s| values(s, "iface"))
+        .map(|name| name.to_string())
+        .collect();
+    for section in config.packages.iter_mut().flat_map(|p| &mut p.sections) {
+        let has_it = section.options.iter().any(|o| o.name == "dynamic_vlan");
+        if section.r#type == "wifi-iface" && wifi.contains(&section.name) && !has_it {
+            section.options.push(UciOption {
+                name: "dynamic_vlan".into(),
+                value: Some(one("1")),
+                ..Default::default()
+            });
+        }
+    }
+}
+
 /// Whether the radios of a router can have devices of one Wi-Fi in several networks. If one
 /// cannot, the whole Wi-Fi would stay off the air.
 pub fn check_password_networks(packages: &[Package], router: &Report) -> Result<()> {
@@ -1877,6 +1898,22 @@ mod tests {
         router.radio_channels[1].several_networks = false;
         let error = check_password_networks(&packages, &router).unwrap_err();
         assert!(error.contains("radio1"), "{error}");
+    }
+
+    #[test]
+    fn an_old_config_with_password_networks_is_completed() {
+        let site = with_password_networks();
+        let packages = render(&site, &Default::default(), &router(), &[], 1).unwrap();
+        let now = config(&packages);
+        let mut old = now.clone();
+        for section in old.packages.iter_mut().flat_map(|p| &mut p.sections) {
+            section.options.retain(|o| o.name != "dynamic_vlan");
+        }
+        assert_ne!(text(&old.packages), text(&now.packages));
+        complete_password_networks(&mut old);
+        assert_eq!(text(&old.packages), text(&now.packages));
+        complete_password_networks(&mut old);
+        assert_eq!(text(&old.packages), text(&now.packages));
     }
 
     #[test]

@@ -37,8 +37,10 @@ const NO_TIMES: &str =
     "Update the agent on this router, it cannot pause devices at certain times yet";
 const NO_PASSWORDS: &str =
     "Update the agent on this router, it does not know several passwords for one Wi-Fi yet";
-const NO_PASSWORD_NETWORKS: &str = "Update the agent on this router. Only a newer one can set up \
-     networks for single passwords of a Wi-Fi so that all devices get into them.";
+pub const NO_PASSWORD_NETWORKS: &str = "Update the agent on this router. Only a newer one can set up \
+     networks for single passwords of a Wi-Fi so that all devices get into them. If it has such \
+     passwords already and the full wpad, devices of different networks could reach each other until \
+     it has the new config.";
 const UNKNOWN_RADIOS: &str = "The agent on this router was updated and has not said yet which \
      radios can have networks for single passwords. That takes a minute once it is online.";
 const TOO_OLD: &str = "Update the agent on this router to configure it";

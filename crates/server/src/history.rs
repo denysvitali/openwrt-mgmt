@@ -62,7 +62,8 @@ async fn step(app: &App, id: i64, number: i64, router: &Report) -> Result<Step> 
         wanted = Some(Apply::default());
     }
     let wanted = wanted.ok_or_else(|| missing("revision"))?;
-    let (config, warnings) = with_own(wanted, replaced, router);
+    let (mut config, warnings) = with_own(wanted, replaced, router);
+    render::complete_password_networks(&mut config);
     Ok(Step {
         current: current.unwrap_or_default(),
         config,
@@ -151,6 +152,9 @@ pub async fn change_to(
         return Err(refuse(fleet::NOT_HEARD_YET));
     }
     let step = step(app, id, number, &device.report).await?;
+    if !device.password_networks && policy::has_password_networks(&step.config.packages) {
+        return Err(refuse(fleet::NO_PASSWORD_NETWORKS));
+    }
     let change = Change {
         device: id,
         replaced: render::replaced(&step.current, &step.config, &device.report),

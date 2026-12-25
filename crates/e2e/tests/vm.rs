@@ -971,7 +971,9 @@ fn measures_wifi() {
     vm.eventually("apk update && apk add kmod-mac80211-hwsim iw wpad-basic-mbedtls");
     vm.ok("echo mac80211_hwsim radios=3 > /etc/modules.d/mac80211-hwsim");
     vm.ok("rmmod mac80211_hwsim; insmod mac80211_hwsim radios=3");
-    vm.eventually("wifi config; uci get wireless.default_radio2");
+    // OpenWrt does that for each new radio, in the background. It would put its defaults over
+    // what comes next if it had looked before.
+    vm.eventually("uci get wireless.default_radio2 && ! pgrep -f 'hotplug-call ieee80211'");
     for (radio, channel) in [(0, 1), (1, 6), (2, 1)] {
         for option in [
             // Without a country, they stay silent.
@@ -1225,7 +1227,7 @@ fn puts_a_password_in_another_network(vm: &mut Vm, server: &FakeServer, report: 
 
     join_split(vm, "the one of Camera");
     vm.eventually(&is_on(&other));
-    vm.ok("logread | grep 'dnsmasq missed a change'");
+    vm.eventually("logread | grep 'dnsmasq missed a change'");
     vm.eventually(&format!("{lease}; {address} | grep 10.0.30."));
     vm.ok(&reach("10.0.2.2"));
     for lan in ["192.168.1.1", "192.168.1.50"] {
@@ -1264,26 +1266,69 @@ fn puts_a_password_in_another_network(vm: &mut Vm, server: &FakeServer, report: 
     vm.eventually(&reach("192.168.1.50"));
     vm.ok(&format!("! {members} | grep {other}"));
 
-    // hostapd can also make bridges for such interfaces, but only in the full version.
+    // Interfaces are called by position, so the second one gets the name of the first.
+    let mut two = both.clone();
+    two.networks.push(Network {
+        name: "Toys".into(),
+        vlan: 31,
+        address: "10.0.31.1/24".into(),
+        ..Default::default()
+    });
+    let mut two = render::check_site(two, &both).unwrap();
+    let toys = two.networks[1].id;
+    two.wifi[0].passwords.push(password("Toy", Some(toys)));
+    let two = render::check_site(two.clone(), &two).unwrap();
+    let mut one = two.clone();
+    one.wifi[0].passwords.retain(|p| p.name != "Camera");
+    let second = format!("{main}-mg2");
+    let is_in = |interface: &str, network| {
+        format!("ls /sys/class/net/br-mg{network}/brif | grep -x {interface}")
+    };
+    let leaves_the_second = |vm: &mut Vm, revision| {
+        server.desire(apply(revision, &two), true);
+        server.wait_for(APPLY, |s| s.applied_revision == revision);
+        vm.eventually(&is_in(&other, cameras));
+        vm.eventually(&is_in(&second, toys));
+        join_split(vm, "the one of Toy");
+        vm.eventually(&is_on(&second));
+        vm.ok(&format!("! {} && ! {}", is_on(&main), is_on(&other)));
+
+        // It joins again by itself.
+        server.desire(apply(revision + 1, &one), true);
+        server.wait_for(APPLY, |s| s.applied_revision == revision + 1);
+        vm.eventually(&is_in(&other, toys));
+        vm.ok(&format!("! {}", is_in(&other, cameras)));
+        vm.ok(&format!("! ls /sys/class/net/{second}"));
+        vm.eventually(&is_on(&other));
+        vm.ok(&format!("! {}", is_on(&main)));
+        vm.eventually(&format!("{lease}; {address} | grep 10.0.31."));
+        vm.ok(&format!("! {address} | grep 10.0.30."));
+        vm.ok("ip -n phone addr add 192.168.1.77/24 dev phone");
+        vm.ok(&format!("! {}", reach("192.168.1.50")));
+        join_split(vm, "the one of Camera");
+        for _ in 0..10 {
+            sleep(Duration::from_secs(1));
+            vm.ok(&format!("! {} && ! {}", is_on(&main), is_on(&other)));
+        }
+    };
+    leaves_the_second(vm, 8);
+
+    // The full hostapd can also make bridges for these interfaces.
     vm.eventually("apk update && apk add wpad-mbedtls '!wpad-basic-mbedtls'");
     vm.ok("/etc/init.d/wpad restart; wifi up");
-    let mut old = apply(8, &both);
+    // From what servers sent before, where that happens.
+    let mut old = apply(10, &both);
     for section in old.packages.iter_mut().flat_map(|p| &mut p.sections) {
         section.options.retain(|o| o.name != "dynamic_vlan");
     }
     server.desire(old, true);
-    server.wait_for(APPLY, |s| s.applied_revision == 8);
-    // What servers sent before, and why that was not enough: a bridge without anything else.
-    vm.eventually(&format!(
-        "[ \"$(ls /sys/class/net/brvlan4001/brif)\" = {other} ]"
-    ));
-    server.desire(apply(9, &both), true);
-    server.wait_for(APPLY, |s| s.applied_revision == 9);
-    vm.eventually(&format!(
-        "ls /sys/class/net/br-mg{cameras}/brif | grep -x {other}"
-    ));
-    vm.ok(&format!("! ls /sys/class/net/brvlan4001/brif/{other}"));
+    server.wait_for(APPLY, |s| s.applied_revision == 10);
+    server.desire(apply(11, &both), true);
+    server.wait_for(APPLY, |s| s.applied_revision == 11);
+    vm.eventually(&is_in(&other, cameras));
     leads_nowhere_else(vm, &main, &other);
+    leaves_the_second(vm, 12);
+    vm.ok("! ls /sys/class/net/brvlan*/brif/*");
 }
 
 fn is_on(interface: &str) -> String {

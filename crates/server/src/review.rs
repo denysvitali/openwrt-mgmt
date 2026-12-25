@@ -372,10 +372,17 @@ impl<'a> Reviewer<'a> {
         // From a server that did not know this option yet.
         if both().any(|(was, now)| !was.0.is_empty() && was.1.is_empty() && !now.1.is_empty()) {
             self.say(format!(
-                "Makes sure that devices with a password for another network get there from the \
-                 Wi-Fi {}, whichever wpad the router has",
+                "Keeps devices apart whose passwords for the Wi-Fi {} lead to different networks, \
+                 also if the router has the full wpad",
                 wifi.ssid
             ));
+            self.warn(
+                "Apply this soon if the router has the full wpad, such as wpad-mbedtls. Until \
+                 then, devices with a password for another network may get no address, and if \
+                 several Wi-Fi networks have such passwords, devices of different networks could \
+                 reach each other."
+                    .into(),
+            );
         }
         if both().any(|(was, now)| was != now) {
             self.warn(format!(
@@ -1575,8 +1582,10 @@ mod tests {
         }
         let review = of(&site, &device, &router, &before);
         assert_eq!(review.summary.len(), 1, "{:?}", review.summary);
-        assert!(review.summary[0].starts_with("Makes sure that devices"));
+        assert!(review.summary[0].starts_with("Keeps devices apart"));
         assert!(review.warnings.iter().any(|w| w.starts_with(line)));
+        let reach = "devices of different networks could reach each other";
+        assert!(review.warnings.iter().any(|w| w.contains(reach)));
         assert!(of(&site, &device, &router, &now).summary.is_empty());
 
         site.wifi[0].passwords[1].network = None;

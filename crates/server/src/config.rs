@@ -448,6 +448,7 @@ pub struct LoadedDevice {
     pub full_control: bool,
     pub all_wifi_options: bool,
     pub can_install: bool,
+    pub password_networks: bool,
 }
 
 type DeviceRow = (i64, i64, i64, Vec<u8>, Option<Vec<u8>>, Option<Vec<u8>>);
@@ -473,6 +474,7 @@ pub async fn load_device(app: &App, id: i64) -> Result<LoadedDevice> {
         full_control: protocol >= fleet::FULL_CONTROL,
         all_wifi_options: protocol >= fleet::ALL_WIFI_OPTIONS,
         can_install: protocol >= i64::from(policy::FEATURES),
+        password_networks: protocol >= i64::from(policy::PASSWORD_NETWORKS),
     })
 }
 
