@@ -189,8 +189,17 @@ pub async fn connect(State(app): State<App>, upgrade: WebSocketUpgrade) -> Respo
         .max_message_size(MAX_MESSAGE)
         .max_frame_size(MAX_MESSAGE)
         .on_upgrade(async move |mut socket| {
-            let greeted = timeout(HELLO_TIMEOUT, greet(&app, &mut socket)).await;
-            let (Known { device, away }, status) = match greeted {
+            let hello = match timeout(HELLO_TIMEOUT, greet(&app, &mut socket)).await {
+                Ok(Ok(hello)) => hello,
+                Ok(Err(e)) => return tracing::info!("handshake failed: {e}"),
+                Err(_) => return tracing::info!("handshake timed out"),
+            };
+            // From here on, it waits for us. If a slow database made us hang up, it would have to
+            // start over, and go back if it tests a config.
+            let mut early = None;
+            let admitted = admit(&app, &mut socket, hello, &mut early);
+            let admitted = timeout(DEAD_AFTER, admitted).await;
+            let (Known { device, away }, status) = match admitted {
                 Ok(Ok(Some(greeted))) => greeted,
                 Ok(Ok(None)) => return refuse(socket, "unknown router, or invalid token").await,
                 Ok(Err(e)) => return tracing::info!("handshake failed: {e}"),
@@ -198,7 +207,7 @@ pub async fn connect(State(app): State<App>, upgrade: WebSocketUpgrade) -> Respo
             };
             let (id, events) = app.0.online.add(device);
             tracing::info!(device, "connected");
-            let end = serve(&app, &mut socket, device, away, status, events).await;
+            let end = serve(&app, &mut socket, device, away, status, early, events).await;
             app.0.online.remove(device, id);
             match end {
                 Ok(reason) => {
@@ -226,8 +235,8 @@ struct Known {
     away: f64,
 }
 
-/// Finds out which router this is. `None` if it may not connect.
-async fn greet(app: &App, socket: &mut WebSocket) -> Result<Option<(Known, Status)>, Error> {
+/// Has the router prove that it has its key.
+async fn greet(app: &App, socket: &mut WebSocket) -> Result<Hello, Error> {
     let nonce = random::<32>();
     let challenge = Challenge {
         nonce: nonce.to_vec(),
@@ -243,9 +252,32 @@ async fn greet(app: &App, socket: &mut WebSocket) -> Result<Option<(Known, Statu
     UnparsedPublicKey::new(&ED25519, &hello.public_key)
         .verify(&signed_content(&app.0.host, &nonce), &hello.signature)
         .map_err(|_| "bad signature; does the router use the host name in PUBLIC_URL?")?;
+    Ok(hello)
+}
+
+/// Finds out which router this is. `None` if it may not connect. `early` is what it said
+/// before it was its turn.
+async fn admit(
+    app: &App,
+    socket: &mut WebSocket,
+    hello: Hello,
+    early: &mut Option<agent_message::Body>,
+) -> Result<Option<(Known, Status)>, Error> {
     let pace = app.0.handshakes.of(&hello.public_key);
-    let mut pace = pace.lock().await;
-    pace.wait().await;
+    let turn = async {
+        let mut pace = pace.lock().await;
+        pace.wait().await;
+        pace
+    };
+    tokio::pin!(turn);
+    let _pace = loop {
+        tokio::select! {
+            // First, as those that gave up must not take the time of the one that is still there.
+            biased;
+            body = receive(socket), if early.is_none() => *early = body?,
+            pace = &mut turn => break pace,
+        }
+    };
 
     let status = hello.status.clone().unwrap_or_default();
     let known = update(app, &hello)
@@ -656,6 +688,7 @@ async fn serve(
     device: i64,
     away: f64,
     mut status: Status,
+    mut early: Option<agent_message::Body>,
     mut events: mpsc::UnboundedReceiver<Event>,
 ) -> Result<&'static str, Error> {
     // Read only now that events reach us, so that no approval or removal is missed.
@@ -716,7 +749,7 @@ async fn serve(
             send(socket, body).await?;
         }
         tokio::select! {
-            body = receive(socket) => {
+            body = next(&mut early, socket) => {
                 heard = Instant::now();
                 match body? {
                     Some(agent_message::Body::Status(new)) => news = Some(new),
@@ -857,6 +890,16 @@ async fn serve(
             }
             _ = tokio::time::sleep_until(heard + DEAD_AFTER) => return Err("silent".into()),
         }
+    }
+}
+
+async fn next(
+    early: &mut Option<agent_message::Body>,
+    socket: &mut WebSocket,
+) -> Result<Option<agent_message::Body>, Error> {
+    match early.take() {
+        Some(body) => Ok(Some(body)),
+        None => receive(socket).await,
     }
 }
 
@@ -1076,6 +1119,22 @@ mod tests {
         // Each writes twice, and once more when it is there.
         let writes = writes(&db, busy).await;
         assert!(writes < 250, "{writes}");
+    }
+
+    /// It would start over again and again, and go back if it tests a config.
+    #[sqlx::test]
+    async fn a_slow_database_turns_nobody_away(db: sqlx::PgPool) {
+        let server = run_server(&db).await;
+        let (id, key) = add_router(&db, "patient").await;
+        let mut slow = db.begin().await.unwrap();
+        let lock = sqlx::query("SELECT FROM device WHERE id = $1 FOR UPDATE").bind(id);
+        lock.execute(&mut *slow).await.unwrap();
+        let hello = move || hear(&mut say_hello(server, &key, Status::default()));
+        let welcome = spawn_blocking(hello);
+        tokio::time::sleep(HELLO_TIMEOUT + Duration::from_secs(1)).await;
+        slow.commit().await.unwrap();
+        let welcome = welcome.await.unwrap();
+        assert!(matches!(welcome, Some(server_message::Body::Welcome(_))));
     }
 
     /// The other side: a router that tests a config over a bad line connects

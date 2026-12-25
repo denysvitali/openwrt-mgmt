@@ -82,6 +82,7 @@ Here, revoking a device is one database update. The server is authenticated by n
 Routers often have no RTC, so the agent keeps retrying until NTP has fixed the clock.
 Each router may only use the database for one handshake at a time, and connect 60 times at once, then once a second. The status it sends is limited too
 (`pace.rs`). Whoever is faster has to wait and is not turned away, because a router that cannot get through while it tests a config goes back.
+The same goes for a slow database: only the router's own answer has 10 seconds. Connections that were given up meanwhile are left out.
 If the server has several addresses, one works once the challenge arrived over it. Those that failed are tried last, and all share one deadline.
 
 ### Applying config
@@ -306,7 +307,7 @@ as it is, so only what is in use gets unpacked, and the kernel can drop that aga
 Tailscale is what the kernel ends first. It takes about 15 MB and has to find 27 MB before the first start, so 128 MB of RAM are usually enough, and
 64 MB are not.
 
-The image is on flash if that leaves the 2.3 MB that an agent update needs for a while. Then 16 MB of flash are usually enough. Otherwise, it is in
+The image is on flash if that leaves the 2.6 MB that an agent update needs for a while. Then 16 MB of flash are usually enough. Otherwise, it is in
 memory, and the router downloads it again after each restart. It does so without help from the server, which may only be reachable through Tailscale.
 A new image is always complete in memory before it takes the place of the one before, as flash has no room for both.
 
@@ -334,7 +335,8 @@ repositories once a config needs it. The server cannot ask for it in any other w
 - **Before the trial:** the agent holds the config back while it installs, and then the server sends it again. So the trial has a short deadline as
   always, and shows whether the router still reaches the server with everything in use. If it cannot be installed, the revision fails and nothing has changed.
 - **Space:** what it takes has to be free, and on top of that what an agent update needs. The agent installs nothing while Tailscale, the agent or
-  OpenWrt is changed, and the other way around.
+  OpenWrt is changed, and the other way around. The server does not always know that, such as while a new system moves to a disk. So a config that has
+  to wait is asked for again once that is over, and once a minute until then, as an admin may have sent another one.
 - **It stays** when no config needs it anymore. It does nothing then, `apk` could take along what someone else uses, and going back needs it again.
 - **Upgrades of OpenWrt:** an image from the portal has it, as it has all packages. After any other upgrade, the agent installs it again once the server
   can be reached, and tries every ten minutes.
@@ -360,7 +362,8 @@ For those without Tailscale: single tunnels with phones, computers and other rou
   half. It stays when the tunnel goes, so going back does not lock out anyone. The browser makes that of a phone and shows it once, as a QR code. So the
   server knows no private key, and a config that was lost means adding the phone again.
 - **What goes through it:** only private networks (`policy::is_private_network`), which the agent checks too. So no tunnel can take the default route or the
-  address of a server on the internet. If the server is in a private network, the trial finds out. The server refuses networks that overlap with others.
+  address of a server on the internet. That includes the port, as OpenWrt's script makes new lines of each `\n` in it. If the server is in a private network,
+  the trial finds out. The server refuses networks that overlap with others.
 - **Order:** set up and apply first, then add phones, as their config has the public key of the router.
 - Whoever is in the tunnel reaches the router itself, and the LAN and the internet if an admin wants that, but not each other.
 - `qr.ts` draws the code, so there is no library for it. Its test has codes that a scanner has read.
