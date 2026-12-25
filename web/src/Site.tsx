@@ -72,6 +72,7 @@ import { Shared } from "./Shared";
 import { Health } from "./Sites";
 import { TokenSection } from "./Tokens";
 import {
+  Access,
   CanEdit,
   type Column,
   ErrorNotice,
@@ -162,6 +163,7 @@ export function Site({
   const [editing, setEditing] = useState<Editing & { detail: SiteDetail }>();
 
   const { guided, hide } = useGuide(id, detail);
+  const { whole } = useContext(Access);
   const { tab } = useView();
   const wide = useMediaQuery("(min-width: 62em)", undefined, {
     getInitialValueInEffect: false,
@@ -302,7 +304,7 @@ export function Site({
                 ]}
               />
             </Section>
-            {!detail.unavailable && (
+            {whole && !detail.unavailable && (
               <Shared
                 site={site}
                 sites={sites}
@@ -875,6 +877,8 @@ function FromBlueprint({ detail, item }: { detail: SiteDetail; item: Item }) {
 
 function SiteForm({ id, ...props }: FormProps & { id: bigint }) {
   const settings = settingsOf(props.detail);
+  // The others have no way to know which names are taken.
+  const { whole } = useContext(Access);
   const [name, setName] = useState(props.detail.name);
   const [country, setCountry] = useState(settings.country);
   const [withoutHttps, setWithoutHttps] = useState(settings.withoutHttps);
@@ -885,21 +889,27 @@ function SiteForm({ id, ...props }: FormProps & { id: bigint }) {
         settings: { ...settings, country, withoutHttps },
       }))}
       title="Edit site"
-      remove={{
-        label: "Remove site",
-        action: async () => {
-          await api.removeSite(id);
-          location.hash = "#sites";
-        },
-      }}
+      remove={
+        whole
+          ? {
+              label: "Remove site",
+              action: async () => {
+                await api.removeSite(id);
+                location.hash = "#sites";
+              },
+            }
+          : undefined
+      }
     >
-      <TextInput
-        label="Name"
-        required
-        maxLength={64}
-        value={name}
-        onChange={(e) => setName(e.target.value)}
-      />
+      {whole && (
+        <TextInput
+          label="Name"
+          required
+          maxLength={64}
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+        />
+      )}
       <CountryField
         value={country}
         none="Leave what each router has"

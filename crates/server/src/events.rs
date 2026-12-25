@@ -35,6 +35,19 @@ const ACCESS: [EventKind; 9] = [
     EventKind::KeyRemoved,
 ];
 
+/// These name other sites or blueprints, so only those who see the whole org get them.
+const ELSEWHERE: [EventKind; 5] = [
+    EventKind::Moved,
+    EventKind::SettingsCopied,
+    EventKind::BlueprintJoined,
+    EventKind::BlueprintLeft,
+    EventKind::BlueprintFollowed,
+];
+
+/// When a `device` was last heard of in another site than now. NULL if it never was.
+pub const CAME: &str = "(SELECT max(event.at) FROM event
+    WHERE event.device_id = device.id AND event.site_id <> device.site_id)";
+
 pub enum About {
     Org(i64),
     Site(i64),
@@ -140,11 +153,16 @@ async fn list(
     page: Page,
 ) -> Result<Proto<Events>> {
     let hidden: &[EventKind] = if access.is_admin() { &[] } else { &ACCESS };
-    let hidden: Vec<&str> = hidden.iter().map(EventKind::as_str_name).collect();
+    let sites = access.sites();
+    let elsewhere: &[EventKind] = if sites.is_none() { &[] } else { &ELSEWHERE };
+    let hidden = hidden.iter().chain(elsewhere);
+    let hidden: Vec<&str> = hidden.map(EventKind::as_str_name).collect();
     let mut rows: Vec<Row> = sqlx::query_as(
         "SELECT id, extract(epoch FROM at)::bigint AS at, kind, actor, site_id, device_id, name, detail
          FROM event WHERE org_id = $1 AND ($2::bigint IS NULL OR device_id = $2)
          AND ($3::bigint IS NULL OR id < $3) AND kind <> ALL ($4)
+         -- Those about no site are not for people who only see some.
+         AND ($6::bigint[] IS NULL OR coalesce(site_id = ANY ($6), false))
          ORDER BY id DESC LIMIT $5",
     )
     .bind(access.org)
@@ -152,6 +170,7 @@ async fn list(
     .bind(page.before)
     .bind(hidden)
     .bind(PAGE as i64 + 1)
+    .bind(&sites)
     .fetch_all(&app.0.db)
     .await?;
     let more = rows.len() > PAGE;
@@ -167,7 +186,11 @@ async fn list(
         site_id: row.site_id,
         device_id: row.device_id,
         name: row.name,
-        detail: row.detail,
+        // That the site was connected with others.
+        detail: match sites.is_some() && row.kind == EventKind::SettingsSaved.as_str_name() {
+            true => String::new(),
+            false => row.detail,
+        },
     };
     Ok(Proto(Events {
         events: rows.into_iter().map(event).collect(),

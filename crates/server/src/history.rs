@@ -6,6 +6,7 @@
 
 use crate::auth::{Access, DeviceId};
 use crate::config::{diff, load_device, open_site};
+use crate::events::CAME;
 use crate::fleet::Start;
 use crate::fleet::{self, Change};
 use crate::http::{Body, Error, Proto, Result, missing, refuse};
@@ -18,6 +19,7 @@ use axum::http::StatusCode;
 use openwrt_mgmt_proto::policy;
 use openwrt_mgmt_proto::portal::{RestoreRequest, RevisionDetail};
 use openwrt_mgmt_proto::v1::{Apply, Option as UciOption, Package, Report, Section};
+use sqlx::AssertSqlSafe;
 use std::collections::BTreeMap;
 
 /// Its number, state and config, and what it replaced.
@@ -70,11 +72,36 @@ async fn step(app: &App, id: i64, number: i64, router: &Report) -> Result<Step> 
     })
 }
 
+/// The number of the first revision that someone may know. Those from before a router came
+/// to its site have the config of another one.
+pub async fn first_known(app: &App, access: &Access, id: i64) -> Result<i64> {
+    if access.sites().is_none() {
+        return Ok(0);
+    }
+    let last: Option<i64> = sqlx::query_scalar(AssertSqlSafe(format!(
+        "SELECT max(number) FROM revision JOIN device ON device.id = device_id
+         WHERE device_id = $1 AND created_at <= {CAME}"
+    )))
+    .bind(id)
+    .fetch_one(&app.0.db)
+    .await?;
+    Ok(last.map_or(0, |number| number + 1))
+}
+
+async fn check_known(app: &App, access: &Access, id: i64, number: i64) -> Result<()> {
+    match number >= first_known(app, access, id).await? {
+        true => Ok(()),
+        false => Err(missing("revision")),
+    }
+}
+
 pub async fn show(
     State(app): State<App>,
+    Extension(access): Extension<Access>,
     DeviceId(id): DeviceId,
     Path((_, number)): Path<(i64, i64)>,
 ) -> Result<Proto<RevisionDetail>> {
+    check_known(&app, &access, id, number).await?;
     let device = load_device(&app, id).await?;
     let site = open_site(&app, device.site).await?;
     let step = step(&app, id, number, &device.report).await?;
@@ -101,7 +128,9 @@ pub async fn restore(
     Path((_, number)): Path<(i64, i64)>,
     Body(request): Body<RestoreRequest>,
 ) -> Result<StatusCode> {
+    check_known(&app, &access, id, number).await?;
     rollout::check_decided(&app, access.org, &[id]).await?;
+    rollout::check_own(&app, &access, &[id]).await?;
     let change = change_to(&app, id, number, request.overwrite).await?;
     fleet::roll_out(&app, vec![change], &access.actor.name, None, Start::Now)
         .await

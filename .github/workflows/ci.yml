@@ -104,7 +104,8 @@ jobs:
           image=ghcr.io/$GITHUB_REPOSITORY:${release#v}
           docker pull --quiet "$image"
           mise run previous -- docker run --rm --init --network host -e DATABASE_URL -e PUBLIC_URL \
-            -e ADMIN_PASSWORD -e ENCRYPTION_KEY -e LISTEN "$image"
+            -e ADMIN_PASSWORD -e ENCRYPTION_KEY -e LISTEN \
+            -e GOOGLE_CLIENT_ID -e GOOGLE_CLIENT_SECRET -e ADMIN_EMAILS "$image"
         timeout-minutes: 20
         env:
           GITHUB_TOKEN: ${{ github.token }}

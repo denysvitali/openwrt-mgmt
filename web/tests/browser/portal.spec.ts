@@ -1,3 +1,4 @@
+import { Role } from "../../gen/openwrt_mgmt/portal/v1/portal_pb";
 import { expect, test } from "./fixture";
 
 const PAGES = [
@@ -311,4 +312,63 @@ test("better channels are saved for the radios that were chosen", async ({
   expect(server.detail.settings?.radios).toMatchObject([
     { name: "radio0", channel: "11" },
   ]);
+});
+
+test("a person only gets access to one site", async ({ page, server }) => {
+  await page.goto("/#settings");
+  await page.getByRole("button", { name: "Allow someone" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel("Email address").fill("ann@example.com");
+  await dialog.getByRole("radio", { name: "Only some sites" }).check();
+  await dialog.getByRole("button", { name: "Allow" }).click();
+  await expect(dialog).toContainText("at least one site");
+  await dialog.getByLabel("Role at Warehouse").selectOption("Editor");
+  await dialog.getByRole("button", { name: "Allow" }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(server.members[0]).toMatchObject({
+    role: Role.UNSPECIFIED,
+    sites: [{ siteId: 2n, role: Role.EDITOR }],
+  });
+
+  // And back to all of them.
+  await page.getByRole("button", { name: "ann@example.com" }).click();
+  await expect(dialog.getByLabel("Role at Warehouse")).toHaveValue(
+    String(Role.EDITOR),
+  );
+  await dialog.getByRole("radio", { name: "Viewer" }).check();
+  await dialog.getByRole("button", { name: "Save" }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(server.members[0]).toMatchObject({ role: Role.VIEWER, sites: [] });
+});
+
+test("someone with some sites only sees what they can use", async ({
+  page,
+  server,
+}) => {
+  server.role = Role.UNSPECIFIED;
+  server.roles = [
+    { siteId: 1n, role: Role.VIEWER },
+    { siteId: 2n, role: Role.EDITOR },
+  ];
+  await page.goto("/#sites");
+  const visible = (name: string) => page.getByRole("button", { name });
+  await expect(visible("Add router to Warehouse")).toBeVisible();
+  await expect(visible("Add router to Office")).toHaveCount(0);
+  for (const name of ["Add site", "Connect sites", "Add blueprint"])
+    await expect(visible(name)).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "Settings" })).toHaveCount(0);
+  await page.goto("/#sites/1/wifi");
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Office");
+  await expect(page.getByText("No Wi-Fi yet")).toBeVisible();
+  await expect(visible("Add Wi-Fi")).toBeHidden();
+  await page.goto("/#sites/2/wifi");
+  await expect(visible("Add Wi-Fi").first()).toBeVisible();
+  await page.goto("/#sites/2/settings");
+  await visible("Edit site").click();
+  await expect(page.getByRole("dialog")).toContainText("Country");
+  await expect(visible("Remove site")).toHaveCount(0);
+  await page.goto("/#clients");
+  await visible("printer").click();
+  await expect(page.getByRole("dialog")).toContainText("02:00:00:aa:bb:02");
+  await expect(visible("Pause or block")).toHaveCount(0);
 });

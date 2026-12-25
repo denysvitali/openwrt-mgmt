@@ -708,12 +708,16 @@ async fn remove(
 }
 
 /// What applying would change on all routers of all its sites.
-async fn preview(State(app): State<App>, BlueprintId(id): BlueprintId) -> Result<Proto<Preview>> {
+async fn preview(
+    State(app): State<App>,
+    Extension(access): Extension<Access>,
+    BlueprintId(id): BlueprintId,
+) -> Result<Proto<Preview>> {
     let sites: Vec<i64> = sqlx::query_scalar("SELECT id FROM site WHERE blueprint_id = $1")
         .bind(id)
         .fetch_all(&app.0.db)
         .await?;
-    preview_of(&app, &sites).await
+    preview_of(&app, &access, &sites).await
 }
 
 async fn join(

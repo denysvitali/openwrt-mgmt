@@ -42,6 +42,9 @@ const router = (id: bigint, hostname: string, more = {}): Device => ({
 const start = () => ({
   loggedIn: true,
   role: P.Role.ADMIN,
+  /** Set for someone who may only see these. */
+  roles: [] as MessageInitShape<typeof P.SiteRoleSchema>[],
+  members: [] as MessageInitShape<typeof P.MemberSchema>[],
   sites: [
     { id: 1n, name: "Office" },
     { id: 2n, name: "Warehouse" },
@@ -145,7 +148,7 @@ export async function serve(page: Page): Promise<State> {
         method: P.LoginMethod.PASSWORD,
         user: state.loggedIn ? "admin" : "",
         orgs: state.loggedIn
-          ? [{ id: 1n, name: "Home", role: state.role }]
+          ? [{ id: 1n, name: "Home", role: state.role, sites: state.roles }]
           : [],
       });
     if (on("POST", /^login$/)) {
@@ -305,7 +308,13 @@ export async function serve(page: Page): Promise<State> {
         ],
       });
     if (on("GET", /^tokens$/)) return answer(P.TokensSchema, {});
-    if (on("GET", /^members$/)) return answer(P.MembersSchema, {});
+    if (on("GET", /^members$/))
+      return answer(P.MembersSchema, { members: state.members });
+    if (on("PUT", /^members$/)) {
+      const saved = fromBinary(P.SaveMemberRequestSchema, body);
+      state.members = [{ id: 5n, ...saved, $typeName: undefined }];
+      return done();
+    }
     if (on("GET", /^keys$/)) return answer(P.ApiKeysSchema, {});
     if (on("GET", /^webhook$/)) return answer(P.WebhookSchema, {});
     // A test that needs more has to add it here.

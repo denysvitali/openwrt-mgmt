@@ -7,7 +7,7 @@
 use crate::auth::{cookie, hash, set_cookie, start_session};
 use crate::events::{self, About};
 use crate::http::Result;
-use crate::{App, hex, random};
+use crate::{App, hex, orgs, random};
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, header};
 use axum::response::{AppendHeaders, IntoResponse, Redirect, Response};
@@ -457,11 +457,13 @@ async fn find_account(app: &App, person: &Person) -> Result<Option<i64>> {
     .bind(&name)
     .fetch_one(&mut *tx)
     .await?;
-    let has_org: bool =
-        sqlx::query_scalar("SELECT EXISTS (SELECT FROM member WHERE account_id = $1)")
-            .bind(account)
-            .fetch_one(&mut *tx)
-            .await?;
+    let has_org: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT FROM member WHERE account_id = $1)
+             OR EXISTS (SELECT FROM site_member WHERE account_id = $1)",
+    )
+    .bind(account)
+    .fetch_one(&mut *tx)
+    .await?;
     if !has_org && !operator {
         let kind = match app.0.sign_ups {
             true => EventKind::OrgAdded,
@@ -486,15 +488,16 @@ async fn find_account(app: &App, person: &Person) -> Result<Option<i64>> {
             .await?
         } else {
             // They are here because of the invitation, so there is no need to ask.
-            sqlx::query_scalar(
-                "WITH used AS (DELETE FROM invitation WHERE email = $2 RETURNING org_id, role)
-                 INSERT INTO member (org_id, account_id, role) SELECT org_id, $1, role FROM used
-                 RETURNING org_id",
-            )
-            .bind(account)
-            .bind(&email)
-            .fetch_all(&mut *tx)
-            .await?
+            let query = "SELECT id FROM invitation WHERE email = $1 ORDER BY id";
+            let invitations: Vec<i64> = sqlx::query_scalar(query)
+                .bind(&email)
+                .fetch_all(&mut *tx)
+                .await?;
+            let mut joined = Vec::new();
+            for id in invitations {
+                joined.extend(orgs::join(&mut tx, id, account).await?);
+            }
+            joined
         };
         if joined.is_empty() {
             return Ok(None);

@@ -822,8 +822,15 @@ export const NoMatches = ({ what }: { what: string }) => (
   </Card>
 );
 
-/** Whether the user may change things. The server checks it too. */
+/** Whether the user may change what the page is about. The server checks it too. */
 export const CanEdit = createContext(false);
+
+/** For lists, which can be about sites with another role each. */
+export const Access = createContext({
+  /** Knows the whole organization, and not only some of its sites. */
+  whole: false,
+  mayEdit: (_site: bigint): boolean => false,
+});
 
 /** A colored dot and what it means. */
 export const Status = ({

@@ -1,6 +1,7 @@
 import {
   Button,
   Checkbox,
+  Group,
   NativeSelect,
   Radio,
   Stack,
@@ -17,6 +18,7 @@ import {
   type Membership,
   Role,
   type Session,
+  type Site,
 } from "../gen/openwrt_mgmt/portal/v1/portal_pb";
 import type { Act } from "./App";
 import * as api from "./api";
@@ -41,6 +43,13 @@ const ROLES = [
   [Role.EDITOR, "Editor", "Can also change sites and routers"],
   [Role.ADMIN, "Admin", "Can also decide who has access"],
 ] as const;
+const PER_SITE = [
+  Role.UNSPECIFIED,
+  "Only some sites",
+  "Does not get to know about any others",
+] as const;
+/** With more sites than this, there is a search. */
+const MANY = 8;
 const EXPIRY = [
   { value: "90", label: "In 90 days" },
   { value: "365", label: "In a year" },
@@ -48,6 +57,18 @@ const EXPIRY = [
 ];
 
 const roleName = (role: Role) => ROLES.find(([r]) => r === role)?.[1];
+
+/** What someone may do, in the whole organization or at some sites. */
+function roleOf({ role, sites }: Member | Invitation, all: Site[]) {
+  if (sites.length === 0) return roleName(role);
+  if (sites.length > 2) return `${sites.length} sites`;
+  return sites
+    .map((s) => {
+      const name = all.find((site) => site.id === s.siteId)?.name;
+      return `${roleName(s.role)} of ${name ?? "a new site"}`;
+    })
+    .join(", ");
+}
 
 type Editing =
   | { kind: "invite" }
@@ -61,11 +82,13 @@ type Editing =
 export function Settings({
   session,
   org,
+  sites,
   act,
   onOrgsChanged,
 }: {
   session: Session;
   org: Membership;
+  sites: Site[];
   act: Act;
   onOrgsChanged: () => void;
 }) {
@@ -92,7 +115,7 @@ export function Settings({
       id: member.id,
       invited: false,
       name: member.email || member.name,
-      role: member.role,
+      role: roleOf(member, sites),
       seen: member.lastLogin === undefined ? "Never" : day(member.lastLogin),
       edit: { kind: "member", member } as Editing,
     })),
@@ -100,7 +123,7 @@ export function Settings({
       id: invitation.id,
       invited: true,
       name: invitation.email,
-      role: invitation.role,
+      role: roleOf(invitation, sites),
       seen: <Status color="gray">Has not joined yet</Status>,
       edit: { kind: "withdraw", invitation } as Editing,
     })),
@@ -129,7 +152,7 @@ export function Settings({
           title="Person"
           name={(p) => p.name}
           columns={[
-            { title: "Role", plain: true, cell: (p) => roleName(p.role) },
+            { title: "Role", plain: true, cell: (p) => p.role },
             { title: "Last login", cell: (p) => p.seen },
           ]}
           onOpen={(p) => () => setEditing(p.edit)}
@@ -197,11 +220,17 @@ export function Settings({
       )}
 
       {editing?.kind === "invite" && (
-        <MemberForm act={act} onClose={close} onSaved={saved(members.reload)} />
+        <MemberForm
+          sites={sites}
+          act={act}
+          onClose={close}
+          onSaved={saved(members.reload)}
+        />
       )}
       {editing?.kind === "member" && (
         <MemberForm
           member={editing.member}
+          sites={sites}
           keys={(keys.data?.keys ?? []).filter(
             (k) => k.member === editing.member.id,
           )}
@@ -266,7 +295,7 @@ function RoleField({
   onChange,
 }: {
   role: Role;
-  roles: readonly (typeof ROLES)[number][];
+  roles: readonly (typeof ROLES | readonly [typeof PER_SITE])[number][];
   onChange: (role: Role) => void;
 }) {
   return (
@@ -289,14 +318,68 @@ function RoleField({
   );
 }
 
+/** What someone may do at each site. */
+function SiteRoles({
+  sites,
+  roles,
+  onChange,
+}: {
+  sites: Site[];
+  roles: Map<bigint, Role>;
+  onChange: (roles: Map<bigint, Role>) => void;
+}) {
+  const [search, setSearch] = useState("");
+  const shown = sites.filter((s) =>
+    s.name.toLowerCase().includes(search.trim().toLowerCase()),
+  );
+  return (
+    <Stack gap="xs" role="group" aria-label="Sites">
+      {sites.length > MANY && (
+        <TextInput
+          type="search"
+          aria-label="Search sites"
+          placeholder="Search sites"
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+        />
+      )}
+      {shown.map(({ id, name }) => (
+        <Group key={id} justify="space-between" wrap="nowrap">
+          <Text size="sm" truncate>
+            {name}
+          </Text>
+          <NativeSelect
+            aria-label={`Role at ${name}`}
+            w={130}
+            style={{ flexShrink: 0 }}
+            value={String(roles.get(id) ?? Role.UNSPECIFIED)}
+            onChange={(e) =>
+              onChange(new Map(roles).set(id, Number(e.target.value)))
+            }
+            data={[
+              { value: String(Role.UNSPECIFIED), label: "No access" },
+              ...ROLES.slice(0, 2).map(([value, label]) => ({
+                value: String(value),
+                label,
+              })),
+            ]}
+          />
+        </Group>
+      ))}
+    </Stack>
+  );
+}
+
 function MemberForm({
   member,
+  sites,
   keys = [],
   act,
   onClose,
   onSaved,
 }: {
   member?: Member;
+  sites: Site[];
   /** Those they created. */
   keys?: ApiKey[];
   act: Act;
@@ -305,13 +388,30 @@ function MemberForm({
 }) {
   const [email, setEmail] = useState(member?.email ?? "");
   const [role, setRole] = useState(member?.role ?? Role.EDITOR);
+  const [atSites, setAtSites] = useState(
+    () => new Map(member?.sites.map((s) => [s.siteId, s.role])),
+  );
   const [removeKeys, setRemoveKeys] = useState(false);
+  const perSite = role === Role.UNSPECIFIED;
+  const save = async () => {
+    const chosen = [...atSites]
+      .map(([siteId, role]) => ({ siteId, role }))
+      .filter((s) => s.role !== Role.UNSPECIFIED);
+    if (perSite && chosen.length === 0)
+      throw new Error("Choose a role for at least one site");
+    await api.saveMember({
+      email,
+      role,
+      sites: perSite ? chosen : [],
+      removeKeys: perSite && removeKeys,
+    });
+  };
   return (
     <FormDialog
       title={member ? member.email || member.name : "Allow someone"}
       save={member ? "Save" : "Allow"}
       act={act}
-      action={() => api.saveMember(email, role)}
+      action={save}
       onClose={onClose}
       onSaved={onSaved}
       remove={
@@ -328,11 +428,22 @@ function MemberForm({
           onChange={(e) => setEmail(e.target.value)}
         />
       )}
-      <RoleField role={role} roles={ROLES} onChange={setRole} />
+      <RoleField
+        role={role}
+        roles={sites.length > 0 ? [...ROLES, PER_SITE] : ROLES}
+        onChange={setRole}
+      />
+      {perSite && (
+        <SiteRoles sites={sites} roles={atSites} onChange={setAtSites} />
+      )}
       {keys.length > 0 && (
         <Checkbox
-          label="If I remove them, also remove the API keys they created"
-          description={`Otherwise, these keep working: ${keys.map((k) => k.name).join(", ")}`}
+          label={
+            perSite
+              ? "Also remove the API keys they created"
+              : "If I remove them, also remove the API keys they created"
+          }
+          description={`Otherwise, these keep working${perSite ? " for the whole organization" : ""}: ${keys.map((k) => k.name).join(", ")}`}
           checked={removeKeys}
           onChange={(e) => setRemoveKeys(e.target.checked)}
         />

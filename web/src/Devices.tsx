@@ -18,7 +18,7 @@ import {
   IconPlus,
   IconRouter,
 } from "@tabler/icons-react";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useContext, useState } from "react";
 import {
   AgentUpdate,
   ConfigState,
@@ -36,6 +36,7 @@ import { ago, bitRate, percent } from "./format";
 import { OpenwrtBadge } from "./Openwrt";
 import { ConfigBadge, needsReview } from "./Review";
 import {
+  Access,
   DownUp,
   ErrorNotice,
   type Filter,
@@ -98,6 +99,7 @@ export function Devices({
   const pending = devices.filter((d) => !d.approved);
   const approved = devices.filter((d) => d.approved);
   const site = sites.find((s) => String(s.id) === siteId);
+  const { mayEdit } = useContext(Access);
   const found = approved.filter(
     (d) => (!site || d.siteId === site.id) && matches(d, search),
   );
@@ -148,13 +150,15 @@ export function Devices({
                 cell: (d) => <Key id={`key-${d.id}`} value={d.fingerprint} />,
               },
             ]}
-            actions={(d) => (
-              <Decide
-                device={d}
-                act={act}
-                onReject={() => setRejecting(d.id)}
-              />
-            )}
+            actions={(d) =>
+              mayEdit(d.siteId) && (
+                <Decide
+                  device={d}
+                  act={act}
+                  onReject={() => setRejecting(d.id)}
+                />
+              )
+            }
           />
         </Section>
       )}

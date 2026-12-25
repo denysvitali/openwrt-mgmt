@@ -14,7 +14,7 @@ import {
   IconGitCompare,
   IconHistory,
 } from "@tabler/icons-react";
-import { useState } from "react";
+import { useContext, useState } from "react";
 import {
   ConfigState,
   type Device,
@@ -24,7 +24,7 @@ import type { Act } from "./App";
 import { News } from "./announce";
 import * as api from "./api";
 import { dateTime, duration } from "./format";
-import { ErrorNotice, nameOf, useAction } from "./ui";
+import { Access, ErrorNotice, nameOf, useAction } from "./ui";
 
 const routers = (count: number) =>
   `${count} ${count === 1 ? "router" : "routers"}`;
@@ -154,6 +154,7 @@ export function Undecided({
   act: Act;
 }) {
   const { busy, error, run } = useAction();
+  const { whole } = useContext(Access);
   const { rollout } = device;
   if (!rollout) return null;
   const { state, revision, secondsLeft, problem } = rollout;
@@ -221,7 +222,7 @@ export function Undecided({
             Open history
           </Button>
         )}
-        {!stuck && !undoing && (
+        {!stuck && !undoing && (whole || first) && (
           <Group gap="xs" className="edits">
             <Button
               variant="default"
@@ -259,12 +260,17 @@ function Planned({
   act: Act;
 }) {
   const { busy, error, run } = useAction();
+  const { whole } = useContext(Access);
   const { rollout } = device;
   if (!rollout) return null;
   const { first, revision, startsAt, inWindow } = rollout;
+  // It is 0 for someone who may not know that one.
   const all = devices.filter(
     (d) =>
-      d.rollout?.state === RolloutState.PLANNED && d.rollout.first === first,
+      d.id === device.id ||
+      (first !== 0n &&
+        d.rollout?.state === RolloutState.PLANNED &&
+        d.rollout.first === first),
   );
   const now = startsAt !== undefined && Number(startsAt) * 1000 <= Date.now();
   const when =
@@ -301,14 +307,16 @@ function Planned({
           >
             Cancel
           </Button>
-          <Button
-            loading={busy}
-            onClick={() =>
-              run(() => act(() => api.decide(device.id, revision, "start")))
-            }
-          >
-            Start now
-          </Button>
+          {(whole || first !== 0n) && (
+            <Button
+              loading={busy}
+              onClick={() =>
+                run(() => act(() => api.decide(device.id, revision, "start")))
+              }
+            >
+              Start now
+            </Button>
+          )}
         </Group>
       </Group>
       {error && <ErrorNotice>{error}</ErrorNotice>}

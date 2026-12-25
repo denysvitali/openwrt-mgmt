@@ -139,7 +139,7 @@ async fn of_org(
     Extension(access): Extension<Access>,
     Path(hours): Path<i64>,
 ) -> Result<Proto<Outages>> {
-    list(&app, access.org, None, None, hours).await
+    list(&app, access.org, access.sites(), None, hours).await
 }
 
 async fn of_site(
@@ -148,7 +148,7 @@ async fn of_site(
     SiteId(id): SiteId,
     Path((_, hours)): Path<(i64, i64)>,
 ) -> Result<Proto<Outages>> {
-    list(&app, access.org, Some(id), None, hours).await
+    list(&app, access.org, Some(vec![id]), None, hours).await
 }
 
 async fn of_device(
@@ -163,7 +163,7 @@ async fn of_device(
 async fn list(
     app: &App,
     org: i64,
-    site: Option<i64>,
+    sites: Option<Vec<i64>>,
     device: Option<i64>,
     hours: i64,
 ) -> Result<Proto<Outages>> {
@@ -172,13 +172,13 @@ async fn list(
         "SELECT device_id, extract(epoch FROM started_at)::bigint,
              extract(epoch FROM ended_at)::bigint, cause
          FROM outage JOIN device ON device.id = device_id
-         WHERE outage.org_id = $1 AND ($2::bigint IS NULL OR site_id = $2)
+         WHERE outage.org_id = $1 AND ($2::bigint[] IS NULL OR site_id = ANY ($2))
          AND ($3::bigint IS NULL OR device_id = $3)
          AND coalesce(ended_at, now()) > now() - make_interval(hours => $4::int)
          ORDER BY started_at DESC, outage.id DESC LIMIT $5",
     )
     .bind(org)
-    .bind(site)
+    .bind(&sites)
     .bind(device)
     .bind(hours)
     .bind(MAX_LISTED)
@@ -194,12 +194,12 @@ async fn list(
              (SELECT min(started_at) FROM server_run)) AS since) start
          LEFT JOIN outage ON device_id = device.id AND cause <> 'server'
              AND coalesce(ended_at, now()) > since
-         WHERE approved AND device.org_id = $1 AND ($2::bigint IS NULL OR site_id = $2)
+         WHERE approved AND device.org_id = $1 AND ($2::bigint[] IS NULL OR site_id = ANY ($2))
          AND ($3::bigint IS NULL OR device.id = $3)
          GROUP BY device.id, since ORDER BY device.id",
     )
     .bind(org)
-    .bind(site)
+    .bind(&sites)
     .bind(device)
     .bind(hours)
     .fetch_all(&app.0.db)

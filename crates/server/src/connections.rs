@@ -398,15 +398,21 @@ fn check(router: &Router) -> Text<Vec<(String, String)>> {
 }
 
 /// What the review says about overlaps that came later, by router.
-pub async fn overlaps(app: &App, site: i64) -> Result<HashMap<i64, Vec<String>>> {
-    let org: i64 = sqlx::query_scalar("SELECT org_id FROM site WHERE id = $1")
-        .bind(site)
-        .fetch_optional(&app.0.db)
-        .await?
-        .ok_or_else(|| missing("site"))?;
+pub async fn overlaps(app: &App, access: &Access) -> Result<HashMap<i64, Vec<String>>> {
     let mut found: HashMap<i64, Vec<String>> = HashMap::new();
-    for (a, b, text) in Fleet::load(app, org).await?.overlaps() {
-        let text = format!("{text} Devices there may lose their router.");
+    let fleet = Fleet::load(app, access.org).await?;
+    // Machines that the server does not know may be anywhere, so they are not named either.
+    let sees = |id: i64| {
+        let router = fleet.routers.iter().find(|r| r.id() == id);
+        router.is_some_and(|r| access.sees(r.known.device.site_id))
+    };
+    for (a, b, text) in fleet.overlaps() {
+        let text = match access.sites().is_none() || a != b && sees(a) && sees(b) {
+            true => format!("{text} Devices there may lose their router."),
+            false => "A network of this router overlaps with another one in the tailnet. Its \
+                      devices may lose their router. Ask an admin of the organization."
+                .into(),
+        };
         for id in BTreeSet::from([a, b]) {
             found.entry(id).or_default().push(text.clone());
         }
@@ -706,7 +712,7 @@ async fn preview(
         .filter(|p| p.device.approved && p.settings.tailscale != p.current.tailscale)
         .map(|p| p.device.site_id)
         .collect();
-    preview_of(&app, &sites.into_iter().collect::<Vec<_>>()).await
+    preview_of(&app, &access, &sites.into_iter().collect::<Vec<_>>()).await
 }
 
 #[cfg(test)]
@@ -950,11 +956,21 @@ mod tests {
         org.says(2, report("192.168.1.1/24", 0, vec![], &[])).await;
         assert!(org.sites().await[0].problem.contains("overlaps"));
         let sites: Vec<i64> = org.places.iter().map(|p| p.0).collect();
-        let preview = preview_of(&org.app, &sites).await.ok().unwrap().0;
+        let preview = preview_of(&org.app, &Access::for_tests(org.id), &sites)
+            .await
+            .ok()
+            .unwrap()
+            .0;
         let warned = |p: &&openwrt_mgmt_proto::portal::PlannedChange| {
             p.warnings.iter().any(|w| w.contains("overlaps"))
         };
         assert_eq!(preview.changes.iter().filter(warned).count(), 2);
+        // Someone who only knows one of them learns that much, but not where.
+        let limited = Access::for_tests_at(org.id, sites[0]);
+        let preview = preview_of(&org.app, &limited, &sites[..1]).await;
+        let preview = preview.ok().unwrap().0;
+        assert_eq!(preview.changes.iter().filter(warned).count(), 1);
+        assert!(!format!("{preview:?}").contains("Shop"));
         // It must still be possible to get out of it.
         org.connect(&[(0, &[])]).await.unwrap();
     }

@@ -432,14 +432,13 @@ export const logout = (everywhere = false) =>
 export const members = async () =>
   read(MembersSchema, await send("GET", "members"));
 
-export const saveMember = (email: string, role: Role) =>
+export const saveMember = (
+  request: MessageInitShape<typeof SaveMemberRequestSchema>,
+) =>
   send(
     "PUT",
     "members",
-    toBinary(
-      SaveMemberRequestSchema,
-      create(SaveMemberRequestSchema, { email, role }),
-    ),
+    toBinary(SaveMemberRequestSchema, create(SaveMemberRequestSchema, request)),
   );
 
 export const removeMember = (id: bigint, removeKeys: boolean) =>

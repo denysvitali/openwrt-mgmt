@@ -21,7 +21,7 @@ use openwrt_mgmt_proto::portal::{
     AddSiteRequest, AgentUpdate, ArchivedDevice, Blueprint, Device, EventKind, Overview, Site,
 };
 use ring::digest;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
 /// Of one org. Far more than anyone needs, but tenants share a server.
@@ -175,16 +175,22 @@ async fn overview(
     State(app): State<App>,
     Extension(access): Extension<Access>,
 ) -> Result<Proto<Overview>> {
+    // What is about all of the org below has to be looked up by the routers and sites in here.
+    let only = access.sites();
     let mut windows = window::of_org(&app.0.db, access.org).await?;
     let sites: Vec<(i64, String, bool, bool, Option<i64>)> = sqlx::query_as(
-        "SELECT id, name, auto_update, rolling_updates, blueprint_id FROM site WHERE org_id = $1 ORDER BY name",
+        "SELECT id, name, auto_update, rolling_updates, blueprint_id FROM site WHERE org_id = $1
+         AND ($2::bigint[] IS NULL OR id = ANY ($2)) ORDER BY name",
     )
     .bind(access.org)
+    .bind(&only)
     .fetch_all(&app.0.db)
     .await?;
     let blueprints: Vec<(i64, String)> =
-        sqlx::query_as("SELECT id, name FROM blueprint WHERE org_id = $1 ORDER BY name")
+        // They are about several sites.
+        sqlx::query_as("SELECT id, name FROM blueprint WHERE org_id = $1 AND NOT $2 ORDER BY name")
             .bind(access.org)
+            .bind(only.is_some())
             .fetch_all(&app.0.db)
             .await?;
     let devices: Vec<DeviceRow> = sqlx::query_as(
@@ -194,26 +200,38 @@ async fn overview(
          extract(epoch FROM now() - last_seen)::bigint AS silent_secs
          FROM device JOIN site ON site.id = device.site_id
          WHERE device.org_id = $1 AND archived_at IS NULL
+         AND ($2::bigint[] IS NULL OR site_id = ANY ($2))
          ORDER BY approved, site.name, hostname, device.id",
     )
     .bind(access.org)
+    .bind(&only)
     .fetch_all(&app.0.db)
     .await?;
     let archived: Vec<ArchivedRow> = sqlx::query_as(
         "SELECT id, site_id, hostname, model, replaced_by,
          extract(epoch FROM archived_at)::bigint AS archived_at
-         FROM device WHERE org_id = $1 AND archived_at IS NOT NULL ORDER BY device.archived_at DESC",
+         FROM device WHERE org_id = $1 AND archived_at IS NOT NULL
+         AND ($2::bigint[] IS NULL OR site_id = ANY ($2)) ORDER BY device.archived_at DESC",
     )
     .bind(access.org)
+    .bind(&only)
     .fetch_all(&app.0.db)
     .await?;
+    // Another one may be in a site that they do not know.
+    let is_known = {
+        let known: HashSet<i64> = devices.iter().map(|d| d.id).collect();
+        let known = known.into_iter().chain(archived.iter().map(|d| d.id));
+        let known: HashSet<i64> = known.collect();
+        let all = only.is_none();
+        move |id: i64| all || known.contains(&id)
+    };
     let archived = archived.into_iter().map(|row| ArchivedDevice {
         id: row.id,
         site_id: row.site_id,
         hostname: row.hostname,
         model: row.model,
         archived_at: row.archived_at,
-        replaced_by: row.replaced_by,
+        replaced_by: row.replaced_by.filter(|id| is_known(*id)),
     });
     let sights = glance::of_org(&app, access.org).await?;
     let sights: HashMap<i64, &Glance> = (sights.iter())
@@ -241,7 +259,12 @@ async fn overview(
             summary: app.0.online.summary(row.id),
             access_point: glance.is_some_and(|g| g.access_point),
             returned_clients: returned.remove(&row.id),
-            rollout: rollouts.remove(&row.id),
+            rollout: rollouts.remove(&row.id).map(|mut rollout| {
+                if !is_known(rollout.first) {
+                    rollout.first = 0;
+                }
+                rollout
+            }),
             agent_update: update.state.into(),
             agent_update_message: update.error,
             agent_update_step: match update.state {
@@ -279,7 +302,7 @@ async fn overview(
                     name,
                     auto_update,
                     rolling_updates,
-                    blueprint_id: blueprint.unwrap_or_default(),
+                    blueprint_id: blueprint.filter(|_| only.is_none()).unwrap_or_default(),
                     window,
                     window_opens: window_opens.flatten(),
                 }
@@ -321,6 +344,7 @@ async fn remove(
     Extension(access): Extension<Access>,
     DeviceId(id): DeviceId,
 ) -> Result<StatusCode> {
+    rollout::check_own(&app, &access, &[id]).await?;
     let mut tx = app.0.db.begin().await?;
     let kind = EventKind::Removed;
     events::record(&mut tx, About::Device(id), kind, &access.actor.name, "").await?;

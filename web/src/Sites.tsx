@@ -1,6 +1,6 @@
 import { Button, Card, EmptyState, Group, TextInput } from "@mantine/core";
 import { IconMapPin, IconPlus, IconTemplate } from "@tabler/icons-react";
-import { useState } from "react";
+import { useContext, useState } from "react";
 import {
   type Blueprint,
   ConfigState,
@@ -14,7 +14,15 @@ import { Connections } from "./Connections";
 import { urgency } from "./Devices";
 import { bitRate } from "./format";
 import { needsReview } from "./Review";
-import { DownUp, FormDialog, Header, List, Section, Status } from "./ui";
+import {
+  Access,
+  DownUp,
+  FormDialog,
+  Header,
+  List,
+  Section,
+  Status,
+} from "./ui";
 
 export function Sites({
   sites,
@@ -30,6 +38,7 @@ export function Sites({
   onAddRouter: (site: Site) => void;
 }) {
   const [adding, setAdding] = useState<"site" | "blueprint">();
+  const { whole, mayEdit } = useContext(Access);
   const add = (
     <Button
       className="edits"
@@ -46,7 +55,7 @@ export function Sites({
         title="Sites"
         about="Places with routers that share their Wi-Fi and networks"
       >
-        {sites.length > 0 && add}
+        {whole && sites.length > 0 && add}
       </Header>
       {sites.length === 0 && (
         <Card>
@@ -120,24 +129,26 @@ export function Sites({
                   `${s.autoUpdate ? "Automatic" : "By hand"}${s.rollingUpdates ? ", rolling" : ""}`,
               },
             ]}
-            actions={(site) => (
-              <Button
-                className="edits"
-                variant="subtle"
-                size="compact-sm"
-                aria-label={`Add router to ${site.name}`}
-                onClick={() => onAddRouter(site)}
-              >
-                Add router
-              </Button>
-            )}
+            actions={(site) =>
+              mayEdit(site.id) && (
+                <Button
+                  className="edits"
+                  variant="subtle"
+                  size="compact-sm"
+                  aria-label={`Add router to ${site.name}`}
+                  onClick={() => onAddRouter(site)}
+                >
+                  Add router
+                </Button>
+              )
+            }
           />
         </Card>
       )}
-      {sites.length > 1 && (
+      {whole && sites.length > 1 && (
         <Connections sites={sites} devices={devices} act={act} />
       )}
-      {(sites.length > 1 || blueprints.length > 0) && (
+      {whole && (sites.length > 1 || blueprints.length > 0) && (
         <Section
           title="Blueprints"
           about="Wi-Fi and networks that several sites share. Change them once, and review all routers together."

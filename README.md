@@ -24,7 +24,7 @@ mise run tailscale x86_64   # the small Tailscale for routers without room for O
 mise run image              # build the server image and check that it starts, needs Docker
 mise run audit              # look for known holes in what we use, also done every week
 mise run fleet              # how much one server carries, with 500 simulated routers, needs Postgres like the tests
-mise run previous -- ...    # go from the previous server, run by this command, to this one and back, on an empty database
+mise run previous -- ...    # go from the previous server, run by this command, to this one and back, on an empty database, needs Docker
 mise run restore            # lose the database and restore a backup, needs Postgres and its tools or Docker
 mise run e2e                # OpenWrt in QEMU: upgrade the last release and OpenWrt, lose WAN, lose power, recover
 ```
@@ -77,6 +77,9 @@ each with an organization of their own.
 
 Organizations are separate: each has its own sites, routers, people and API keys. People can belong to several, as viewer,
 editor or admin.
+
+An admin can also let someone see only some sites, as viewer or editor of each. They do not get to know about any others. Adding, renaming and removing
+sites, blueprints and connections between sites still take access to the whole organization. API keys always work for all of it.
 
 ### Other providers
 
@@ -237,6 +240,7 @@ publishes. Set `hostname`, create the Secret named in
 
 If a new version causes trouble, run the one before it again, on the same database. Versions after 0.5.0 accept what a newer one has added there and
 say so in the log. They do not know its new settings though, and saving a site or router in the portal drops them. Routers keep their newer agent.
+People with access to only some sites cannot get in with 0.6.0 or older. If you remove someone there, invite them again later.
 
 ## Backup and restore
 

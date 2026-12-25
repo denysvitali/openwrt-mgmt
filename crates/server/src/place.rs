@@ -90,6 +90,7 @@ async fn check_replace(
     DeviceId(id): DeviceId,
     Path((_, old)): Path<(i64, i64)>,
 ) -> Result<Proto<NewPlace>> {
+    access.check_device(&app, old, false).await?;
     let takeover = plan_replace(&app, access.org, id, old).await?;
     Ok(Proto(takeover.place))
 }
@@ -100,6 +101,8 @@ async fn replace(
     DeviceId(id): DeviceId,
     Path((_, old)): Path<(i64, i64)>,
 ) -> Result<StatusCode> {
+    access.check_device(&app, old, true).await?;
+    rollout::check_own(&app, &access, &[id, old]).await?;
     replace_by(&app, access.org, &access.actor.name, id, old).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -207,6 +210,7 @@ async fn check_move(
     DeviceId(id): DeviceId,
     Path((_, site)): Path<(i64, i64)>,
 ) -> Result<Proto<NewPlace>> {
+    access.check(Some(site), false, "site")?;
     Ok(Proto(plan_move(&app, access.org, id, site).await?.1))
 }
 
@@ -216,6 +220,8 @@ async fn move_(
     DeviceId(id): DeviceId,
     Path((_, site)): Path<(i64, i64)>,
 ) -> Result<StatusCode> {
+    access.check(Some(site), true, "site")?;
+    rollout::check_own(&app, &access, &[id]).await?;
     move_to(&app, access.org, &access.actor.name, id, site).await?;
     Ok(StatusCode::NO_CONTENT)
 }

@@ -12,7 +12,7 @@ use crate::awaited::BACK_AFTER;
 use crate::device::Event;
 use crate::events::{self, About};
 use crate::fleet::Start;
-use crate::http::{Error, Result, refuse};
+use crate::http::{Error, Result, forbid, refuse};
 use crate::window::OPENS;
 use crate::{App, fleet, history};
 use axum::Extension;
@@ -29,6 +29,9 @@ const MAX_DAYS_AHEAD: i64 = 30;
 
 /// Someone has to look and press a button before that.
 pub const UNDO_MINUTES: RangeInclusive<u32> = 5..=24 * 60;
+
+const NOT_THEIRS: &str = "Someone with access to the whole organization applied the last change \
+    of this router, and has to decide about it";
 
 /// In place of a name, if a change goes back by itself.
 pub const NOBODY: &str = "Nobody kept it";
@@ -176,6 +179,53 @@ pub async fn check_decided(app: &App, org: i64, devices: &[i64]) -> Result<()> {
     Ok(())
 }
 
+/// Whether a change goes to routers that someone may not touch. Then it is not theirs to
+/// decide about.
+async fn check_reach(app: &App, access: &Access, device: i64, number: i64) -> Result<()> {
+    let wider: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT FROM revision mine JOIN revision other USING (rollout)
+             JOIN device ON device.id = other.device_id
+             WHERE mine.device_id = $1 AND mine.number = $2 AND site_id <> ALL ($3))",
+    )
+    .bind(device)
+    .bind(number)
+    .bind(editable(access))
+    .fetch_one(&app.0.db)
+    .await?;
+    if wider && access.sites().is_some() {
+        return Err(forbid(NOT_THEIRS));
+    }
+    Ok(())
+}
+
+/// Refuses to stop what routers elsewhere wait for: if the first router of a change gets
+/// another one, or none, the others do not get theirs.
+pub async fn check_own(app: &App, access: &Access, devices: &[i64]) -> Result<()> {
+    if access.sites().is_none() {
+        return Ok(());
+    }
+    let awaited: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT FROM revision mine JOIN revision other USING (rollout)
+             JOIN device ON device.id = other.device_id
+             WHERE mine.device_id = ANY ($1) AND mine.first AND site_id <> ALL ($2)
+             AND other.state IN ('planned', 'queued'))",
+    )
+    .bind(devices)
+    .bind(editable(access))
+    .fetch_one(&app.0.db)
+    .await?;
+    match awaited {
+        true => Err(forbid(NOT_THEIRS)),
+        false => Ok(()),
+    }
+}
+
+fn editable(access: &Access) -> Vec<i64> {
+    let mut sites = access.sites().unwrap_or_default();
+    sites.retain(|site| access.may_edit(*site));
+    sites
+}
+
 async fn remember(
     db: &mut PgConnection,
     device: i64,
@@ -200,6 +250,7 @@ pub async fn start(
     DeviceId(device): DeviceId,
     Path((_, number)): Place,
 ) -> Result<StatusCode> {
+    check_reach(&app, &access, device, number).await?;
     let mut tx = app.0.db.begin().await?;
     let rollout: Option<i64> = sqlx::query_scalar(
         "SELECT rollout FROM revision WHERE device_id = $1 AND number = $2 AND state = 'planned'",
@@ -244,6 +295,7 @@ pub async fn go_on(
     DeviceId(device): DeviceId,
     Path((_, number)): Place,
 ) -> Result<StatusCode> {
+    check_reach(&app, &access, device, number).await?;
     let mut tx = app.0.db.begin().await?;
     let rollout = sqlx::query_scalar(
         "UPDATE rollout SET held = false,
@@ -277,6 +329,7 @@ pub async fn keep(
     DeviceId(device): DeviceId,
     Path((_, number)): Place,
 ) -> Result<StatusCode> {
+    check_reach(&app, &access, device, number).await?;
     let mut tx = app.0.db.begin().await?;
     let rollout = sqlx::query_scalar(
         "UPDATE rollout SET held = false, undo_minutes = NULL, undo_at = NULL
@@ -309,6 +362,7 @@ pub async fn undo(
     DeviceId(device): DeviceId,
     Path((_, number)): Place,
 ) -> Result<StatusCode> {
+    check_reach(&app, &access, device, number).await?;
     let mut tx = app.0.db.begin().await?;
     let rollout = sqlx::query_scalar(
         "UPDATE rollout SET undone_by = coalesce(undone_by, $3)

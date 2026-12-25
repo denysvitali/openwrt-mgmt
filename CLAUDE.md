@@ -11,6 +11,7 @@ Design and phases: `docs/plan.md`. Keep it current when a decision changes. What
 - Site settings never touch a router's own networks, only an admin's edits to one router (`edits.rs`) do, option by option. Not every router has a `lan`: ask `own.rs`.
 - Rendered config must stay the same once applied, or every router shows changes forever. What it takes from the router's own config is stored with the revision (`render::replaced`), so that `history.rs` can bring it back.
 - Orgs must never reach each other. Handlers take `SiteId` and `DeviceId`, not raw ids, and lists filter by `org_id`. New routes go into the list in `crates/server/tests/accounts.rs`, and each change leaves an event (`events.rs`).
+- Some people only see some sites, and nothing may tell them about others. Routes are closed to them until they are in `FOR_SOME_SITES` (`auth.rs`), which says what to check first.
 - What routers send is untrusted: limit and clean it before storing it.
 - What the database makes the server do by itself later has to end after restoring a backup (`backup.rs`), as routers went on without it.
 - Migrations are append-only once released, and the last release must still work after them, so that one can go back to it. Add columns with a default, and remove or rename only what the last release does not use.

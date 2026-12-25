@@ -36,6 +36,11 @@ async fn traffic(
     SiteId(id): SiteId,
     Path((_, hours)): Path<(i64, i64)>,
 ) -> Result<Proto<Traffic>> {
+    let subject = telemetry::Subject::Client(id, "");
+    let hours = hours.clamp(1, 24);
+    let Some(hours) = telemetry::visible(&app, &access, subject, hours).await? else {
+        return Ok(Proto(Traffic::default()));
+    };
     let used = telemetry::traffic(&app, access.org, id, hours).await?;
     let clients = used.into_iter().map(|(mac, down, up)| ClientTraffic {
         mac,
@@ -78,11 +83,14 @@ async fn list(
     State(app): State<App>,
     Extension(access): Extension<Access>,
 ) -> Result<Proto<Clients>> {
-    let sites: Vec<(i64, Option<Vec<u8>>)> =
-        sqlx::query_as("SELECT id, settings FROM site WHERE org_id = $1")
-            .bind(access.org)
-            .fetch_all(&app.0.db)
-            .await?;
+    let sites: Vec<(i64, Option<Vec<u8>>)> = sqlx::query_as(
+        "SELECT id, settings FROM site WHERE org_id = $1
+            AND ($2::bigint[] IS NULL OR id = ANY ($2))",
+    )
+    .bind(access.org)
+    .bind(access.sites())
+    .fetch_all(&app.0.db)
+    .await?;
     let known = fleet::known(&app, Some(access.org)).await?;
     let (mut clients, mut links) = (Vec::new(), Vec::new());
     for (site, sealed) in sites {

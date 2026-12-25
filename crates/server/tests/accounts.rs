@@ -12,7 +12,7 @@ use http_body_util::BodyExt;
 use openwrt_mgmt_proto::Message;
 use openwrt_mgmt_proto::portal::{
     ConnectSitesRequest, Connections, EventKind, Events, Members, Overview, Role,
-    SaveMemberRequest, Session, Tokens, connect_sites_request,
+    SaveMemberRequest, Session, SiteRole, Tokens, connect_sites_request,
 };
 use openwrt_mgmt_server::{App, Config, MIGRATOR, Provider, router};
 use serde_json::{Value, json};
@@ -155,6 +155,7 @@ impl Server {
         let request = SaveMemberRequest {
             email: email.into(),
             role: role.into(),
+            ..Default::default()
         };
         let response = self.send(Method::PUT, "/api/members", who, org, request);
         response.await.status()
@@ -383,6 +384,635 @@ fn blueprint_things(blueprint: &str) -> Vec<(Method, String)> {
     ]
 }
 
+/// Everything that someone could change.
+async fn state(db: &PgPool) -> String {
+    sqlx::query_scalar(
+        "SELECT concat((SELECT string_agg(s::text, ';' ORDER BY id) FROM site s),
+             (SELECT string_agg(b::text, ';' ORDER BY id) FROM blueprint b),
+             (SELECT string_agg(d::text, ';' ORDER BY id) FROM device d),
+             (SELECT string_agg(r::text, ';' ORDER BY device_id, number) FROM revision r),
+             (SELECT string_agg(o::text, ';' ORDER BY id) FROM rollout o),
+             (SELECT string_agg(a::text, ';' ORDER BY device_id) FROM awaited_client a),
+             (SELECT string_agg(m::text, ';' ORDER BY account_id, org_id) FROM member m),
+             (SELECT string_agg(l::text, ';' ORDER BY account_id, site_id) FROM site_member l),
+             (SELECT string_agg(i::text, ';' ORDER BY id) FROM invitation i),
+             (SELECT string_agg(k::text, ';' ORDER BY id) FROM api_key k),
+             (SELECT string_agg(e::text, ';' ORDER BY id) FROM event e),
+             (SELECT count(*) FROM enrollment_token))",
+    )
+    .fetch_one(db)
+    .await
+    .unwrap()
+}
+
+/// Everything about the org as a whole, or about several sites at once.
+fn org_things() -> Vec<(Method, &'static str)> {
+    vec![
+        (Method::GET, "/api/metrics"),
+        (Method::POST, "/api/sites"),
+        (Method::POST, "/api/blueprints"),
+        (Method::GET, "/api/connections"),
+        (Method::PUT, "/api/connections"),
+        (Method::GET, "/api/connections/preview"),
+        (Method::GET, "/api/members"),
+        (Method::PUT, "/api/members"),
+        (Method::DELETE, "/api/members/1"),
+        (Method::DELETE, "/api/invitations/1"),
+        (Method::GET, "/api/keys"),
+        (Method::POST, "/api/keys"),
+        (Method::DELETE, "/api/keys/1"),
+        (Method::GET, "/api/webhook"),
+        (Method::PUT, "/api/webhook"),
+        (Method::DELETE, "/api/webhook"),
+        (Method::POST, "/api/webhook/test"),
+        (Method::POST, "/api/orgs"),
+        (Method::PUT, "/api/orgs/1"),
+        (Method::DELETE, "/api/orgs/1"),
+        (Method::GET, "/api/a-route-that-does-not-exist"),
+    ]
+}
+
+/// What takes a role for the whole org, although it is about one site.
+fn takes_org(method: &Method, path: &str) -> bool {
+    path.ends_with("/copy")
+        || path.ends_with("/blueprint")
+        || path.starts_with("/api/blueprints/")
+        || method == Method::DELETE
+            && path.starts_with("/api/sites/")
+            && path.matches('/').count() == 3
+}
+
+fn at(sites: &[(i64, Role)]) -> Vec<SiteRole> {
+    let role = |(site_id, role): &(i64, Role)| SiteRole {
+        site_id: *site_id,
+        role: (*role).into(),
+    };
+    sites.iter().map(role).collect()
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn people_with_some_sites_learn_nothing_about_others(db: PgPool) {
+    use openwrt_mgmt_proto::portal::{ApplyRequest, SaveSiteRequest, apply_request::Item};
+    use openwrt_mgmt_proto::v1::{Report, TailscalePeer, TailscaleStatus};
+
+    let server = Server::start(db.clone(), false).await;
+    let boss = server.log_in_as(BOSS, "1").await.unwrap();
+    let org = server.add_org("Ours").await;
+    // Everything elsewhere has "hidden" in its name.
+    let peer = TailscalePeer {
+        name: "hidden-peer".into(),
+        ..Default::default()
+    };
+    let inventory = Report {
+        tailscale: Some(TailscaleStatus {
+            peers: vec![peer],
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let add = "INSERT INTO site (org_id, name) VALUES ($1, $2) RETURNING id";
+    let router = "INSERT INTO device (org_id, site_id, public_key, approved, protocol_version,
+         hostname, inventory) VALUES ($1, $2, sha256(convert_to($3, 'UTF8')), true, 5, $3::text, $4) RETURNING id";
+    let mut added = Vec::new();
+    for name in ["edited", "viewed", "hidden"] {
+        let site: i64 = sqlx::query_scalar(add)
+            .bind(org)
+            .bind(name)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        let device: i64 = sqlx::query_scalar(router)
+            .bind(org)
+            .bind(site)
+            .bind(format!("{name}-router"))
+            .bind(inventory.encode_to_vec())
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        added.push((site, device));
+    }
+    let [(edited, ours), (viewed, seen), (hidden, theirs)] = added[..] else {
+        unreachable!()
+    };
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "INSERT INTO blueprint (org_id, name) VALUES ({org}, 'hidden-blueprint');
+         UPDATE site SET blueprint_id = (SELECT id FROM blueprint) WHERE org_id = {org};
+         INSERT INTO revision (org_id, device_id, number, rollout, first, overwrite, config)
+             SELECT org_id, id, 1, id, true, false, '' FROM device;
+         INSERT INTO enrollment_token (sha256, org_id, site_id, expires_at, name)
+             SELECT sha256(convert_to(name, 'UTF8')), org_id, id, now() + interval '1 day', name || '-token'
+             FROM site WHERE org_id = {org};
+         INSERT INTO outage (org_id, device_id, started_at) SELECT org_id, id, now() FROM device;
+         INSERT INTO event (org_id, site_id, device_id, name, kind, actor, detail)
+             SELECT org_id, site_id, id, hostname, 'EVENT_KIND_APPROVED', 'ann', '' FROM device
+             UNION ALL SELECT org_id, site_id, id, hostname, kind, 'ann', 'hidden' FROM device,
+                 unnest(ARRAY['EVENT_KIND_MOVED', 'EVENT_KIND_SETTINGS_COPIED',
+                     'EVENT_KIND_BLUEPRINT_JOINED', 'EVENT_KIND_BLUEPRINT_LEFT',
+                     'EVENT_KIND_BLUEPRINT_FOLLOWED', 'EVENT_KIND_SETTINGS_SAVED']) kind
+             UNION ALL SELECT id, NULL, NULL, '', 'EVENT_KIND_WEBHOOK_SAVED', 'hidden', '' FROM org;
+         -- It took the place of one that is here.
+         INSERT INTO device (org_id, site_id, public_key, approved, hostname, archived_at, replaced_by)
+             VALUES ({org}, {edited}, 'old', false, 'old-router', now(), {theirs})"
+    )))
+    .execute(&db)
+    .await
+    .unwrap();
+
+    let invite = SaveMemberRequest {
+        email: "ann@example.com".into(),
+        sites: at(&[(edited, Role::Editor), (viewed, Role::Viewer)]),
+        ..Default::default()
+    };
+    let invited = server.send(Method::PUT, "/api/members", &boss, org, invite);
+    assert_eq!(invited.await.status(), StatusCode::NO_CONTENT);
+    let ann = server.log_in_as("ann@example.com", "2").await.unwrap();
+    let membership = server.session(&ann).await.orgs.remove(0);
+    assert_eq!(membership.role(), Role::Unspecified);
+    let roles = at(&[(edited, Role::Editor), (viewed, Role::Viewer)]);
+    assert_eq!(membership.sites, roles);
+
+    let ask = async |method: &Method, path: &str| {
+        let response = server.send(method.clone(), path, &ann, org, ()).await;
+        let status = response.status();
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        (status, String::from_utf8_lossy(&body).into_owned())
+    };
+    let paths = |site: i64, device: i64| {
+        things(
+            &format!("/api/sites/{site}"),
+            &format!("/api/devices/{device}"),
+        )
+    };
+    let blueprint: i64 = sqlx::query_scalar("SELECT id FROM blueprint")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    let before = state(&db).await;
+    // Which the test below would find.
+    let path = format!("/api/devices/{ours}");
+    let whole = server.send(Method::GET, &path, &boss, org, ()).await;
+    let whole = whole.into_body().collect().await.unwrap().to_bytes();
+    assert!(String::from_utf8_lossy(&whole).contains("hidden-peer"));
+
+    // What is elsewhere is as if it was not there.
+    let nowhere = paths(999_999, 999_999);
+    for ((method, path), (_, missing)) in paths(hidden, theirs).iter().zip(&nowhere) {
+        let answer = ask(method, path).await;
+        let expected = match takes_org(method, path) {
+            true => StatusCode::FORBIDDEN,
+            false => StatusCode::NOT_FOUND,
+        };
+        assert_eq!(answer.0, expected, "{method} {path}");
+        assert_eq!(answer, ask(method, missing).await, "{method} {path}");
+    }
+    for id in [blueprint, 999_999] {
+        for (method, path) in blueprint_things(&format!("/api/blueprints/{id}")) {
+            assert_eq!(ask(&method, &path).await.0, StatusCode::FORBIDDEN, "{path}");
+        }
+    }
+    for (method, path) in org_things() {
+        let status = ask(&method, path).await.0;
+        let expected = match path.ends_with("not-exist") {
+            true => StatusCode::NOT_FOUND,
+            false => StatusCode::FORBIDDEN,
+        };
+        assert_eq!(status, expected, "{method} {path}");
+    }
+    // The other place of a move or a replacement, too.
+    for (method, path) in [
+        (Method::GET, format!("/api/devices/{ours}/move/")),
+        (Method::POST, format!("/api/devices/{ours}/move/")),
+        (Method::GET, format!("/api/devices/{ours}/replace/")),
+        (Method::POST, format!("/api/devices/{ours}/replace/")),
+    ] {
+        let target = if path.contains("move") {
+            hidden
+        } else {
+            theirs
+        };
+        let answer = ask(&method, &format!("{path}{target}")).await;
+        assert_eq!(answer.0, StatusCode::NOT_FOUND, "{method} {path}");
+        assert_eq!(answer, ask(&method, &format!("{path}999999")).await);
+    }
+
+    // Viewers of a site change nothing there, whatever they are elsewhere.
+    for (method, path) in paths(viewed, seen) {
+        let (status, body) = ask(&method, &path).await;
+        if method != Method::GET || takes_org(&method, &path) {
+            assert_eq!(status, StatusCode::FORBIDDEN, "{method} {path}");
+        } else {
+            assert_ne!(status, StatusCode::FORBIDDEN, "{method} {path}: {body}");
+        }
+    }
+    let to_viewed = format!("/api/devices/{ours}/move/{viewed}");
+    assert_eq!(
+        ask(&Method::POST, &to_viewed).await.0,
+        StatusCode::FORBIDDEN
+    );
+    let apply = async |device_id: i64| {
+        let item = Item {
+            device_id,
+            ..Default::default()
+        };
+        let request = ApplyRequest {
+            items: vec![item],
+            ..Default::default()
+        };
+        let response = server.send(Method::POST, "/api/apply", &ann, org, request);
+        let response = response.await;
+        let status = response.status();
+        (
+            status,
+            response.into_body().collect().await.unwrap().to_bytes(),
+        )
+    };
+    assert_eq!(apply(theirs).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(apply(theirs).await, apply(999_999).await);
+    let token = async |site: i64| -> i64 {
+        let query = "SELECT id FROM enrollment_token WHERE site_id = $1";
+        sqlx::query_scalar(query)
+            .bind(site)
+            .fetch_one(&db)
+            .await
+            .unwrap()
+    };
+    for (id, expected) in [
+        (token(hidden).await, StatusCode::NOT_FOUND),
+        (999_999, StatusCode::NOT_FOUND),
+        (token(viewed).await, StatusCode::FORBIDDEN),
+    ] {
+        let path = format!("/api/tokens/{id}");
+        assert_eq!(ask(&Method::DELETE, &path).await.0, expected);
+    }
+    // Neither whether a name is taken.
+    for name in ["hidden", "free"] {
+        let request = SaveSiteRequest {
+            name: name.into(),
+            ..Default::default()
+        };
+        let path = format!("/api/sites/{edited}");
+        let renamed = server.send(Method::PUT, &path, &ann, org, request).await;
+        assert_eq!(renamed.status(), StatusCode::BAD_REQUEST);
+        let why = renamed.into_body().collect().await.unwrap().to_bytes();
+        assert!(why.starts_with(b"Only people with access"), "{why:?}");
+    }
+    assert_eq!(state(&db).await, before);
+
+    // Nothing that they can read is about anything else.
+    let mut lists: Vec<(Method, String)> =
+        ["overview", "clients", "events", "outages/24", "tokens"]
+            .iter()
+            .map(|path| (Method::GET, format!("/api/{path}")))
+            .collect();
+    lists.extend(paths(edited, ours));
+    lists.extend(paths(viewed, seen));
+    for (method, path) in lists.iter().filter(|(m, _)| m == Method::GET) {
+        let (_, body) = ask(method, path).await;
+        assert!(!body.contains("hidden"), "{path}: {body:?}");
+    }
+    let get = async |path: &str| server.send(Method::GET, path, &ann, org, ()).await;
+    let overview: Overview = decode(get("/api/overview").await).await;
+    assert_eq!((overview.sites.len(), overview.devices.len()), (2, 2));
+    assert!(overview.blueprints.is_empty());
+    assert!(overview.sites.iter().all(|s| s.blueprint_id == 0));
+    assert_eq!(overview.archived[0].replaced_by, None);
+    let events: Events = decode(get("/api/events").await).await;
+    assert_eq!(events.events.len(), 4, "{events:?}");
+    let tokens: Tokens = decode(get("/api/tokens").await).await;
+    assert_eq!(tokens.tokens.len(), 2);
+    let outages: openwrt_mgmt_proto::portal::Outages = decode(get("/api/outages/24").await).await;
+    assert_eq!(outages.outages.len(), 2);
+    assert_eq!(outages.availability.len(), 2);
+
+    // A router brings what it was in another site, but not for them.
+    let moved = "UPDATE device SET site_id = $2 WHERE id = $1";
+    let moved = sqlx::query(moved).bind(theirs).bind(edited);
+    moved.execute(&db).await.unwrap();
+    let device = format!("/api/devices/{theirs}");
+    let detail = async |who: &str| -> openwrt_mgmt_proto::portal::DeviceDetail {
+        decode(server.send(Method::GET, &device, who, org, ()).await).await
+    };
+    assert_eq!(detail(&boss).await.revisions.len(), 1);
+    assert_eq!(detail(&ann).await.revisions.len(), 0);
+    for (method, path) in [
+        (Method::GET, format!("{device}/revisions/1")),
+        (Method::GET, format!("{device}/revisions/0")),
+        (Method::POST, format!("{device}/revisions/1/restore")),
+    ] {
+        assert_eq!(ask(&method, &path).await.0, StatusCode::NOT_FOUND, "{path}");
+    }
+    let past: Events = decode(get(&format!("{device}/events")).await).await;
+    assert!(past.events.is_empty());
+
+    // The same requests work where they are an editor. The router goes last.
+    let (removals, others): (Vec<_>, Vec<_>) = paths(edited, ours)
+        .into_iter()
+        .partition(|(method, path)| *method == Method::DELETE && path.contains("devices"));
+    for (method, path) in others.into_iter().chain(removals) {
+        // An empty change of the site has no name.
+        let (status, body) = ask(&method, &path).await;
+        assert_eq!(
+            status == StatusCode::FORBIDDEN,
+            takes_org(&method, &path),
+            "{method} {path}: {status} {body}"
+        );
+    }
+    let left = "SELECT count(*) FROM device WHERE id = $1";
+    let left: i64 = sqlx::query_scalar(left)
+        .bind(ours)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(left, 0);
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn a_change_for_more_sites_is_not_theirs_to_decide(db: PgPool) {
+    let server = Server::start(db.clone(), false).await;
+    let boss = server.log_in_as(BOSS, "1").await.unwrap();
+    let org = server.add_org("Ours").await;
+    let run = async |sql: String| {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+            .execute(&db)
+            .await
+            .unwrap();
+    };
+    run(format!(
+        "INSERT INTO site (org_id, name) VALUES ({org}, 'A'), ({org}, 'B');
+         INSERT INTO device (org_id, site_id, public_key, approved, hostname)
+             SELECT org_id, id, sha256(id::text::bytea), true, name FROM site WHERE org_id = {org};
+         INSERT INTO rollout (id, org_id, works_since, held, undo_minutes, undo_at)
+             VALUES (1, {org}, now(), true, 15, now() + interval '1 hour');
+         INSERT INTO revision (org_id, device_id, number, rollout, first, overwrite, config, state)
+             SELECT org_id, id, 1, 1, hostname = 'A', false, '',
+                 CASE hostname WHEN 'A' THEN 'applied' ELSE 'queued' END FROM device"
+    ))
+    .await;
+    let ids: Vec<(i64, i64)> = sqlx::query_as("SELECT site_id, id FROM device ORDER BY hostname")
+        .fetch_all(&db)
+        .await
+        .unwrap();
+    let [(a, first), (b, second)] = ids[..] else {
+        unreachable!()
+    };
+    let limit = async |sites: &[(i64, Role)]| {
+        let request = SaveMemberRequest {
+            email: "ann@example.com".into(),
+            sites: at(sites),
+            ..Default::default()
+        };
+        let saved = server
+            .send(Method::PUT, "/api/members", &boss, org, request)
+            .await;
+        assert_eq!(saved.status(), StatusCode::NO_CONTENT);
+    };
+    limit(&[(a, Role::Editor)]).await;
+    let ann = server.log_in_as("ann@example.com", "2").await.unwrap();
+    let post = async |device: i64, what: &str| {
+        let path = format!("/api/devices/{device}/{what}");
+        server
+            .send(Method::POST, &path, &ann, org, ())
+            .await
+            .status()
+    };
+    let decisions = ["continue", "keep", "undo"].map(|w| format!("revisions/1/{w}"));
+    let before = state(&db).await;
+    for what in decisions.iter().map(String::as_str).chain(["cancel"]) {
+        assert_eq!(post(first, what).await, StatusCode::FORBIDDEN, "{what}");
+    }
+    let path = format!("/api/devices/{first}");
+    let removed = server.send(Method::DELETE, &path, &ann, org, ()).await;
+    assert_eq!(removed.status(), StatusCode::FORBIDDEN);
+    assert_eq!(state(&db).await, before);
+
+    // From the other side, which router goes first is a secret, but they can step out.
+    limit(&[(b, Role::Editor)]).await;
+    let overview = server
+        .send(Method::GET, "/api/overview", &ann, org, ())
+        .await;
+    let overview: Overview = decode(overview).await;
+    assert_eq!(overview.devices.len(), 1);
+    assert_eq!(overview.devices[0].rollout.as_ref().unwrap().first, 0);
+    assert_eq!(
+        post(second, "revisions/1/keep").await,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(post(second, "cancel").await, StatusCode::NO_CONTENT);
+
+    // Seeing the other site is not enough, editing both is.
+    limit(&[(a, Role::Editor), (b, Role::Viewer)]).await;
+    assert_eq!(post(first, "revisions/1/keep").await, StatusCode::FORBIDDEN);
+    limit(&[(a, Role::Editor), (b, Role::Editor)]).await;
+    assert_eq!(
+        post(first, "revisions/1/keep").await,
+        StatusCode::NO_CONTENT
+    );
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn access_to_sites_comes_and_goes(db: PgPool) {
+    use openwrt_mgmt_proto::portal::{ApiKeys, CreateApiKeyRequest};
+    let server = Server::start(db.clone(), false).await;
+    let boss = server.log_in_as(BOSS, "1").await.unwrap();
+    let ours = server.add_org("Ours").await;
+    let other = server.add_org("Other").await;
+    let site = async |org: i64, name: &str| -> i64 {
+        let query = "INSERT INTO site (org_id, name) VALUES ($1, $2) RETURNING id";
+        let query = sqlx::query_scalar(query).bind(org).bind(name);
+        query.fetch_one(&db).await.unwrap()
+    };
+    let (a, b, c) = (
+        site(ours, "A").await,
+        site(ours, "B").await,
+        site(ours, "C").await,
+    );
+    let foreign = site(other, "Foreign").await;
+    let save = async |who: &str, email: &str, role: Role, sites: &[(i64, Role)], remove_keys| {
+        let request = SaveMemberRequest {
+            email: email.into(),
+            role: role.into(),
+            sites: at(sites),
+            remove_keys,
+        };
+        server
+            .send(Method::PUT, "/api/members", who, ours, request)
+            .await
+            .status()
+    };
+    let ann = "ann@example.com";
+    let (ok, bad) = (StatusCode::NO_CONTENT, StatusCode::BAD_REQUEST);
+    let none = Role::Unspecified;
+    for (role, sites, expected) in [
+        (none, vec![], bad),
+        (Role::Viewer, vec![(a, Role::Viewer)], bad),
+        (none, vec![(a, Role::Admin)], bad),
+        (none, vec![(a, none)], bad),
+        (none, vec![(a, Role::Viewer), (a, Role::Editor)], bad),
+        (none, vec![(foreign, Role::Viewer)], StatusCode::NOT_FOUND),
+    ] {
+        assert_eq!(
+            save(&boss, ann, role, &sites, false).await,
+            expected,
+            "{sites:?}"
+        );
+    }
+    assert_eq!(server.log_in_as(ann, "2").await, Err("refused".into()));
+
+    // An invitation can still become another one.
+    assert_eq!(save(&boss, ann, Role::Admin, &[], false).await, ok);
+    assert_eq!(
+        save(
+            &boss,
+            ann,
+            none,
+            &[(a, Role::Viewer), (b, Role::Editor)],
+            false
+        )
+        .await,
+        ok
+    );
+    let people = async || -> Members {
+        decode(
+            server
+                .send(Method::GET, "/api/members", &boss, ours, ())
+                .await,
+        )
+        .await
+    };
+    let invitation = people().await.invitations.remove(0);
+    assert_eq!(invitation.role(), none);
+    assert_eq!(
+        invitation.sites,
+        at(&[(a, Role::Viewer), (b, Role::Editor)])
+    );
+    let hers = server.log_in_as(ann, "2").await.unwrap();
+    let sees = async |who: &str| -> Option<Vec<i64>> {
+        let overview = server
+            .send(Method::GET, "/api/overview", who, ours, ())
+            .await;
+        if overview.status() != StatusCode::OK {
+            return None;
+        }
+        let overview: Overview = decode(overview).await;
+        Some(overview.sites.iter().map(|s| s.id).collect())
+    };
+    assert_eq!(sees(&hers).await, Some(vec![a, b]));
+    let member = people().await.members.remove(0);
+    assert_eq!(member.sites, at(&[(a, Role::Viewer), (b, Role::Editor)]));
+
+    // To the whole org and back, at once. Keys work for all of it, so they can go.
+    assert_eq!(save(&boss, ann, Role::Admin, &[], false).await, ok);
+    assert_eq!(sees(&hers).await, Some(vec![a, b, c]));
+    let left = "SELECT count(*) FROM site_member";
+    let left: i64 = sqlx::query_scalar(left).fetch_one(&db).await.unwrap();
+    assert_eq!(left, 0);
+    let key = CreateApiKeyRequest {
+        name: "hers".into(),
+        role: Role::Viewer.into(),
+        expires_in_days: 1,
+    };
+    let key = server
+        .send(Method::POST, "/api/keys", &hers, ours, key)
+        .await;
+    assert_eq!(key.status(), StatusCode::OK);
+    let keys = async || {
+        let keys = server.send(Method::GET, "/api/keys", &boss, ours, ()).await;
+        decode::<ApiKeys>(keys).await.keys
+    };
+    let only_c = [(c, Role::Editor)];
+    assert_eq!(
+        save(&hers, ann, none, &only_c, false).await,
+        bad,
+        "the last admin"
+    );
+    assert_eq!(save(&boss, ann, none, &only_c, false).await, ok);
+    assert_eq!(keys().await[0].member, Some(member.id));
+    assert_eq!(sees(&hers).await, Some(vec![c]));
+    assert_eq!(
+        save(&hers, ann, Role::Admin, &[], false).await,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(save(&boss, ann, none, &only_c, true).await, ok);
+    assert!(keys().await.is_empty());
+
+    // Without the site, she has nothing, and nor has who was only invited to it.
+    assert_eq!(
+        save(&boss, "bob@example.com", none, &only_c, false).await,
+        ok
+    );
+    assert_eq!(
+        save(
+            &boss,
+            "cay@example.com",
+            none,
+            &[(b, Role::Viewer), (c, Role::Viewer)],
+            false
+        )
+        .await,
+        ok
+    );
+    let remove = async |site: i64| {
+        let path = format!("/api/sites/{site}");
+        server
+            .send(Method::DELETE, &path, &boss, ours, ())
+            .await
+            .status()
+    };
+    assert_eq!(remove(a).await, ok);
+    assert_eq!(sees(&hers).await, Some(vec![c]));
+    assert_eq!(remove(c).await, ok);
+    assert_eq!(sees(&hers).await, None);
+    assert_eq!(server.session(&hers).await.user, "");
+    assert_eq!(server.log_in_as(ann, "2").await, Err("refused".into()));
+    assert_eq!(
+        server.log_in_as("bob@example.com", "3").await,
+        Err("refused".into())
+    );
+    let cay = server.log_in_as("cay@example.com", "4").await.unwrap();
+    assert_eq!(sees(&cay).await, Some(vec![b]));
+    let kinds: Vec<String> = sqlx::query_scalar("SELECT kind FROM event ORDER BY id DESC LIMIT 4")
+        .fetch_all(&db)
+        .await
+        .unwrap();
+    let expected = [
+        EventKind::MemberJoined,
+        EventKind::InvitationRemoved,
+        EventKind::MemberRemoved,
+        EventKind::SiteRemoved,
+    ];
+    assert_eq!(kinds, expected.map(|k| k.as_str_name()));
+
+    // Taken away by hand.
+    let path = format!("/api/members/{}", people().await.members[0].id);
+    let removed = server.send(Method::DELETE, &path, &boss, ours, ()).await;
+    assert_eq!(removed.status(), ok);
+    assert_eq!(server.session(&cay).await.user, "");
+}
+
+/// The last release does not know about access to single sites. `mise run previous` tries that
+/// with the release itself, this is what it relies on.
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn an_older_server_lets_nobody_see_more(db: PgPool) {
+    let run = async |sql: &'static str| sqlx::raw_sql(sql).execute(&db).await;
+    run("INSERT INTO site (org_id, name) SELECT id, 'A' FROM org;
+         INSERT INTO account (google_id, email) VALUES ('2', 'ann@example.com');
+         INSERT INTO site_member SELECT account.id, site.id, 'viewer' FROM account, site;
+         INSERT INTO invitation (org_id, email, role) SELECT id, 'ann@example.com', 'sites' FROM org")
+        .await
+        .unwrap();
+    let count =
+        async |sql: &'static str| -> i64 { sqlx::query_scalar(sql).fetch_one(&db).await.unwrap() };
+    assert_eq!(count("SELECT count(*) FROM member").await, 0);
+    let accept = "INSERT INTO member (org_id, account_id, role)
+        SELECT org_id, account.id, role FROM invitation JOIN account USING (email)";
+    assert!(run(accept).await.is_err());
+    // An admin there gives her access to all of it, and takes it away again.
+    run("INSERT INTO member SELECT org.id, account.id, 'viewer' FROM org, account; DELETE FROM member")
+        .await
+        .unwrap();
+    assert_eq!(count("SELECT count(*) FROM site_member").await, 0);
+}
+
 #[sqlx::test(migrator = "MIGRATOR")]
 async fn orgs_cannot_reach_each_other(db: PgPool) {
     let server = Server::start(db.clone(), false).await;
@@ -430,24 +1060,7 @@ async fn orgs_cannot_reach_each_other(db: PgPool) {
     let query = format!("SELECT id FROM enrollment_token WHERE org_id = {ours}");
     let token = one(&query).await;
     let invitation = one("SELECT id FROM invitation WHERE email = 'open@example.com'").await;
-    let state = async || -> String {
-        sqlx::query_scalar(
-            "SELECT concat((SELECT string_agg(s::text, ';' ORDER BY id) FROM site s),
-                 (SELECT string_agg(b::text, ';' ORDER BY id) FROM blueprint b),
-                 (SELECT string_agg(d::text, ';' ORDER BY id) FROM device d),
-                 (SELECT string_agg(r::text, ';' ORDER BY device_id, number) FROM revision r),
-                 (SELECT string_agg(o::text, ';' ORDER BY id) FROM rollout o),
-                 (SELECT string_agg(a::text, ';' ORDER BY device_id) FROM awaited_client a),
-                 (SELECT string_agg(m::text, ';' ORDER BY account_id, org_id) FROM member m),
-                 (SELECT string_agg(i::text, ';' ORDER BY id) FROM invitation i),
-                 (SELECT string_agg(k::text, ';' ORDER BY id) FROM api_key k),
-                 (SELECT string_agg(e::text, ';' ORDER BY id) FROM event e),
-                 (SELECT count(*) FROM enrollment_token))",
-        )
-        .fetch_one(&db)
-        .await
-        .unwrap()
-    };
+    let state = async || state(&db).await;
     let eve = server.log_in_as("eve@example.com", "9").await.unwrap();
     let before = state().await;
     let overview = server
@@ -679,6 +1292,7 @@ async fn every_change_leaves_an_event_in_its_org(db: PgPool) {
     let member = SaveMemberRequest {
         email: "ann@example.com".into(),
         role: Role::Admin.into(),
+        ..Default::default()
     };
     let member = member.encode_to_vec();
     ann(
@@ -715,6 +1329,7 @@ async fn every_change_leaves_an_event_in_its_org(db: PgPool) {
         let invite = SaveMemberRequest {
             email: BOSS.into(),
             role: Role::Viewer.into(),
+            ..Default::default()
         };
         let invite = invite.encode_to_vec();
         ann(put(), "/api/members", invite, EventKind::MemberSaved).await;
@@ -1061,6 +1676,7 @@ async fn every_change_leaves_an_event_in_its_org(db: PgPool) {
     let viewer = SaveMemberRequest {
         email: "bob@example.com".into(),
         role: Role::Viewer.into(),
+        ..Default::default()
     };
     let viewer = viewer.encode_to_vec();
     ann(put(), "/api/members", viewer, EventKind::MemberSaved).await;

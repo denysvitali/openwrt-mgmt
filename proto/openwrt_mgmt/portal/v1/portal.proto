@@ -52,7 +52,17 @@ enum LoginMethod {
 message Membership {
   int64 id = 1;
   string name = 2;
+  // Unspecified if it depends on the site.
   Role role = 3;
+  // For people who may only see these sites. Everything else is refused, or as if
+  // it did not exist. Empty for everyone else.
+  repeated SiteRole sites = 4;
+}
+
+message SiteRole {
+  int64 site_id = 1;
+  // Viewer or editor.
+  Role role = 2;
 }
 
 // Each may do what the one before may.
@@ -83,6 +93,8 @@ message Invitation {
   Role role = 3;
   // Only in Session.
   string org = 4;
+  // Instead of a role, as in Member.
+  repeated SiteRole sites = 5;
 }
 
 message Member {
@@ -93,13 +105,20 @@ message Member {
   Role role = 4;
   // Unix time, unset before the first login.
   optional int64 last_login = 5;
+  // If they may only see these sites. The role is unspecified then.
+  repeated SiteRole sites = 6;
 }
 
 // PUT /api/members invites an address, or changes the role of a member. People
 // without another organization join with their next login, others are asked.
 message SaveMemberRequest {
   string email = 1;
+  // For the whole organization. Unspecified with sites.
   Role role = 2;
+  // To only let them see these sites. If all of these are removed, so are they.
+  repeated SiteRole sites = 3;
+  // Also removes the API keys they created, which work for the whole organization.
+  bool remove_keys = 4;
 }
 
 // DELETE /api/members/{id}

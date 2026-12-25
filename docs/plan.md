@@ -579,6 +579,25 @@ server, an open page says that it is old, by the `portal-build` header.
 - API keys belong to an org, not a person, and can never decide who has access. Only their hash is stored. Whoever removes a person sees which keys they created, and can remove these too.
 - Sessions are in the database, so removing someone works at once, and so does logging out everywhere.
 
+**Some sites only** (`site_member`): an admin can make someone viewer or editor of single sites. Everything else does not exist for them, and no answer
+says that there is more. Members with a role for the org are not affected.
+
+- **Closed unless opened:** `require_org` refuses them every route that is not in `FOR_SOME_SITES` (`auth.rs`). `SiteId` and `DeviceId` check the site and their
+  role there, with the same answer for what is elsewhere and what is nowhere. Lists go by `Access::sites`.
+- **Theirs:** the settings, routers, tokens, events, clients and outages of these sites, review and applying, and replacing or moving a router if they edit both sites.
+- **Not theirs**, because it is about several sites: adding, removing and renaming sites, as names are unique, blueprints, copying, connections, metrics for Prometheus,
+  notifications, people and keys. The portal does not show these, nor that a site has a blueprint.
+- **A change that also goes to other sites** is not theirs to decide about, nor can they stop it by changing its first router (`rollout::check_own`). They do see that
+  their router waits or was cancelled because of another one, but not of which.
+- **A router that comes from another site** brings its history along. They only get its events, revisions and charts since then, as the events tell it. How long
+  it was online and its daily totals are about the router itself, and stay.
+- What the tailnet has is hidden, as it is mostly routers of other sites. An overlap with one is still a warning, without a name.
+- Whoever loses the last of their sites loses access, and is not left with all or with nothing. The same goes for invitations.
+- **API keys stay for the whole org.** Programs mostly look at all of it, and only admins make keys. Whoever gets less access may still know a key they made, so the portal
+  offers to remove these.
+- **Going back:** these people are not in `member`, so a server that does not know about this treats them as strangers. An invitation of theirs has a role that `member`
+  does not take. `mise run previous` tries both with the last release. If that one removes anyone, it also forgets them, and they need a new invitation.
+
 ## Security
 
 A compromised server can reconfigure every router, so limit what it can ask for:
@@ -617,7 +636,7 @@ Done when: a deliberately broken agent release stops at the first device and tha
 Status: done, with charts of the last 30 days, a list of all clients, and alerts through Prometheus or a webhook. Signal and scans work with simulated radios on the VM. Left: what real Wi-Fi drivers report about them.
 
 **5. More users.** OIDC, roles per org/site, org UI, backup/restore drill, threat-model review.
-Status: login with Google or another provider, orgs, roles and API keys work. The restore drill runs in CI. Left: roles per site, and a restore with the Helm chart on a real cluster.
+Status: login with Google or another provider, orgs, roles for an org or for single sites, and API keys work. The restore drill runs in CI. Left: a restore with the Helm chart on a real cluster.
 
 **6. The whole router.** Its state and config, changes to it, import into a site, Tailscale.
 Status: works on the VM, including the installation of Tailscale, and in tests with routers set up like a real pair without a `lan`. The small Tailscale

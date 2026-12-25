@@ -114,9 +114,14 @@ async fn install(
             "The router is testing a config, wait until it is done",
         ));
     }
-    let query = format!("SELECT hostname FROM device WHERE org_id = $1 AND {RUNNING} LIMIT 1");
+    // At other sites, for those who may know them.
+    let query = format!(
+        "SELECT hostname FROM device WHERE org_id = $1 AND {RUNNING}
+         AND ($2::bigint[] IS NULL OR site_id = ANY ($2)) LIMIT 1"
+    );
     let other: Option<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(query))
         .bind(access.org)
+        .bind(access.sites())
         .fetch_optional(&mut *tx)
         .await?;
     if let Some(other) = other {

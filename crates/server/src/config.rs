@@ -11,8 +11,8 @@ use crate::review::{about_software, review, room_for_tailscale};
 use crate::telemetry::Subject;
 use crate::vault::Vault;
 use crate::{
-    App, blueprint, channel_plan, channels, connections, edits, firmware, history, import, ports,
-    render, rollout, telemetry, updates, window,
+    App, blueprint, channel_plan, channels, connections, edits, firmware, history, import, orgs,
+    ports, render, rollout, telemetry, updates, window,
 };
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
@@ -20,8 +20,8 @@ use axum::routing::{get, post, put};
 use axum::{Extension, Router};
 use openwrt_mgmt_proto::portal::{
     ApplyRequest, ConfigState, DeviceDetail, DiffLine, EventKind, Metrics, Neighborhood,
-    PlannedChange, Preview, Revision, RevisionState, Role, SaveSiteRequest, SiteDetail,
-    SiteNetwork, SiteWifi,
+    PlannedChange, Preview, Revision, RevisionState, SaveSiteRequest, SiteDetail, SiteNetwork,
+    SiteWifi,
 };
 use openwrt_mgmt_proto::settings::{DeviceSettings, Network, SiteSettings};
 use openwrt_mgmt_proto::v1::{Apply, Report, SystemLog};
@@ -110,7 +110,11 @@ pub async fn open_site(app: &App, id: i64) -> Result<SiteSettings> {
     fleet::open_site(app, id, sealed.as_deref()).map_err(refuse)
 }
 
-async fn site(State(app): State<App>, SiteId(id): SiteId) -> Result<Proto<SiteDetail>> {
+async fn site(
+    State(app): State<App>,
+    Extension(access): Extension<Access>,
+    SiteId(id): SiteId,
+) -> Result<Proto<SiteDetail>> {
     let (name, sealed, version) = load_site(&app, id).await?;
     let (mut settings, mut unavailable) = match fleet::open_site(&app, id, sealed.as_deref()) {
         Ok(settings) => (settings, String::new()),
@@ -123,7 +127,11 @@ async fn site(State(app): State<App>, SiteId(id): SiteId) -> Result<Proto<SiteDe
         true => common_country(&app, id).await?,
         false => String::new(),
     };
-    let inherited = blueprint::inherited(&app, id, &settings).await?;
+    // A blueprint is about several sites.
+    let inherited = match access.sites() {
+        None => blueprint::inherited(&app, id, &settings).await?,
+        Some(_) => Vec::new(),
+    };
     render::hide_passwords(&mut settings);
     Ok(Proto(SiteDetail {
         name,
@@ -161,7 +169,13 @@ async fn save_site(
     Body(request): Body<SaveSiteRequest>,
 ) -> Result<StatusCode> {
     let name = check_name(&request.name)?;
-    let (_, sealed, version) = load_site(&app, id).await?;
+    let (old_name, sealed, version) = load_site(&app, id).await?;
+    // Whether a name is taken would tell them about other sites.
+    if access.sites().is_some() && name != old_name {
+        return Err(refuse(
+            "Only people with access to the whole organization can rename a site",
+        ));
+    }
     let old = fleet::open_site(&app, id, sealed.as_deref()).map_err(refuse)?;
     let new = render::check_site(request.settings.unwrap_or_default(), &old).map_err(refuse)?;
     let vault = app.0.vault.as_ref().ok_or(refuse(fleet::NO_KEY))?;
@@ -205,6 +219,7 @@ async fn remove_site(
     let mut tx = app.0.db.begin().await?;
     let kind = EventKind::SiteRemoved;
     events::record(&mut tx, About::Site(id), kind, &access.actor.name, "").await?;
+    orgs::leave_site(&app, &mut tx, id, &access.actor.name).await?;
     // Nobody can see them without their site.
     sqlx::query("DELETE FROM device WHERE site_id = $1 AND archived_at IS NOT NULL")
         .bind(id)
@@ -261,23 +276,26 @@ pub fn diff(old: &Apply, new: &Apply, device: &DeviceSettings) -> Vec<DiffLine> 
         .collect()
 }
 
-async fn preview(State(app): State<App>, SiteId(id): SiteId) -> Result<Proto<Preview>> {
-    preview_of(&app, &[id]).await
+async fn preview(
+    State(app): State<App>,
+    Extension(access): Extension<Access>,
+    SiteId(id): SiteId,
+) -> Result<Proto<Preview>> {
+    preview_of(&app, &access, &[id]).await
 }
 
 /// What applying would change on the routers of these sites.
-pub async fn preview_of(app: &App, ids: &[i64]) -> Result<Proto<Preview>> {
+pub async fn preview_of(app: &App, access: &Access, ids: &[i64]) -> Result<Proto<Preview>> {
     let mut plans = fleet::plans(app, None, Some(ids)).await?;
     plans.sort_by(|a, b| a.device.site.cmp(&b.device.site));
     let mut sites = HashMap::new();
     for id in ids {
         sites.insert(*id, open_site(app, *id).await.unwrap_or_default());
     }
-    // All sites are of one org.
     let shares = |plan: &Plan| plan.settings.tailscale.is_some();
-    let overlaps = match (ids.first(), plans.iter().any(shares)) {
-        (Some(id), true) => connections::overlaps(app, *id).await?,
-        _ => HashMap::new(),
+    let overlaps = match plans.iter().any(shares) {
+        true => connections::overlaps(app, access).await?,
+        false => HashMap::new(),
     };
     let changes = (plans.iter())
         .filter(|plan| plan.device.approved)
@@ -369,7 +387,8 @@ async fn apply(
         (None, true) => Start::InWindow,
         (Some(_), true) => return Err(refuse("Choose either a time or the window")),
     };
-    let mut plans: HashMap<i64, Plan> = (fleet::plans(&app, Some(access.org), None)
+    let sites = access.sites();
+    let mut plans: HashMap<i64, Plan> = (fleet::plans(&app, Some(access.org), sites.as_deref())
         .await?
         .into_iter())
     .map(|plan| (plan.device.id, plan))
@@ -380,6 +399,7 @@ async fn apply(
         let plan = (plans.remove(&item.device_id))
             .filter(|plan| plan.device.approved && plan.digest(&app) == item.digest)
             .ok_or_else(|| refuse("The settings changed in the meantime, look at them again"))?;
+        access.check(Some(plan.device.site_id), true, "router")?;
         if undo_minutes.is_some() && plan.unknown {
             return Err(refuse(format!(
                 "{} has a config that the server does not know, so it cannot go back to it",
@@ -399,6 +419,7 @@ async fn apply(
     }
     let devices: Vec<i64> = changes.iter().map(|c| c.device).collect();
     rollout::check_decided(&app, access.org, &devices).await?;
+    rollout::check_own(&app, &access, &devices).await?;
     if start == Start::InWindow {
         window::check(&app, &devices).await?;
     }
@@ -491,9 +512,10 @@ async fn device(
     edits::hide_secrets(&mut settings);
     let revisions: Vec<RevisionRow> = sqlx::query_as(
         "SELECT number, state, reason, author, extract(epoch FROM created_at)::bigint AS created_at
-         FROM revision WHERE device_id = $1 ORDER BY number DESC",
+         FROM revision WHERE device_id = $1 AND number >= $2 ORDER BY number DESC",
     )
     .bind(id)
+    .bind(history::first_known(&app, &access, id).await?)
     .fetch_all(&app.0.db)
     .await?;
     let revision = |row: RevisionRow| Revision {
@@ -520,10 +542,14 @@ async fn device(
         section.fingerprint = edits::reference(section);
     }
     // Whoever opens it decides which tailnet the router joins.
-    if let Some(tailscale) = &mut report.tailscale
-        && access.role == Role::Viewer
-    {
-        tailscale.auth_url.clear();
+    if let Some(tailscale) = &mut report.tailscale {
+        if !access.may_edit(device.site) {
+            tailscale.auth_url.clear();
+        }
+        // Mostly the routers of other sites.
+        if access.sites().is_some() {
+            tailscale.peers.clear();
+        }
     }
     Ok(Proto(DeviceDetail {
         settings: Some(settings),
@@ -591,6 +617,7 @@ async fn cancel(
     Extension(access): Extension<Access>,
     DeviceId(id): DeviceId,
 ) -> Result<StatusCode> {
+    rollout::check_own(&app, &access, &[id]).await?;
     let mut tx = app.0.db.begin().await?;
     // Without a confirmation, a router that has it live already goes back.
     let cancelled = sqlx::query(
@@ -845,6 +872,9 @@ async fn metrics(
     DeviceId(id): DeviceId,
     Path((_, hours)): Path<(i64, i64)>,
 ) -> Result<Proto<Metrics>> {
+    let Some(hours) = telemetry::visible(&app, &access, Subject::Router(id), hours).await? else {
+        return Ok(Proto(Metrics::default()));
+    };
     let metrics = telemetry::query(&app, access.org, Subject::Router(id), hours).await;
     Ok(Proto(metrics.map_err(Error::Internal)?))
 }
@@ -856,6 +886,9 @@ async fn client_metrics(
     Path((_, mac, hours)): Path<(i64, String, i64)>,
 ) -> Result<Proto<Metrics>> {
     let subject = Subject::Client(id, &mac);
+    let Some(hours) = telemetry::visible(&app, &access, subject, hours).await? else {
+        return Ok(Proto(Metrics::default()));
+    };
     let metrics = telemetry::query(&app, access.org, subject, hours).await;
     Ok(Proto(metrics.map_err(Error::Internal)?))
 }

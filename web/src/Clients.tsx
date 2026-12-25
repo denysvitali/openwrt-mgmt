@@ -23,7 +23,7 @@ import {
   IconWifi1,
   IconWifi2,
 } from "@tabler/icons-react";
-import { useState } from "react";
+import { useContext, useState } from "react";
 import type {
   Client,
   ClientTraffic,
@@ -42,6 +42,7 @@ import * as api from "./api";
 import { band, bitRate, bytes, dbm, duration, inMac } from "./format";
 import { LimitForm, ReservationForm } from "./Site";
 import {
+  Access,
   Dialog,
   DownUp,
   ErrorNotice,
@@ -452,6 +453,7 @@ function Details({
   }>();
   const { busy, error, run } = useAction();
   const ip = addresses.find(isV4);
+  const mayEdit = useContext(Access).mayEdit(siteId);
 
   const reserve = () =>
     run(async () => {
@@ -548,7 +550,7 @@ function Details({
         ]}
       />
       {error && <ErrorNotice>{error}</ErrorNotice>}
-      {(fixed || ip) && (
+      {mayEdit && (fixed || ip) && (
         <Button
           className="edits"
           variant="light"
@@ -561,32 +563,36 @@ function Details({
           {fixed ? "Change its fixed address" : `Always give it ${ip}`}
         </Button>
       )}
-      <Group className="edits" gap="sm" grow>
-        {client.wifi && router && (
+      {mayEdit && (
+        <Group className="edits" gap="sm" grow>
+          {client.wifi && router && (
+            <Button
+              variant="default"
+              leftSection={<IconPlugConnectedX size={18} />}
+              loading={busy}
+              onClick={() =>
+                run(() => act(() => api.disconnect(router.id, mac)))
+              }
+            >
+              Disconnect
+            </Button>
+          )}
           <Button
             variant="default"
-            leftSection={<IconPlugConnectedX size={18} />}
+            leftSection={<IconBan size={18} />}
             loading={busy}
-            onClick={() => run(() => act(() => api.disconnect(router.id, mac)))}
+            onClick={limit}
           >
-            Disconnect
+            {client.blocked
+              ? "Blocked"
+              : client.paused
+                ? "Paused"
+                : client.pausedAtTimes
+                  ? "Paused at times"
+                  : "Pause or block"}
           </Button>
-        )}
-        <Button
-          variant="default"
-          leftSection={<IconBan size={18} />}
-          loading={busy}
-          onClick={limit}
-        >
-          {client.blocked
-            ? "Blocked"
-            : client.paused
-              ? "Paused"
-              : client.pausedAtTimes
-                ? "Paused at times"
-                : "Pause or block"}
-        </Button>
-      </Group>
+        </Group>
+      )}
       {(wifi || client.away) && (
         <ClientCharts client={client} devices={devices} />
       )}

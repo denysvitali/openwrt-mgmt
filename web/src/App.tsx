@@ -36,6 +36,7 @@ import {
   type ReactNode,
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -65,7 +66,7 @@ import { Search } from "./Search";
 import { Settings } from "./Settings";
 import { partOfSite, Site as SitePage } from "./Site";
 import { Sites } from "./Sites";
-import { CanEdit, ErrorNotice, Header, useAction } from "./ui";
+import { Access, CanEdit, ErrorNotice, Header, useAction } from "./ui";
 import { setParams, useView } from "./view";
 
 const NAME = "openwrt-mgmt";
@@ -267,8 +268,23 @@ function Portal({
     };
   }, [title]);
 
+  const access = useMemo(() => {
+    const whole = org.sites.length === 0;
+    const editable = org.sites.filter((s) => s.role >= Role.EDITOR);
+    return {
+      whole,
+      mayEdit: (site: bigint) =>
+        whole
+          ? org.role >= Role.EDITOR
+          : editable.some((s) => s.siteId === site),
+    };
+  }, [org]);
+  // Lists look at each site themselves.
+  const siteId = view.page === "sites" ? view.id : router?.siteId;
+  const readOnly = !(siteId === undefined
+    ? [org, ...org.sites].some((r) => r.role >= Role.EDITOR)
+    : access.mayEdit(siteId));
   // Dialogs are outside of the page's own elements.
-  const readOnly = org.role === Role.VIEWER;
   useEffect(() => {
     document.body.classList.toggle("read-only", readOnly);
   }, [readOnly]);
@@ -315,6 +331,7 @@ function Portal({
         <Settings
           session={session}
           org={org}
+          sites={sites}
           act={act}
           onOrgsChanged={onSessionChanged}
         />
@@ -327,7 +344,7 @@ function Portal({
             key={device.id}
             device={device}
             devices={devices}
-            sites={sites}
+            sites={sites.filter((s) => access.mayEdit(s.id))}
             tab={view.tab}
             loadedAt={loadedAt}
             act={act}
@@ -414,191 +431,195 @@ function Portal({
   }
 
   return (
-    <CanEdit value={!readOnly}>
-      <AppShell
-        padding={{ base: "md", sm: "lg" }}
-        header={{ height: 52 }}
-        navbar={{ width: 60, breakpoint: "sm", collapsed: { mobile: true } }}
-        footer={{
-          height: {
-            base: "calc(3.5rem + env(safe-area-inset-bottom))",
-            sm: "0rem",
-          },
-        }}
-      >
-        <UnstyledButton
-          className="shell-skip"
-          onClick={() => main.current?.focus()}
+    <Access value={access}>
+      <CanEdit value={!readOnly}>
+        <AppShell
+          padding={{ base: "md", sm: "lg" }}
+          header={{ height: 52 }}
+          navbar={{ width: 60, breakpoint: "sm", collapsed: { mobile: true } }}
+          footer={{
+            height: {
+              base: "calc(3.5rem + env(safe-area-inset-bottom))",
+              sm: "0rem",
+            },
+          }}
         >
-          Skip to content
-        </UnstyledButton>
-        <AppShell.Header className="shell-bar">
-          <Group h="100%" px="md" justify="space-between" wrap="nowrap">
-            <a href="#routers" className="shell-brand">
-              <img src="/icon.svg" alt="" width="26" height="26" />
-              {NAME}
-            </a>
-            <UnstyledButton
-              className="shell-search"
-              aria-label="Search"
-              aria-keyshortcuts="Control+K Meta+K"
-              onClick={() => setSearching(true)}
-            >
-              <IconSearch size={18} />
-              <Text span size="sm" flex={1} visibleFrom="xs">
-                Search
-              </Text>
-              <Text span size="xs" visibleFrom="sm" aria-hidden>
-                {/Mac/.test(navigator.platform) ? "⌘ K" : "Ctrl K"}
-              </Text>
-            </UnstyledButton>
-            <Account
-              session={session}
-              org={org}
-              onOrg={onOrg}
-              onLogOut={onLogOut}
-            >
+          <UnstyledButton
+            className="shell-skip"
+            onClick={() => main.current?.focus()}
+          >
+            Skip to content
+          </UnstyledButton>
+          <AppShell.Header className="shell-bar">
+            <Group h="100%" px="md" justify="space-between" wrap="nowrap">
+              <a href="#routers" className="shell-brand">
+                <img src="/icon.svg" alt="" width="26" height="26" />
+                {NAME}
+              </a>
               <UnstyledButton
-                className="shell-account"
-                aria-label={`Account, ${org.name}`}
+                className="shell-search"
+                aria-label="Search"
+                aria-keyshortcuts="Control+K Meta+K"
+                onClick={() => setSearching(true)}
               >
-                <Text size="sm" fw={500} truncate visibleFrom="xs">
-                  {org.name}
+                <IconSearch size={18} />
+                <Text span size="sm" flex={1} visibleFrom="xs">
+                  Search
                 </Text>
-                <Avatar
-                  size={28}
-                  color="brand"
-                  name={session.user}
-                  aria-hidden
-                />
+                <Text span size="xs" visibleFrom="sm" aria-hidden>
+                  {/Mac/.test(navigator.platform) ? "⌘ K" : "Ctrl K"}
+                </Text>
               </UnstyledButton>
-            </Account>
-          </Group>
-        </AppShell.Header>
+              <Account
+                session={session}
+                org={org}
+                onOrg={onOrg}
+                onLogOut={onLogOut}
+              >
+                <UnstyledButton
+                  className="shell-account"
+                  aria-label={`Account, ${org.name}`}
+                >
+                  <Text size="sm" fw={500} truncate visibleFrom="xs">
+                    {org.name}
+                  </Text>
+                  <Avatar
+                    size={28}
+                    color="brand"
+                    name={session.user}
+                    aria-hidden
+                  />
+                </UnstyledButton>
+              </Account>
+            </Group>
+          </AppShell.Header>
 
-        <AppShell.Navbar
-          className="shell-bar"
-          p={10}
-          visibleFrom="sm"
-          aria-label="Main"
-        >
-          <Stack gap={6}>
-            {pages.map(({ page, title, icon: Icon }) => (
-              <Tooltip key={page} label={title} position="right" withArrow>
+          <AppShell.Navbar
+            className="shell-bar"
+            p={10}
+            visibleFrom="sm"
+            aria-label="Main"
+          >
+            <Stack gap={6}>
+              {pages.map(({ page, title, icon: Icon }) => (
+                <Tooltip key={page} label={title} position="right" withArrow>
+                  <a
+                    className="shell-link"
+                    href={`#${page}`}
+                    aria-label={title}
+                    aria-current={section === page ? "page" : undefined}
+                  >
+                    <Badged count={page === "routers" ? pending : 0}>
+                      <Icon size={22} stroke={1.6} />
+                    </Badged>
+                  </a>
+                </Tooltip>
+              ))}
+            </Stack>
+          </AppShell.Navbar>
+
+          <AppShell.Footer className="shell-bar" hiddenFrom="sm">
+            <nav className="shell-tabs" aria-label="Main">
+              {pages.map(({ page, title, icon: Icon }) => (
                 <a
-                  className="shell-link"
+                  key={page}
                   href={`#${page}`}
-                  aria-label={title}
                   aria-current={section === page ? "page" : undefined}
                 >
                   <Badged count={page === "routers" ? pending : 0}>
                     <Icon size={22} stroke={1.6} />
                   </Badged>
+                  {title}
                 </a>
-              </Tooltip>
-            ))}
-          </Stack>
-        </AppShell.Navbar>
-
-        <AppShell.Footer className="shell-bar" hiddenFrom="sm">
-          <nav className="shell-tabs" aria-label="Main">
-            {pages.map(({ page, title, icon: Icon }) => (
-              <a
-                key={page}
-                href={`#${page}`}
-                aria-current={section === page ? "page" : undefined}
-              >
-                <Badged count={page === "routers" ? pending : 0}>
-                  <Icon size={22} stroke={1.6} />
-                </Badged>
-                {title}
-              </a>
-            ))}
-          </nav>
-        </AppShell.Footer>
-
-        <AppShell.Main ref={main} className="shell-main" tabIndex={-1}>
-          <Stack gap="md" maw={1440} mx="auto">
-            {loadedAt && loadError && (
-              <Alert
-                color="orange"
-                role="alert"
-                icon={<IconCloudOff size={20} />}
-                title="Cannot refresh, showing old data"
-              >
-                From{" "}
-                {loadedAt.toLocaleString([], {
-                  dateStyle: "medium",
-                  timeStyle: "short",
-                })}
-                . {loadError}
-              </Alert>
-            )}
-            {/* Read with each answer of the server, which all draw this again. */}
-            {api.outdated && (
-              <Alert
-                icon={<IconRefresh size={20} />}
-                title={<News text="The portal was updated" />}
-              >
-                <Group justify="space-between">
-                  This page is still the old one.
-                  <Button size="xs" onClick={() => location.reload()}>
-                    Reload
-                  </Button>
-                </Group>
-              </Alert>
-            )}
-            {session.invitations.map((invitation) => (
-              <Invited
-                key={invitation.id}
-                invitation={invitation}
-                onAnswered={onSessionChanged}
-              />
-            ))}
-            {!overview &&
-              (loadError ? (
-                <LoadFailed reason={loadError} retry={refresh} />
-              ) : (
-                <Loading />
               ))}
-            {overview && <Crash view={view.path}>{content(overview)}</Crash>}
-            {overview && (
-              <Waiting
-                devices={overview.devices}
-                sites={overview.sites}
-                blueprints={overview.blueprints}
-                router={view.page === "routers" ? view.id : undefined}
-                site={view.page === "sites" ? view.id : undefined}
-                blueprint={view.page === "blueprints" ? view.id : undefined}
-                act={act}
-              />
-            )}
-          </Stack>
-        </AppShell.Main>
+            </nav>
+          </AppShell.Footer>
 
-        {overview && searching && (
-          <Search
-            overview={overview}
-            pages={pages.map(({ page, title, icon: Icon }) => ({
-              href: `#${page}`,
-              name: title,
-              icon: <Icon size={18} stroke={1.6} />,
-            }))}
-            onClose={() => setSearching(false)}
-          />
-        )}
-        {overview && adding && (
-          <AddRouter
-            adding={adding}
-            setAdding={setAdding}
-            sites={overview.sites}
-            devices={overview.devices}
-            latest={overview.latestAgent}
-            act={act}
-          />
-        )}
-      </AppShell>
-    </CanEdit>
+          <AppShell.Main ref={main} className="shell-main" tabIndex={-1}>
+            <Stack gap="md" maw={1440} mx="auto">
+              {loadedAt && loadError && (
+                <Alert
+                  color="orange"
+                  role="alert"
+                  icon={<IconCloudOff size={20} />}
+                  title="Cannot refresh, showing old data"
+                >
+                  From{" "}
+                  {loadedAt.toLocaleString([], {
+                    dateStyle: "medium",
+                    timeStyle: "short",
+                  })}
+                  . {loadError}
+                </Alert>
+              )}
+              {/* Read with each answer of the server, which all draw this again. */}
+              {api.outdated && (
+                <Alert
+                  icon={<IconRefresh size={20} />}
+                  title={<News text="The portal was updated" />}
+                >
+                  <Group justify="space-between">
+                    This page is still the old one.
+                    <Button size="xs" onClick={() => location.reload()}>
+                      Reload
+                    </Button>
+                  </Group>
+                </Alert>
+              )}
+              {session.invitations.map((invitation) => (
+                <Invited
+                  key={invitation.id}
+                  invitation={invitation}
+                  onAnswered={onSessionChanged}
+                />
+              ))}
+              {!overview &&
+                (loadError ? (
+                  <LoadFailed reason={loadError} retry={refresh} />
+                ) : (
+                  <Loading />
+                ))}
+              {overview && <Crash view={view.path}>{content(overview)}</Crash>}
+              {overview && (
+                <Waiting
+                  devices={overview.devices.filter((d) =>
+                    access.mayEdit(d.siteId),
+                  )}
+                  sites={overview.sites}
+                  blueprints={overview.blueprints}
+                  router={view.page === "routers" ? view.id : undefined}
+                  site={view.page === "sites" ? view.id : undefined}
+                  blueprint={view.page === "blueprints" ? view.id : undefined}
+                  act={act}
+                />
+              )}
+            </Stack>
+          </AppShell.Main>
+
+          {overview && searching && (
+            <Search
+              overview={overview}
+              pages={pages.map(({ page, title, icon: Icon }) => ({
+                href: `#${page}`,
+                name: title,
+                icon: <Icon size={18} stroke={1.6} />,
+              }))}
+              onClose={() => setSearching(false)}
+            />
+          )}
+          {overview && adding && (
+            <AddRouter
+              adding={adding}
+              setAdding={setAdding}
+              sites={overview.sites.filter((s) => access.mayEdit(s.id))}
+              devices={overview.devices}
+              latest={overview.latestAgent}
+              act={act}
+            />
+          )}
+        </AppShell>
+      </CanEdit>
+    </Access>
   );
 }
 

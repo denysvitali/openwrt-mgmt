@@ -29,7 +29,6 @@ What would make people choose this, in the order to build it.
 ## Security of the server and the releases
 
 - [ ] **Insist on signed releases** (S, agent). Whoever can write releases gets root on all routers. All is there but the keys, which only the owner should make: "Signing releases" in the README. It takes a release between the two steps.
-- [ ] **Roles per site** (L). Once someone needs it, as it touches what keeps orgs apart.
 
 ## Left out on purpose
 

@@ -1,6 +1,8 @@
 //! Stores the OpenTelemetry metrics of routers and answers questions about them.
 
+use crate::auth::Access;
 use crate::device::clean;
+use crate::events::CAME;
 use crate::{App, daily, events};
 use openwrt_mgmt_proto::Message;
 use openwrt_mgmt_proto::otel::{
@@ -402,10 +404,39 @@ struct Point {
 }
 
 /// What to show.
+#[derive(Clone, Copy)]
 pub enum Subject<'a> {
     Router(i64),
     /// The address of a Wi-Fi client, on all routers of a site.
     Client(i64, &'a str),
+}
+
+/// How many of the last hours someone may see. A router that came from another site brings
+/// what it measured there, which is not for people who only see this one: for them,
+/// everything starts with the last router that came.
+pub async fn visible(
+    app: &App,
+    access: &Access,
+    subject: Subject<'_>,
+    hours: i64,
+) -> Result<Option<i64>, sqlx::Error> {
+    if access.sites().is_none() {
+        return Ok(Some(hours));
+    }
+    let (site, device) = match subject {
+        Subject::Router(id) => (None, Some(id)),
+        Subject::Client(id, _) => (Some(id), None),
+    };
+    let since: Option<i64> = sqlx::query_scalar(AssertSqlSafe(format!(
+        "SELECT floor(extract(epoch FROM now() - max({CAME})) / 3600)::bigint
+         FROM device WHERE site_id = $1 OR id = $2"
+    )))
+    .bind(site)
+    .bind(device)
+    .fetch_one(&app.0.db)
+    .await?;
+    let visible = since.map_or(hours, |since| hours.min(since));
+    Ok((visible > 0).then_some(visible))
 }
 
 /// The last hours in at most a few hundred steps. Counters become rates per

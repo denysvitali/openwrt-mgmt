@@ -82,6 +82,12 @@ async fn add(
     .execute(&mut *tx)
     .await?;
     if added.rows_affected() == 0 {
+        // They would count those of other sites.
+        if access.sites().is_some() {
+            return Err(refuse(
+                "There cannot be another token now. Ask an admin of the organization.",
+            ));
+        }
         return Err(refuse(
             "An organization can have 100 tokens. Revoke one that is not needed anymore.",
         ));
@@ -117,9 +123,11 @@ async fn list(
     let rows: Vec<Row> = sqlx::query_as(
         "SELECT id, site_id, name, created_by, extract(epoch FROM created_at)::bigint AS created_at,
          extract(epoch FROM expires_at)::bigint AS expires_at, max_routers, routers
-         FROM enrollment_token WHERE org_id = $1 AND expires_at > now() ORDER BY id DESC",
+         FROM enrollment_token WHERE org_id = $1 AND expires_at > now()
+         AND ($2::bigint[] IS NULL OR site_id = ANY ($2)) ORDER BY id DESC",
     )
     .bind(access.org)
+    .bind(access.sites())
     .fetch_all(&app.0.db)
     .await?;
     let token = |row: Row| Token {
@@ -152,6 +160,8 @@ async fn remove(
     .fetch_optional(&mut *tx)
     .await?;
     let (site, name) = removed.ok_or_else(|| missing("token"))?;
+    // Nothing is removed without the commit below.
+    access.check(Some(site), true, "token")?;
     let kind = EventKind::TokenRemoved;
     events::record(&mut tx, About::Site(site), kind, &access.actor.name, &name).await?;
     tx.commit().await?;

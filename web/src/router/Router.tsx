@@ -229,7 +229,7 @@ export function Router({
             </Menu.Item>
             <Menu.Item
               leftSection={<IconMapPin size={16} />}
-              disabled={sites.length < 2}
+              disabled={!sites.some((s) => s.id !== device.siteId)}
               onClick={() => setPlacing("move")}
             >
               Move to another site

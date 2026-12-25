@@ -4,19 +4,24 @@
 //! Programs use API keys. Each request is about one org, and what it names has
 //! to belong to that org: handlers get ids only as [`SiteId`] and [`DeviceId`],
 //! which check it.
+//!
+//! Some people only have access to some sites of an org. They are refused every
+//! route that is not in [`FOR_SOME_SITES`], and the ids of everything else do not
+//! exist for them.
 
 use crate::http::{Body, Error, Proto, Result, forbid, missing, refuse};
 use crate::{App, hex, random};
 use axum::Extension;
-use axum::extract::{FromRequestParts, RawPathParams, Request, State};
+use axum::extract::{FromRequestParts, MatchedPath, RawPathParams, Request, State};
 use axum::http::request::Parts;
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{AppendHeaders, IntoResponse, Response};
 use openwrt_mgmt_proto::portal::{
-    Invitation, LoginMethod, LoginRequest, LogoutRequest, Membership, Role, Session,
+    Invitation, LoginMethod, LoginRequest, LogoutRequest, Membership, Role, Session, SiteRole,
 };
 use ring::{digest, hmac};
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 const COOKIE: &str = "__Host-session";
@@ -35,11 +40,86 @@ pub struct Actor {
     key: Option<(i64, Role)>,
 }
 
+/// What people with access to only some sites may use, if they have the role for it
+/// there. What is missing here is refused, so think of these before adding a route:
+///
+/// - Handlers have to take a [`SiteId`] or [`DeviceId`], or else keep to
+///   [`Access::sites`]. That goes for other ids in the path or the body too.
+/// - Neither the answer nor an error may say anything about other sites, not even
+///   that there are any.
+/// - No change may reach a router elsewhere, see `rollout::check_own`.
+const FOR_SOME_SITES: [(Method, &str); 51] = [
+    (Method::GET, "/api/overview"),
+    (Method::GET, "/api/clients"),
+    (Method::GET, "/api/events"),
+    (Method::GET, "/api/outages/{hours}"),
+    (Method::GET, "/api/tokens"),
+    (Method::DELETE, "/api/tokens/{id}"),
+    (Method::POST, "/api/apply"),
+    (Method::GET, "/api/sites/{id}"),
+    (Method::PUT, "/api/sites/{id}"),
+    (Method::GET, "/api/sites/{id}/preview"),
+    (Method::GET, "/api/sites/{id}/channels"),
+    (Method::POST, "/api/sites/{id}/channels"),
+    (Method::POST, "/api/sites/{id}/token"),
+    (Method::PUT, "/api/sites/{id}/auto-update"),
+    (Method::DELETE, "/api/sites/{id}/auto-update"),
+    (Method::PUT, "/api/sites/{id}/rolling-updates"),
+    (Method::DELETE, "/api/sites/{id}/rolling-updates"),
+    (Method::PUT, "/api/sites/{id}/window"),
+    (Method::DELETE, "/api/sites/{id}/window"),
+    (Method::GET, "/api/sites/{id}/outages/{hours}"),
+    (Method::GET, "/api/sites/{id}/daily"),
+    (Method::GET, "/api/sites/{id}/traffic/{hours}"),
+    (Method::GET, "/api/sites/{id}/clients/{mac}/metrics/{hours}"),
+    (Method::GET, "/api/devices/{id}"),
+    (Method::DELETE, "/api/devices/{id}"),
+    (Method::POST, "/api/devices/{id}/approve"),
+    (Method::PUT, "/api/devices/{id}/settings"),
+    (Method::GET, "/api/devices/{id}/import"),
+    (Method::POST, "/api/devices/{id}/import"),
+    (Method::POST, "/api/devices/{id}/cancel"),
+    (Method::POST, "/api/devices/{id}/update"),
+    (Method::POST, "/api/devices/{id}/restart"),
+    (Method::POST, "/api/devices/{id}/log"),
+    (Method::POST, "/api/devices/{id}/scan"),
+    (Method::POST, "/api/devices/{id}/openwrt"),
+    (Method::POST, "/api/devices/{id}/openwrt/install"),
+    (Method::GET, "/api/devices/{id}/metrics/{hours}"),
+    (Method::GET, "/api/devices/{id}/daily"),
+    (Method::GET, "/api/devices/{id}/events"),
+    (Method::GET, "/api/devices/{id}/outages/{hours}"),
+    (Method::POST, "/api/devices/{id}/clients/{mac}/disconnect"),
+    (Method::GET, "/api/devices/{id}/revisions/{number}"),
+    (Method::POST, "/api/devices/{id}/revisions/{number}/restore"),
+    (Method::POST, "/api/devices/{id}/revisions/{number}/start"),
+    (
+        Method::POST,
+        "/api/devices/{id}/revisions/{number}/continue",
+    ),
+    (Method::POST, "/api/devices/{id}/revisions/{number}/keep"),
+    (Method::POST, "/api/devices/{id}/revisions/{number}/undo"),
+    (Method::GET, "/api/devices/{id}/replace/{old}"),
+    (Method::POST, "/api/devices/{id}/replace/{old}"),
+    (Method::GET, "/api/devices/{id}/move/{site}"),
+    (Method::POST, "/api/devices/{id}/move/{site}"),
+];
+
+/// Where a role counts.
+#[derive(Clone)]
+enum Scope {
+    Org(Role),
+    /// By site. Never empty.
+    Sites(BTreeMap<i64, Role>),
+}
+
+const VIEW_ONLY: &str = "You can look at everything here, but not change it";
+
 /// What an actor may do in the org the request is about.
 #[derive(Clone)]
 pub struct Access {
     pub org: i64,
-    pub role: Role,
+    scope: Scope,
     pub actor: Actor,
 }
 
@@ -47,7 +127,56 @@ impl Access {
     /// Whether they may know and decide who has access. Never an API key, or a
     /// leaked one could make itself permanent.
     pub fn is_admin(&self) -> bool {
-        self.actor.key.is_none() && self.role == Role::Admin
+        self.actor.key.is_none() && matches!(self.scope, Scope::Org(Role::Admin))
+    }
+
+    /// The only sites they may know about. `None` for all of the org.
+    pub fn sites(&self) -> Option<Vec<i64>> {
+        match &self.scope {
+            Scope::Org(_) => None,
+            Scope::Sites(roles) => Some(roles.keys().copied().collect()),
+        }
+    }
+
+    /// Whether they may know about a site of the org.
+    pub fn sees(&self, site: i64) -> bool {
+        match &self.scope {
+            Scope::Org(_) => true,
+            Scope::Sites(roles) => roles.contains_key(&site),
+        }
+    }
+
+    pub fn may_edit(&self, site: i64) -> bool {
+        let role = match &self.scope {
+            Scope::Org(role) => Some(role),
+            Scope::Sites(roles) => roles.get(&site),
+        };
+        role.is_some_and(|role| *role >= Role::Editor)
+    }
+
+    /// For what is in a site of the org, or in none.
+    pub fn check(&self, site: Option<i64>, change: bool, what: &str) -> Result<()> {
+        let is_known = site.map_or(self.sites().is_none(), |site| self.sees(site));
+        if !is_known {
+            return Err(missing(what));
+        }
+        if change && !site.is_none_or(|site| self.may_edit(site)) {
+            return Err(forbid(VIEW_ONLY));
+        }
+        Ok(())
+    }
+
+    /// For another router than the one in the path. Whether it is in the org is up to
+    /// the caller.
+    pub async fn check_device(&self, app: &App, id: i64, change: bool) -> Result<()> {
+        if self.sites().is_none() {
+            return Ok(());
+        }
+        let site: Option<i64> = sqlx::query_scalar("SELECT site_id FROM device WHERE id = $1")
+            .bind(id)
+            .fetch_optional(&app.0.db)
+            .await?;
+        self.check(site, change, "router")
     }
 
     #[cfg(test)]
@@ -58,8 +187,17 @@ impl Access {
             operator: true,
             key: None,
         };
-        let role = Role::Admin;
-        Self { org, role, actor }
+        let scope = Scope::Org(Role::Admin);
+        Self { org, scope, actor }
+    }
+
+    /// As an editor of one site.
+    #[cfg(test)]
+    pub fn for_tests_at(org: i64, site: i64) -> Self {
+        Self {
+            scope: Scope::Sites(BTreeMap::from([(site, Role::Editor)])),
+            ..Self::for_tests(org)
+        }
     }
 }
 
@@ -163,18 +301,24 @@ async fn identify_key(app: &App, key: &str) -> Result<Option<Actor>> {
 }
 
 /// The orgs someone can work with, and as what.
-async fn memberships(app: &App, actor: &Actor) -> Result<Vec<(i64, String, Role)>> {
+async fn memberships(app: &App, actor: &Actor) -> Result<Vec<(i64, String, Scope)>> {
     if let Some((org, role)) = actor.key {
         let name = sqlx::query_scalar("SELECT name FROM org WHERE id = $1")
             .bind(org)
             .fetch_one(&app.0.db)
             .await?;
-        return Ok(vec![(org, name, role)]);
+        return Ok(vec![(org, name, Scope::Org(role))]);
     }
-    let rows: Vec<(i64, String, String)> = sqlx::query_as(
-        "SELECT org.id, org.name, CASE WHEN $2 THEN 'admin' ELSE role END FROM org
+    type Found = (i64, String, Option<String>, Vec<i64>, Vec<String>);
+    let rows: Vec<Found> = sqlx::query_as(
+        "SELECT org.id, org.name, CASE WHEN $2 THEN 'admin' ELSE role END, sites, roles FROM org
          LEFT JOIN member ON org_id = org.id AND account_id = $1
-         WHERE $2 OR role IS NOT NULL ORDER BY org.name, org.id",
+         CROSS JOIN LATERAL (
+             SELECT coalesce(array_agg(site_id), '{}') AS sites,
+                 coalesce(array_agg(site_member.role), '{}') AS roles
+             FROM site_member JOIN site ON site.id = site_id
+             WHERE site_member.account_id = $1 AND site.org_id = org.id) limited
+         WHERE $2 OR role IS NOT NULL OR sites <> '{}' ORDER BY org.name, org.id",
     )
     .bind(actor.account)
     .bind(actor.operator)
@@ -182,7 +326,14 @@ async fn memberships(app: &App, actor: &Actor) -> Result<Vec<(i64, String, Role)
     .await?;
     Ok(rows
         .into_iter()
-        .map(|(id, name, role)| (id, name, parse_role(&role)))
+        .map(|(id, name, role, sites, roles)| {
+            let roles = roles.iter().map(|role| parse_role(role));
+            let scope = match role {
+                Some(role) => Scope::Org(parse_role(&role)),
+                None => Scope::Sites(sites.into_iter().zip(roles).collect()),
+            };
+            (id, name, scope)
+        })
         .collect())
 }
 
@@ -220,11 +371,25 @@ pub async fn require_org(
         (None, []) => None,
         (None, _) => return Err(refuse("Choose an organization with the header Org")),
     };
-    let &(org, _, role) = found.ok_or_else(|| forbid("You have no access to this organization"))?;
-    if !request.method().is_safe() && role < Role::Editor {
-        return Err(forbid("You can look at everything here, but not change it"));
+    let (org, _, scope) = found.ok_or_else(|| forbid("You have no access to this organization"))?;
+    let highest = match scope {
+        Scope::Org(role) => *role,
+        Scope::Sites(roles) => {
+            let path = request.extensions().get().map(MatchedPath::as_str);
+            let mut open = FOR_SOME_SITES.iter();
+            if !open.any(|(method, known)| method == request.method() && path == Some(known)) {
+                return Err(forbid(
+                    "This takes access to the whole organization. Ask one of its admins.",
+                ));
+            }
+            roles.values().max().copied().unwrap_or_default()
+        }
+    };
+    if !request.method().is_safe() && highest < Role::Editor {
+        return Err(forbid(VIEW_ONLY));
     }
-    (request.extensions_mut()).insert(Access { org, role, actor });
+    let (org, scope) = (*org, scope.clone());
+    (request.extensions_mut()).insert(Access { org, scope, actor });
     Ok(next.run(request).await)
 }
 
@@ -276,7 +441,7 @@ impl FromRequestParts<App> for SiteId {
     type Rejection = Error;
 
     async fn from_request_parts(parts: &mut Parts, app: &App) -> Result<Self> {
-        let query = "SELECT id FROM site WHERE id = $1 AND org_id = $2";
+        let query = "SELECT id, id FROM site WHERE id = $1 AND org_id = $2";
         Ok(Self(owned(parts, app, query, "site").await?))
     }
 }
@@ -285,7 +450,7 @@ impl FromRequestParts<App> for BlueprintId {
     type Rejection = Error;
 
     async fn from_request_parts(parts: &mut Parts, app: &App) -> Result<Self> {
-        let query = "SELECT id FROM blueprint WHERE id = $1 AND org_id = $2";
+        let query = "SELECT id, NULL::bigint FROM blueprint WHERE id = $1 AND org_id = $2";
         Ok(Self(owned(parts, app, query, "blueprint").await?))
     }
 }
@@ -294,22 +459,26 @@ impl FromRequestParts<App> for DeviceId {
     type Rejection = Error;
 
     async fn from_request_parts(parts: &mut Parts, app: &App) -> Result<Self> {
-        let query = "SELECT id FROM device WHERE id = $1 AND org_id = $2";
+        let query = "SELECT id, site_id FROM device WHERE id = $1 AND org_id = $2";
         Ok(Self(owned(parts, app, query, "router").await?))
     }
 }
 
-/// The path parameter `id`, if it is something of this org.
+/// The path parameter `id`, if it is something of this org, and in a site where they
+/// may do this. The query also says in which one it is.
 async fn owned(parts: &mut Parts, app: &App, query: &'static str, what: &str) -> Result<i64> {
     let params = RawPathParams::from_request_parts(parts, app).await?;
     let id = params.iter().find(|(name, _)| *name == "id");
     let id: Option<i64> = id.and_then(|(_, id)| id.parse().ok());
-    let found: Option<i64> = sqlx::query_scalar(query)
+    let access = access(parts)?;
+    let found: Option<(i64, Option<i64>)> = sqlx::query_as(query)
         .bind(id)
-        .bind(access(parts)?.org)
+        .bind(access.org)
         .fetch_optional(&app.0.db)
         .await?;
-    found.ok_or_else(|| missing(what))
+    let (id, site) = found.ok_or_else(|| missing(what))?;
+    access.check(site, !parts.method.is_safe(), what)?;
+    Ok(id)
 }
 
 /// Without a provider, sessions end when the password changes.
@@ -402,10 +571,17 @@ pub async fn session(State(app): State<App>, headers: HeaderMap) -> Result<Proto
     if let Some(actor) = identify(&app, &headers).await? {
         let orgs = memberships(&app, &actor).await?.into_iter();
         session.orgs = orgs
-            .map(|(id, name, role)| Membership {
-                id,
-                name,
-                role: role.into(),
+            .map(|(id, name, scope)| {
+                let (role, sites) = match scope {
+                    Scope::Org(role) => (role, Vec::new()),
+                    Scope::Sites(roles) => (Role::Unspecified, site_roles(roles)),
+                };
+                Membership {
+                    id,
+                    name,
+                    role: role.into(),
+                    sites,
+                }
             })
             .collect();
         // Only after a login since then, which proves that the address is theirs.
@@ -428,6 +604,14 @@ pub async fn session(State(app): State<App>, headers: HeaderMap) -> Result<Proto
         session.operator = actor.operator;
     }
     Ok(Proto(session))
+}
+
+pub fn site_roles(roles: impl IntoIterator<Item = (i64, Role)>) -> Vec<SiteRole> {
+    let role = |(site_id, role): (i64, Role)| SiteRole {
+        site_id,
+        role: role.into(),
+    };
+    roles.into_iter().map(role).collect()
 }
 
 pub fn new_key() -> String {

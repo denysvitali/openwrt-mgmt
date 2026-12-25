@@ -1,11 +1,11 @@
 import { Alert, Button, Group, List, NativeSelect, Text } from "@mantine/core";
 import { IconInfoCircle, IconReplace } from "@tabler/icons-react";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useContext, useState } from "react";
 import type { Device, Site } from "../../gen/openwrt_mgmt/portal/v1/portal_pb";
 import type { Act } from "../App";
 import * as api from "../api";
 import { ago } from "../format";
-import { ErrorNotice, FormDialog, nameOf, useLoad } from "../ui";
+import { Access, ErrorNotice, FormDialog, nameOf, useLoad } from "../ui";
 
 /** Those whose place a router can take. */
 const gone = (device: Device, devices: Device[]) =>
@@ -20,7 +20,9 @@ type Props = {
 
 /** Takes over the settings of a router that is broken. */
 export function Replace({ device, devices, act, onClose }: Props) {
-  const choices = gone(device, devices).map((d) => ({
+  const { mayEdit } = useContext(Access);
+  const known = devices.filter((d) => mayEdit(d.siteId));
+  const choices = gone(device, known).map((d) => ({
     value: String(d.id),
     label: `${nameOf(d)} in ${d.site}, seen ${ago(d.secondsSinceSeen)}`,
   }));
