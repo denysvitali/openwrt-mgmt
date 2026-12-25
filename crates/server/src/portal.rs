@@ -8,7 +8,8 @@ use crate::glance::{self, Glance};
 use crate::http::{self, Body, Error, Proto, Result, refuse};
 use crate::{
     App, awaited, blueprint, cables, channel_plan, clients, config, connections, daily, firmware,
-    hex, metrics, oidc, orgs, outages, place, rollout, silent, tokens, updates, webhook, window,
+    hex, metrics, oidc, orgs, outages, place, rollout, silent, switches, tokens, updates, webhook,
+    window,
 };
 use axum::Extension;
 use axum::Router;
@@ -67,6 +68,7 @@ pub fn routes(app: App) -> Router<App> {
         .merge(orgs::org_routes())
         .merge(outages::routes())
         .merge(place::routes())
+        .merge(switches::routes())
         .merge(tokens::routes())
         .merge(webhook::routes())
         .merge(window::routes())

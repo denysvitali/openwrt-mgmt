@@ -2,7 +2,7 @@
 //! one. The server runs meanwhile, as the vault opens both.
 
 use crate::vault::Vault;
-use crate::{App, blueprint, fleet, webhook};
+use crate::{App, blueprint, fleet, switches, webhook};
 use sqlx::{AssertSqlSafe, PgPool};
 use std::time::Duration;
 
@@ -15,7 +15,7 @@ pub type Sealed = (
     fn(i64, i64) -> String,
 );
 
-pub const SEALED: [Sealed; 7] = [
+pub const SEALED: [Sealed; 8] = [
     ("site", "settings", ["id", "0"], |id, _| {
         fleet::site_place(id)
     }),
@@ -30,6 +30,9 @@ pub const SEALED: [Sealed; 7] = [
     }),
     ("webhook", "sealed", ["org_id", "0"], |org, _| {
         webhook::place(org)
+    }),
+    ("switch", "password", ["id", "0"], |id, _| {
+        switches::place(id)
     }),
     (
         "revision",
@@ -116,6 +119,7 @@ async fn renew_all(db: &PgPool, vault: &Vault) -> Result<(u64, u64), sqlx::Error
 #[cfg(test)]
 mod tests {
     use super::*;
+    use openwrt_mgmt_proto::portal::SaveSwitchRequest;
     use openwrt_mgmt_proto::settings::{BlueprintLinks, DeviceSettings, SiteSettings, Webhook};
     use openwrt_mgmt_proto::v1::Apply;
 
@@ -141,6 +145,9 @@ mod tests {
         let hook = Webhook::default();
         let own = DeviceSettings::default();
         let config = Apply::default();
+        let query = "INSERT INTO switch (device_id, address) VALUES ($1, '10.0.0.2') RETURNING id";
+        let query = sqlx::query_scalar(query).bind(device);
+        let switch: i64 = query.fetch_one(&db).await.unwrap();
         let stored = [
             ("UPDATE site SET settings = $1", old.seal(&fleet::site_place(site), &settings)),
             ("UPDATE site SET blueprint_links = $1", old.seal(&blueprint::links_place(site), &links)),
@@ -152,6 +159,10 @@ mod tests {
             (
                 "INSERT INTO webhook (org_id, sealed) SELECT id, $1 FROM org",
                 old.seal(&webhook::place(org), &hook),
+            ),
+            (
+                "UPDATE switch SET password = $1",
+                old.seal(&switches::place(switch), &SaveSwitchRequest::default()),
             ),
             (
                 "INSERT INTO revision (org_id, device_id, number, rollout, first, overwrite, config)
@@ -168,8 +179,8 @@ mod tests {
             sqlx::query(query).bind(sealed).execute(&db).await.unwrap();
         }
 
-        assert_eq!(renew_all(&db, &new).await.unwrap(), (0, 7));
-        assert_eq!(renew_all(&db, &both).await.unwrap(), (7, 0));
+        assert_eq!(renew_all(&db, &new).await.unwrap(), (0, 8));
+        assert_eq!(renew_all(&db, &both).await.unwrap(), (8, 0));
         // Now without the old one, and nothing is left to do after that.
         assert_eq!(renew_all(&db, &new).await.unwrap(), (0, 0));
         let query = "SELECT settings FROM site";
@@ -194,6 +205,7 @@ mod tests {
             "refused_key.public_key",
             "refused_key.token",
             "session.sha256",
+            "switch_config.files",
         ];
         assert_eq!(found, others);
     }

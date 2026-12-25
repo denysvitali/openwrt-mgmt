@@ -20,6 +20,7 @@ mod reload;
 mod report;
 mod scan;
 mod store;
+mod switches;
 mod system;
 mod tailscale;
 mod tailscaled;

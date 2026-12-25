@@ -363,6 +363,11 @@ fn things(site: &str, device: &str) -> Vec<(Method, String)> {
         (Method::POST, format!("{device}/restart")),
         (Method::POST, format!("{device}/log")),
         (Method::POST, format!("{device}/openwrt")),
+        (Method::GET, format!("{device}/switches")),
+        (Method::POST, format!("{device}/switches")),
+        (Method::PUT, format!("{device}/switches/1")),
+        (Method::DELETE, format!("{device}/switches/1")),
+        (Method::GET, format!("{device}/switches/1/changes")),
         (Method::POST, format!("{device}/openwrt/install")),
         (Method::POST, format!("{device}/revisions/1/start")),
         (Method::POST, format!("{device}/revisions/1/continue")),
@@ -396,6 +401,7 @@ async fn state(db: &PgPool) -> String {
              (SELECT string_agg(m::text, ';' ORDER BY account_id, org_id) FROM member m),
              (SELECT string_agg(l::text, ';' ORDER BY account_id, site_id) FROM site_member l),
              (SELECT string_agg(i::text, ';' ORDER BY id) FROM invitation i),
+             (SELECT string_agg(w::text, ';' ORDER BY id) FROM switch w),
              (SELECT string_agg(k::text, ';' ORDER BY id) FROM api_key k),
              (SELECT string_agg(e::text, ';' ORDER BY id) FROM event e),
              (SELECT count(*) FROM enrollment_token))",
@@ -1042,7 +1048,9 @@ async fn orgs_cannot_reach_each_other(db: PgPool) {
          INSERT INTO api_key (org_id, sha256, name, role, created_by)
              VALUES ({ours}, 'x', 'ours', 'viewer', '');
          INSERT INTO enrollment_token (sha256, org_id, site_id, expires_at, name)
-             SELECT id::text::bytea, org_id, id, now() + interval '1 day', 'Image' FROM site;"
+             SELECT id::text::bytea, org_id, id, now() + interval '1 day', 'Image' FROM site;
+         INSERT INTO switch (device_id, address)
+             SELECT id, '10.0.0.2' FROM device WHERE org_id = {ours};"
     )))
     .execute(&db)
     .await
@@ -1162,6 +1170,21 @@ async fn orgs_cannot_reach_each_other(db: PgPool) {
     };
     let copy = server.send(Method::POST, &own, &eve, theirs, copy);
     assert_eq!(copy.await.status(), StatusCode::NOT_FOUND);
+    // Neither through a router of her own.
+    let own = format!("/api/devices/{}/switches/1", overview.devices[0].id);
+    let save = openwrt_mgmt_proto::portal::SaveSwitchRequest {
+        address: "10.0.0.3".into(),
+        password: "x".into(),
+    };
+    let changes = format!("{own}/changes");
+    for (method, path) in [
+        (Method::PUT, &own),
+        (Method::DELETE, &own),
+        (Method::GET, &changes),
+    ] {
+        let tried = server.send(method.clone(), path, &eve, theirs, save.clone());
+        assert_eq!(tried.await.status(), StatusCode::NOT_FOUND, "{method}");
+    }
     let device: i64 = device.rsplit('/').next().unwrap().parse().unwrap();
     let item = Item {
         device_id: device,
@@ -1615,6 +1638,20 @@ async fn every_change_leaves_an_event_in_its_org(db: PgPool) {
         EventKind::UpdateRequested,
     )
     .await;
+    let switch = |address: &str| {
+        let switch = openwrt_mgmt_proto::portal::SaveSwitchRequest {
+            address: address.into(),
+            password: "secret".into(),
+        };
+        switch.encode_to_vec()
+    };
+    let switches = path(&device, "switches");
+    let first = switch("10.0.0.2");
+    ann(post(), &switches, first, EventKind::SwitchAdded).await;
+    let one = format!("{switches}/1");
+    let moved = switch("10.0.0.3");
+    ann(put(), &one, moved, EventKind::SwitchSaved).await;
+    ann(delete(), &one, none(), EventKind::SwitchRemoved).await;
     // There and back.
     let second = id_of("SELECT id FROM site WHERE name = 'Second'").await;
     let queued = "UPDATE revision SET state = 'cancelled' WHERE state = 'queued'";

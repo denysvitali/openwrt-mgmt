@@ -141,12 +141,22 @@ async fn replace_by(app: &App, org: i64, actor: &str, id: i64, old: i64) -> Resu
     .await?;
     fleet::drop_orphans(&mut *tx).await?;
     settle(app, &mut tx, id, takeover.old.site, &takeover.settings).await?;
+    // It is where the old one was, so it can read the same switches.
+    sqlx::query(
+        "UPDATE switch SET device_id = $2 WHERE device_id = $1
+         AND address NOT IN (SELECT address FROM switch WHERE device_id = $2)",
+    )
+    .bind(old)
+    .bind(id)
+    .execute(&mut *tx)
+    .await?;
     let kind = EventKind::Replaced;
     events::record(&mut tx, About::Device(id), kind, actor, &name).await?;
     tx.commit().await?;
     app.0.online.disconnect(old);
     // Its new site may want another agent.
     app.0.online.send(id, Event::Update);
+    app.0.online.send(id, Event::Switches);
     Ok(())
 }
 

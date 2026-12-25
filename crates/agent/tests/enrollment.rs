@@ -12,7 +12,8 @@ use openwrt_mgmt_proto::portal::{
     Device, DeviceDetail, EnrollmentToken, EventKind, Events, Import, ImportRequest,
     InstallOpenwrtRequest, LoginRequest, Metrics, Neighborhood, OutageCause, Outages, Overview,
     Preview, RestoreRequest, RevisionDetail, RevisionState, Role, RolloutState, SaveSiteRequest,
-    SaveWebhookRequest, Series, SiteDetail, Traffic, Webhook,
+    SaveSwitchRequest, SaveWebhookRequest, Series, SiteDetail, SwitchState, Switches, Traffic,
+    Webhook,
 };
 use openwrt_mgmt_proto::settings::{
     Action, Band, BlockedDevice, DeviceSettings, Edit, Hours, Network, OwnNetwork, Radio, Security,
@@ -20,8 +21,9 @@ use openwrt_mgmt_proto::settings::{
 };
 use openwrt_mgmt_proto::v1::{
     AccessPoint, AgentMessage, DeviceInfo, FirmwareStatus, FirmwareStep, Hello, InstalledPackage,
-    Interface, Option as UciOption, Report, ServerMessage, Station, Status, System, SystemLog,
-    UpgradeFailure, UpgradeProgress, UpgradeStep, agent_message, option::Value, server_message,
+    Interface, Option as UciOption, Report, ServerMessage, Station, Status, SwitchProblem,
+    SwitchReport, System, SystemLog, UpgradeFailure, UpgradeProgress, UpgradeStep, agent_message,
+    option::Value, server_message,
 };
 use openwrt_mgmt_proto::{Message, signed_content};
 use openwrt_mgmt_server::{
@@ -3438,4 +3440,137 @@ async fn openwrt_is_upgraded_one_router_at_a_time(db: PgPool) {
     let failures = "SELECT count(*) FROM event WHERE kind = 'EVENT_KIND_OPENWRT_FAILED'";
     let failures: i64 = sqlx::query_scalar(failures).fetch_one(&db).await.unwrap();
     assert_eq!(failures, 1);
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn reads_switches_next_to_the_router(db: PgPool) {
+    let (server, ca) = setup(db).await;
+    let token = server.add_site_and_token().await;
+    let status = Status {
+        protocol_version: 13,
+        agent_version: "0.6.0".into(),
+        ..Default::default()
+    };
+    let router = Scripted::connect(&server, &ca, &token, status.clone());
+    let id = server.wait_for_device("pending", true, false).await;
+    let path = format!("/api/devices/{id}/switches");
+    let login = |address: &str, password: &str| SaveSwitchRequest {
+        address: address.into(),
+        password: password.into(),
+    };
+    let add = async |address: &str| {
+        let added = server.send(Method::POST, &path, login(address, "geheim"));
+        added.await.status()
+    };
+    // Its site is not known to be the right one yet.
+    assert_eq!(add("10.1.1.2").await, StatusCode::BAD_REQUEST);
+    let approve = format!("/api/devices/{id}/approve");
+    server.send(Method::POST, &approve, ()).await;
+    assert_eq!(add("10.1.1.2").await, StatusCode::NO_CONTENT);
+    assert_eq!(add("10.1.1.2").await, StatusCode::BAD_REQUEST);
+    assert_eq!(add("8.8.8.8").await, StatusCode::BAD_REQUEST);
+
+    // The router may still test a config until its first report, so it waits for that.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let watched = |router: &Scripted| {
+        let heard = router.heard.lock().unwrap();
+        heard.iter().rev().find_map(|body| match body {
+            server_message::Body::WatchSwitches(watch) => Some(watch.switches.clone()),
+            _ => None,
+        })
+    };
+    assert_eq!(watched(&router), None);
+    router.report(None);
+    let wait_for = async |router: &Scripted, addresses: &[(&str, &str)]| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let all = watched(router);
+            let now = all.as_ref().map(|all| {
+                let login = |s: &openwrt_mgmt_proto::v1::SwitchLogin| {
+                    (s.address.clone(), s.password.clone())
+                };
+                all.iter().map(login).collect::<Vec<_>>()
+            });
+            let wanted = addresses.iter();
+            let wanted: Vec<_> = wanted
+                .map(|(a, p)| (a.to_string(), p.to_string()))
+                .collect();
+            if now.as_ref() == Some(&wanted) {
+                return all.unwrap();
+            }
+            assert!(Instant::now() < deadline, "{now:?}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    let first = wait_for(&router, &[("10.1.1.2", "geheim")]).await[0].id;
+    assert_eq!(add("10.1.0.2").await, StatusCode::NO_CONTENT);
+    let both = wait_for(&router, &[("10.1.1.2", "geheim"), ("10.1.0.2", "geheim")]).await;
+
+    let list = async || -> Switches { decode(server.send(Method::GET, &path, ()).await).await };
+    let shows = async |states: [SwitchState; 2]| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let all = list().await.switches;
+            if all.iter().map(|s| s.state()).eq(states) {
+                return all;
+            }
+            assert!(Instant::now() < deadline, "{all:?}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    shows([SwitchState::Unspecified; 2]).await;
+    let files = [
+        ("sys.b", "{mac:'020000000001',id:'7377',ver:'322e3230'}"),
+        ("link.b", "{prt:0x02,en:0x03,lnk:0x01,spd:[0x02,0x07]}"),
+    ];
+    router.say(agent_message::Body::SwitchReport(SwitchReport {
+        id: first,
+        files: files.map(|(n, t)| (n.to_string(), t.to_string())).into(),
+        ..Default::default()
+    }));
+    router.say(agent_message::Body::SwitchReport(SwitchReport {
+        id: both[1].id,
+        problem: SwitchProblem::WrongPassword.into(),
+        ..Default::default()
+    }));
+    let all = shows([SwitchState::Online, SwitchState::WrongPassword]).await;
+    assert_eq!((&*all[0].name, all[0].ports[0].speed), ("sw", 1000));
+
+    // Only who knows the password can send it elsewhere.
+    let second = format!("{path}/{}", both[1].id);
+    let save = async |address: &str, password: &str| {
+        let saved = server.send(Method::PUT, &second, login(address, password));
+        saved.await.status()
+    };
+    assert_eq!(save("10.1.0.3", "").await, StatusCode::BAD_REQUEST);
+    assert_eq!(save("10.1.0.2", "").await, StatusCode::NO_CONTENT);
+    assert_eq!(save("10.1.0.3", "neu").await, StatusCode::NO_CONTENT);
+    wait_for(&router, &[("10.1.1.2", "geheim"), ("10.1.0.3", "neu")]).await;
+    let removed = server.send(Method::DELETE, &second, ()).await;
+    assert_eq!(removed.status(), StatusCode::NO_CONTENT);
+    wait_for(&router, &[("10.1.1.2", "geheim")]).await;
+
+    // After a while without a connection, it is asked again. An older agent never is.
+    drop(router);
+    server.wait_for_device("offline", false, true).await;
+    let router = Scripted::connect(&server, &ca, "", status.clone());
+    server.wait_for_device("back", true, true).await;
+    router.report(None);
+    wait_for(&router, &[("10.1.1.2", "geheim")]).await;
+    drop(router);
+    server.wait_for_device("offline", false, true).await;
+    let old = Status {
+        protocol_version: 12,
+        ..status
+    };
+    let router = Scripted::connect(&server, &ca, "", old);
+    server.wait_for_device("back", true, true).await;
+    router.report(None);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while list().await.problem.is_empty() {
+        assert!(Instant::now() < deadline);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(watched(&router), None);
 }

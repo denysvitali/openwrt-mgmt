@@ -14,6 +14,12 @@ What would make people choose this, in the order to build it.
 - [ ] **Try OpenWrt upgrades on real routers** (S). The VM only has a fake build service. First by hand, on one with little flash, then from the portal.
 - [ ] **Allow OpenWrt upgrades with programs on a disk again** (S). Once it is known why one did not come back on 2026-12-24, and one worked on a real router. Then `firmware::problem` only has to refuse agents without the way back to the disk, by their protocol version.
 
+## Switches
+
+- [ ] **Try it on real switches** (S). The files are from a real CSS326, but the agent has only read a fake one. Then compare the portal with the web page of the switch.
+- [ ] **Charts of their ports** (M). Traffic and errors, as with the ports of routers. Now there is only what goes on right now.
+- [ ] **Switches in the lists and the map of a site** (M). They are only on the page of the router that reads them, and devices behind them do not say so.
+
 ## Wi-Fi
 
 - [ ] **Try passwords on real radios** (S). Several on one Wi-Fi, and those that lead to another network, have only run on simulated ones. Best on one from MediaTek and one from Qualcomm, whose drivers differ most.

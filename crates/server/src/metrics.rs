@@ -3,7 +3,7 @@
 
 use crate::auth::Access;
 use crate::exposure::Firewall;
-use crate::{App, awaited, backup, cables, firmware, fleet, glance, rollout, updates};
+use crate::{App, awaited, backup, cables, firmware, fleet, glance, rollout, switches, updates};
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::get;
@@ -179,6 +179,15 @@ async fn metrics(app: &App, org: Option<i64>) -> Result<String, StatusCode> {
         "openwrt_mgmt_router_cable_slower",
         "Its cable towards the internet was faster within the last days.",
         &|p| yes(cables::slow(&report(p)?, cables.get(&p.device.id)).is_some()),
+    );
+    gauge(
+        "openwrt_mgmt_router_switch_silent",
+        "It cannot read one of its switches.",
+        &|p| {
+            yes(switches::have_problem(
+                &app.0.online.switches(p.device.id)?,
+            )?)
+        },
     );
     gauge(
         "openwrt_mgmt_router_wifi_clients",

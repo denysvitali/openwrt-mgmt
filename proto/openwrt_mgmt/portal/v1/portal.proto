@@ -1128,6 +1128,119 @@ enum EventKind {
   // It is from a backup, or another copy took over. The detail says how many changes were
   // cancelled, and how many on trial stay.
   EVENT_KIND_DATABASE_RESTORED = 82;
+
+  // About a router again, and a switch that it reads. The detail says which one.
+  EVENT_KIND_SWITCH_ADDED = 90;
+  EVENT_KIND_SWITCH_SAVED = 91;
+  EVENT_KIND_SWITCH_REMOVED = 92;
+  // Its config is another one than before. Nobody can do that from here.
+  EVENT_KIND_SWITCH_CHANGED = 93;
+}
+
+// The switches that a router reads.
+message Switches {
+  repeated Switch switches = 1;
+  // Others by MikroTik that the router sees, which may be switches too.
+  repeated FoundSwitch found = 2;
+  // Why it cannot read any, if so.
+  string problem = 3;
+}
+
+message FoundSwitch {
+  string address = 1;
+  string mac = 2;
+}
+
+message SaveSwitchRequest {
+  // IPv4, in a network of the router.
+  string address = 1;
+  // Empty to leave it as it is. The portal never gets it back.
+  string password = 2;
+}
+
+// What it said last, or only its config if the router is offline.
+message Switch {
+  int64 id = 1;
+  string address = 2;
+  SwitchState state = 3;
+  string name = 4;
+  string model = 5;
+  // Of SwOS.
+  string version = 6;
+  string serial = 7;
+  string mac = 8;
+  uint64 uptime_secs = 9;
+  // In °C. Unset if it does not tell.
+  optional int32 temperature = 10;
+  // Unix time. 0 if it was never read.
+  int64 read_at = 11;
+  repeated SwitchPort ports = 12;
+  repeated SwitchVlan vlans = 13;
+  // What looks wrong in its config, in plain words.
+  repeated string warnings = 14;
+}
+
+enum SwitchState {
+  // The router did not say yet.
+  SWITCH_STATE_UNSPECIFIED = 0;
+  SWITCH_STATE_ONLINE = 1;
+  SWITCH_STATE_SILENT = 2;
+  SWITCH_STATE_WRONG_PASSWORD = 3;
+  SWITCH_STATE_NOT_SWOS = 4;
+  SWITCH_STATE_ELSEWHERE = 5;
+  // Another one than before answers at the address.
+  SWITCH_STATE_REPLACED = 6;
+  SWITCH_STATE_ROUTER_OFFLINE = 7;
+}
+
+message SwitchPort {
+  uint32 number = 1;
+  string name = 2;
+  bool disabled = 3;
+  bool up = 4;
+  // In Mbit/s, 0 if unknown.
+  uint32 speed = 5;
+  // For what comes without a tag.
+  uint32 default_vlan = 6;
+  // It is a member of these.
+  repeated uint32 vlans = 7;
+  // In bytes per second, from its point of view.
+  double received_per_sec = 8;
+  double sent_per_sec = 9;
+  // That arrived broken, since the switch started or someone reset them.
+  uint64 errors = 10;
+  // Those that it hears on this port.
+  repeated SwitchClient clients = 11;
+  // Names of other switches that are behind it.
+  repeated string leads_to = 12;
+  // Of a module, if there is one: vendor and part number.
+  string module = 13;
+}
+
+message SwitchClient {
+  string mac = 1;
+  uint32 vlan = 2;
+  // As the router knows it. Can be empty.
+  string name = 3;
+}
+
+message SwitchVlan {
+  uint32 id = 1;
+  string name = 2;
+  // Numbers of ports.
+  repeated uint32 ports = 3;
+}
+
+// The newest first.
+message SwitchChanges {
+  repeated SwitchChange changes = 1;
+}
+
+message SwitchChange {
+  // Unix time when the router noticed.
+  int64 at = 1;
+  // Empty for how it was when it was added.
+  repeated DiffLine lines = 2;
 }
 
 // Named as in OpenTelemetry. Counters are rates per second.

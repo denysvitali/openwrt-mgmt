@@ -23,6 +23,8 @@ message AgentMessage {
     SystemLog system_log = 9;
     // Answers DisconnectClient.
     DisconnectAnswer disconnect_answer = 10;
+    // Since protocol version 13.
+    SwitchReport switch_report = 11;
   }
 }
 
@@ -46,6 +48,8 @@ message ServerMessage {
     InstallFirmware install_firmware = 11;
     // Since protocol version 8.
     DisconnectClient disconnect_client = 12;
+    // Since protocol version 13.
+    WatchSwitches watch_switches = 13;
   }
 }
 
@@ -374,6 +378,42 @@ message DisconnectClient {
 message DisconnectAnswer {
   // Why it did not. Empty if it did.
   string problem = 1;
+}
+
+// The switches next to the router that it should read every minute, in place of those
+// from before. It only reads, keeps the passwords in memory, and forgets all of
+// this when the connection ends.
+message WatchSwitches {
+  repeated SwitchLogin switches = 1;
+}
+
+// A switch with SwOS from MikroTik, which cannot connect to the server itself.
+message SwitchLogin {
+  // Comes back in SwitchReport.
+  int64 id = 1;
+  // IPv4. The router refuses any that is not private and in one of its own networks.
+  string address = 2;
+  // Of "admin", the only user there is.
+  string password = 3;
+}
+
+message SwitchReport {
+  int64 id = 1;
+  SwitchProblem problem = 2;
+  // What its web page is made from, by name, such as "link.b". Exactly as the switch
+  // says it, as the server knows better than older agents what it means. Of
+  // "stats.b", only some counters. Empty if there is a problem.
+  map<string, string> files = 3;
+}
+
+enum SwitchProblem {
+  SWITCH_PROBLEM_UNSPECIFIED = 0;
+  // The router has no private network with this address.
+  SWITCH_PROBLEM_ELSEWHERE = 1;
+  SWITCH_PROBLEM_SILENT = 2;
+  SWITCH_PROBLEM_WRONG_PASSWORD = 3;
+  // Something else answers there.
+  SWITCH_PROBLEM_NOT_SWOS = 4;
 }
 
 // Asks for the end of the system log. It can tell what people do, so only editors

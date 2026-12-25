@@ -89,6 +89,7 @@ const start = () => ({
   channels: {} as MessageInitShape<typeof P.ChannelPlanSchema>,
   metrics: {} as MessageInitShape<typeof P.MetricsSchema>,
   outages: {} as MessageInitShape<typeof P.OutagesSchema>,
+  switches: {} as MessageInitShape<typeof P.SwitchesSchema>,
   events: {} as MessageInitShape<typeof P.EventsSchema>,
   settings: create(S.SiteSettingsSchema, { country: "CH" }),
   detail: {
@@ -308,6 +309,28 @@ export async function serve(page: Page): Promise<State> {
       return device(match[1])
         ? answer(P.DeviceDetailSchema, state.detail)
         : refuse(404, "This router does not exist");
+    if (on("GET", /\/switches$/))
+      return answer(P.SwitchesSchema, state.switches);
+    if (on("POST", /\/switches$/)) {
+      const { address } = fromBinary(P.SaveSwitchRequestSchema, body);
+      state.switches = {
+        switches: [...(state.switches.switches ?? []), { id: 9n, address }],
+      };
+      return done();
+    }
+    if (on("GET", /\/switches\/\d+\/changes$/))
+      return answer(P.SwitchChangesSchema, {
+        changes: [
+          {
+            at: 1790000000n,
+            lines: [
+              { text: "VLAN 50: ports 25, 26" },
+              { added: true, text: "VLAN 50: ports 26" },
+            ],
+          },
+          { at: 1780000000n },
+        ],
+      });
     if (on("GET", /\/import$/)) return answer(P.ImportSchema, {});
     if (on("GET", /metrics\/\d+$/))
       return answer(P.MetricsSchema, state.metrics);

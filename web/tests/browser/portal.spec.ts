@@ -8,6 +8,7 @@ import {
   ConfigState,
   OpeningKind,
   Role,
+  SwitchState,
 } from "../../gen/openwrt_mgmt/portal/v1/portal_pb";
 import {
   NetworkSchema,
@@ -30,6 +31,7 @@ const PAGES = [
   ["routers/10/network", "gateway"],
   ["routers/10/wifi", "gateway"],
   ["routers/10/clients", "gateway"],
+  ["routers/10/switches", "gateway"],
   ["routers/10/firewall", "gateway"],
   ["routers/10/dhcp", "gateway"],
   ["routers/10/tailscale", "gateway"],
@@ -511,4 +513,75 @@ test("OpenWrt is not upgraded where that is known to go wrong", async ({
   await expect(page.getByText("programs on a disk")).toBeVisible();
   await expect(page.getByRole("button", { name: "Upgrade" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: /^Look/ })).toHaveCount(0);
+});
+
+test("a switch, its ports and what changed", async ({ page, server }) => {
+  server.switches = { found: [{ address: "10.1.0.2", mac: "cc:2d:e0:0:0:1" }] };
+  await page.goto("/#routers/10/switches");
+  await page.getByRole("button", { name: "Add 10.1.0.2" }).click();
+  await expect(page.getByLabel("Address")).toHaveValue("10.1.0.2");
+  await page.getByLabel("Password").first().fill("secret");
+  await page.getByRole("button", { name: "Add", exact: true }).last().click();
+  await expect(page.getByText("Waiting for the router")).toBeVisible();
+
+  const port = (number: number, more = {}) => ({
+    number,
+    name: `Port${number}`,
+    defaultVlan: 30,
+    vlans: [1, 30],
+    ...more,
+  });
+  server.switches = {
+    switches: [
+      {
+        id: 9n,
+        address: "10.1.0.2",
+        state: SwitchState.ONLINE,
+        name: "sw-1",
+        model: "CSS326-24G-2S+",
+        version: "2.20",
+        mac: "cc:2d:e0:00:00:01",
+        uptimeSecs: 90000n,
+        temperature: 62,
+        ports: [
+          ...Array.from({ length: 24 }, (_, i) => port(i + 1)),
+          port(25, {
+            name: "Uplink",
+            up: true,
+            speed: 10000,
+            leadsTo: ["sw-2 (10.1.1.2)"],
+            receivedPerSec: 125000,
+            clients: [{ mac: "02:00:00:00:00:07", name: "elsewhere" }],
+          }),
+          port(26, {
+            up: true,
+            clients: [
+              { mac: "02:00:00:00:00:08", name: "nas", vlan: 30 },
+              { mac: "02:00:00:00:00:09", vlan: 30 },
+            ],
+          }),
+        ],
+        vlans: [{ id: 30, ports: [1, 2, 3, 25] }],
+        warnings: ["Port 3 puts devices into VLAN 20, but is not a member."],
+      },
+    ],
+  };
+  await page.reload();
+  await page.getByRole("button", { name: "sw-1" }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByText("Port 3 puts devices")).toBeVisible();
+  await expect(dialog.getByText("10 Gbit/s")).toBeVisible();
+  await expect(dialog.getByText("sw-2 (10.1.1.2)")).toBeVisible();
+  await expect(dialog.getByText("1–3, 25")).toBeVisible();
+  await expect(dialog.getByText("+ VLAN 50: ports 26")).toBeVisible();
+  await expect(dialog.getByText("nas")).toBeVisible();
+  await expect(dialog.getByText("02:00:00:00:00:09")).toBeVisible();
+  await expect(dialog.getByText("elsewhere")).toHaveCount(0);
+  await expect(dialog.getByText("Port 7")).toHaveCount(0);
+  await dialog.getByRole("button", { name: "Show all 26 ports" }).click();
+  await expect(dialog.getByText("Port 7")).toBeVisible();
+  const tooWide = await dialog.evaluate((d) => d.scrollWidth - d.clientWidth);
+  expect(tooWide).toBeLessThanOrEqual(0);
+  await dialog.getByRole("button", { name: "Edit" }).click();
+  await expect(page.getByLabel("Address")).toHaveValue("10.1.0.2");
 });

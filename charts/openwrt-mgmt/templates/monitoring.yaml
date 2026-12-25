@@ -159,6 +159,14 @@ spec:
           annotations:
             summary: {{ `The cable from {{ $labels.router }} in {{ $labels.site }} towards the internet is slower than before` | quote }}
             description: {{ printf "Often, the cable or its plug is broken. The router's page has both speeds. %s%s" $page $org | quote }}
+        - alert: OpenWrtSwitchSilent
+          expr: max by (id, org, site, router) (openwrt_mgmt_router_switch_silent{job="{{ $job }}"}) == 1
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: {{ `A switch next to {{ $labels.router }} in {{ $labels.site }} cannot be read` | quote }}
+            description: {{ printf "It is off, or has another password or address. The router's page says which one. %s%s" $page $org | quote }}
         - alert: OpenWrtMgmtDown
           expr: absent(up{job="{{ $job }}"} == 1)
           for: 10m

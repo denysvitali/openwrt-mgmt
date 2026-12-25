@@ -1198,6 +1198,7 @@ version = "0.6.0"
 dependencies = [
  "axum",
  "http-body-util",
+ "md-5",
  "openwrt-mgmt-e2e",
  "openwrt-mgmt-proto",
  "openwrt-mgmt-server",

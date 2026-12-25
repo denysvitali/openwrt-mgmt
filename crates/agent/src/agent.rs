@@ -8,6 +8,7 @@ use crate::packages;
 use crate::reload::{self, Reload};
 use crate::scan::Scanner;
 use crate::store::Store;
+use crate::switches::Watch;
 use crate::system::ubus;
 use crate::tailscale::{self, Change, Step};
 use crate::{firmware, limits, log, luci, report, upgrade};
@@ -137,6 +138,7 @@ impl Agent {
         let mut works = false;
         let mut shown = UpgradeStep::Unspecified;
         let mut held_back: Option<Hold> = None;
+        let mut switches = Watch::default();
         loop {
             if connection.approved
                 && let Some(done) = self.packages.finish()
@@ -227,6 +229,9 @@ impl Agent {
             if let Some(found) = self.scanner.finish() {
                 connection.send_body(agent_message::Body::WifiScan(found))?;
             }
+            for report in switches.tick() {
+                connection.send_body(agent_message::Body::SwitchReport(report))?;
+            }
             let message = connection.poll()?;
             if reported.is_some() && !works {
                 // An upgrade waits for this. Reports are where a new version may
@@ -252,6 +257,10 @@ impl Agent {
                 }
                 Some(Body::ScanWifi(_)) => {
                     self.scanner.start();
+                    continue;
+                }
+                Some(Body::WatchSwitches(watch)) => {
+                    switches.set(watch.switches);
                     continue;
                 }
                 Some(Body::FindFirmware(_)) => {

@@ -384,6 +384,29 @@ For those without Tailscale: single tunnels with phones, computers and other rou
 - Whoever is in the tunnel reaches the router itself, and the LAN and the internet if an admin wants that, but not each other.
 - `qr.ts` draws the code, so there is no library for it. Its test has codes that a scanner has read.
 
+### Switches
+
+Small switches from MikroTik run SwOS, which cannot connect to a server, run scripts or do HTTPS. All it has is a web page that gets its data from a few files, such
+as `link.b`. So a router next to them reads these for the server, every minute (`switches.rs` in the agent). Seen on a CSS326 with SwOS 2.20. SNMP would be official, but knows no VLANs.
+
+- **It only reads.** SwOS puts each change in place at once and never goes back by itself, so a wrong VLAN would need someone at the switch.
+- The agent sends the files as they are, and the server knows what they mean (`swos.rs`). They are not documented, so a new SwOS may need a change, but no new agent.
+  Of the counters, it only sends those that are used, as the rest would be most of it.
+- The list of files is part of the agent, which only asks private addresses in networks that the router is in. So a compromised server cannot use this to look around elsewhere.
+- **The password** is that of the only user there is. The server encrypts it, and the router has it in memory for as long as it is connected. It also has to be entered
+  again when the address changes, or an editor could have it sent to a device of their own. Anyone who sees the traffic can try passwords on what SwOS takes as proof.
+- What a switch does right now is in memory, as with routers. The database has its last 50 configs, as files. They are compared after putting both into words, so
+  that another version of the server does not look like a change.
+- A switch is known by its MAC address. If another one answers at its address, nothing is mixed up, and the portal says so.
+- The portal warns if a port puts devices into a VLAN without being a member, and if the two ends of a cable between two switches have different VLANs. Which port leads
+  to which switch comes from where they hear each other's MAC address.
+- The router gets the list only after its first report. Before that, it may be testing a config, and then it listens for nothing else.
+- Neighbors with an address by MikroTik are offered. Whether they have SwOS shows once they are added.
+- A router that takes the place of another one gets its switches.
+
+**RouterOS** was looked at too, but not built. There are no packages by others, so it would take a script on the router. What was tried on 7.25.3 in a VM: its safe mode
+undoes changes if a script ends, but not after a power cut, and not with more than 100 changes.
+
 ### Rolling out
 
 Saving settings changes no router. An admin reviews what would change on each one, in plain words and with a warning if devices may not be able to

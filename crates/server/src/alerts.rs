@@ -7,7 +7,7 @@
 
 use crate::metrics::connections;
 use crate::webhook::{self, Message};
-use crate::{App, awaited, backup, cables, firmware, glance, rollout, updates};
+use crate::{App, awaited, backup, cables, firmware, glance, rollout, switches, updates};
 use openwrt_mgmt_proto::portal::AgentUpdate;
 use openwrt_mgmt_proto::settings::Webhook;
 use serde_json::json;
@@ -47,10 +47,11 @@ enum Kind {
     StorageFull,
     MemoryFull,
     SlowCable,
+    SwitchSilent,
 }
 
 impl Kind {
-    const ALL: [Self; 15] = [
+    const ALL: [Self; 16] = [
         Self::Offline,
         Self::ConfigFailed,
         Self::Restored,
@@ -66,6 +67,7 @@ impl Kind {
         Self::StorageFull,
         Self::MemoryFull,
         Self::SlowCable,
+        Self::SwitchSilent,
     ];
 
     fn name(self) -> &'static str {
@@ -85,6 +87,7 @@ impl Kind {
             Self::StorageFull => "storage_full",
             Self::MemoryFull => "memory_full",
             Self::SlowCable => "slow_cable",
+            Self::SwitchSilent => "switch_silent",
         }
     }
 
@@ -97,7 +100,9 @@ impl Kind {
             Self::RolloutWaits | Self::ClientsMissing | Self::Restored => 2,
             // These have waited long before that.
             Self::WifiSilent => 2,
-            Self::PacketLoss | Self::UpgradeSilent | Self::ConnectionsFull => 5,
+            Self::PacketLoss | Self::UpgradeSilent | Self::ConnectionsFull | Self::SwitchSilent => {
+                5
+            }
             // Longer than an update of the server takes.
             Self::Offline | Self::UpdateSilent => 8,
             // An update of the agent needs storage for a while.
@@ -241,6 +246,14 @@ impl Kind {
                 "The cable from {} towards the internet is as fast as before, or has been like \
                  this for a week."
                     .into(),
+            ),
+            (Self::SwitchSilent, false) => (
+                "Switch cannot be read",
+                "A switch next to {} does not answer, or not as expected.".into(),
+            ),
+            (Self::SwitchSilent, true) => (
+                "Switch answers again",
+                "All switches next to {} answer.".into(),
             ),
         }
     }
@@ -536,6 +549,9 @@ async fn observe(app: &App, losses: &mut Losses, busy: &HashSet<i64>) -> sqlx::R
                     Kind::SlowCable => report.as_ref().map_or(Now::Unknown, |r| {
                         Now::is(cables::slow(r, cables.get(&id)).is_some())
                     }),
+                    Kind::SwitchSilent => (app.0.online.switches(id))
+                        .and_then(|heard| switches::have_problem(&heard))
+                        .map_or(Now::Unknown, Now::is),
                 };
                 let step = step(known, now, kind.patience(), router.watched);
                 take(db, id, kind, step).await?;

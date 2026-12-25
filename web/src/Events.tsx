@@ -13,6 +13,7 @@ import {
   IconPointFilled,
   IconRotate,
   IconRouter,
+  IconServer2,
   IconUser,
   IconWifi,
   IconWorld,
@@ -83,6 +84,10 @@ export const WHAT: Record<EventKind, string> = {
   [EventKind.WEBHOOK_SAVED]: "Notifications set up",
   [EventKind.WEBHOOK_REMOVED]: "Notifications turned off",
   [EventKind.DATABASE_RESTORED]: "Database restored or replaced",
+  [EventKind.SWITCH_ADDED]: "Switch added",
+  [EventKind.SWITCH_SAVED]: "Switch saved",
+  [EventKind.SWITCH_REMOVED]: "Switch removed",
+  [EventKind.SWITCH_CHANGED]: "Settings of a switch changed",
 };
 
 const ICONS: Partial<Record<EventKind, typeof IconCheck>> = {
@@ -119,6 +124,10 @@ const ICONS: Partial<Record<EventKind, typeof IconCheck>> = {
   [EventKind.INVITATION_REMOVED]: IconUser,
   [EventKind.KEY_ADDED]: IconKey,
   [EventKind.KEY_REMOVED]: IconKey,
+  [EventKind.SWITCH_ADDED]: IconServer2,
+  [EventKind.SWITCH_SAVED]: IconServer2,
+  [EventKind.SWITCH_REMOVED]: IconServer2,
+  [EventKind.SWITCH_CHANGED]: IconServer2,
 };
 
 const hasFailed = ({ kind }: Event) =>

@@ -76,8 +76,8 @@ pub static DESCRIPTORS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/descri
 /// `policy::Feature`, and allows traffic shaping with `sqm`, and WireGuard. 10
 /// allows times in rules of the firewall, and several passwords on one Wi-Fi. 11
 /// allows a network for each of them, and reports which radios can do that. 12 also
-/// allows what the full `wpad` needs for it.
-pub const PROTOCOL_VERSION: u32 = 12;
+/// allows what the full `wpad` needs for it. 13 reads switches with SwOS.
+pub const PROTOCOL_VERSION: u32 = 13;
 
 /// What OpenWrt's package of Tailscale needs on flash. It takes about half of
 /// this, but a full flash breaks more than Tailscale.

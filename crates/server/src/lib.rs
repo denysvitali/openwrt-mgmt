@@ -40,6 +40,8 @@ mod rollout;
 #[cfg(test)]
 mod samples;
 mod silent;
+mod switches;
+mod swos;
 mod telemetry;
 mod tokens;
 mod updates;

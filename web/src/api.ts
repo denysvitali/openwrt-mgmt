@@ -48,9 +48,12 @@ import {
   SaveMemberRequestSchema,
   SaveOrgRequestSchema,
   SaveSiteRequestSchema,
+  SaveSwitchRequestSchema,
   SaveWebhookRequestSchema,
   SessionSchema,
   SiteDetailSchema,
+  SwitchChangesSchema,
+  SwitchesSchema,
   TokensSchema,
   TrafficSchema,
   WebhookSchema,
@@ -124,6 +127,31 @@ export const approve = (device: bigint) =>
   send("POST", `devices/${device}/approve`);
 
 export const remove = (device: bigint) => send("DELETE", `devices/${device}`);
+
+/** Those that the router reads. */
+export const switches = async (device: bigint) =>
+  read(SwitchesSchema, await send("GET", `devices/${device}/switches`));
+
+export const switchChanges = async (device: bigint, id: bigint) =>
+  read(
+    SwitchChangesSchema,
+    await send("GET", `devices/${device}/switches/${id}/changes`),
+  );
+
+/** Adds one without an id. An empty password stays as it is. */
+export const saveSwitch = (
+  device: bigint,
+  id: bigint | undefined,
+  request: { address: string; password: string },
+) =>
+  send(
+    id ? "PUT" : "POST",
+    `devices/${device}/switches${id ? `/${id}` : ""}`,
+    toBinary(SaveSwitchRequestSchema, create(SaveSwitchRequestSchema, request)),
+  );
+
+export const removeSwitch = (device: bigint, id: bigint) =>
+  send("DELETE", `devices/${device}/switches/${id}`);
 
 export const addSite = (name: string) =>
   send(

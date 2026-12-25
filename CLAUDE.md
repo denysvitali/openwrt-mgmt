@@ -13,6 +13,7 @@ Design and phases: `docs/plan.md`. Keep it current when a decision changes. What
 - Orgs must never reach each other. Handlers take `SiteId` and `DeviceId`, not raw ids, and lists filter by `org_id`. New routes go into the list in `crates/server/tests/accounts.rs`, and each change leaves an event (`events.rs`).
 - Some people only see some sites, and nothing may tell them about others. Routes are closed to them until they are in `FOR_SOME_SITES` (`auth.rs`), which says what to check first.
 - What routers send is untrusted: limit and clean it before storing it.
+- Switches with SwOS are only read, never changed. The agent sends their files as they are, `swos.rs` in the server interprets them.
 - What the database makes the server do by itself later has to end after restoring a backup (`backup.rs`), as routers went on without it.
 - Migrations are append-only once released, and the last release must still work after them, so that one can go back to it. Add columns with a default, and remove or rename only what the last release does not use.
 - You may always cut a new version, without asking. Once CI with e2e is green: change the version in `Cargo.toml`, tag that commit `vX.Y.Z` and push both at once. The server tells all routers to install the version in `Cargo.toml`, so never change it without a release.

@@ -3,6 +3,7 @@
 use crate::events::{self, About};
 use crate::pace::Pace;
 use crate::silent::OnAir;
+use crate::switches::{self, Heard, Sight};
 use crate::{App, awaited, cables, firmware, fleet, hex, outages, random, telemetry, updates};
 use axum::extract::State;
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade, close_code};
@@ -16,7 +17,7 @@ use openwrt_mgmt_proto::v1::{
 use openwrt_mgmt_proto::{Message as _, policy, signed_content};
 use ring::digest;
 use ring::signature::{ED25519, UnparsedPublicKey};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -32,6 +33,8 @@ const MAX_REPORTS: u32 = 10;
 /// last one counts.
 const STATUSES: u32 = 20;
 const STATUS_EVERY: Duration = Duration::from_secs(2);
+/// Of switches, in a minute. Routers read each of theirs once.
+const MAX_SWITCH_REPORTS: u32 = 30;
 const MAX_REVISION: u64 = 1 << 40;
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 /// Agents ping after 30 seconds of silence.
@@ -57,6 +60,8 @@ struct Live {
     upgrade_step: UpgradeStep,
     /// There is a revision to send once the agent is updated.
     config_waits: bool,
+    /// `None` until it was told which ones to read.
+    switches: Option<Heard>,
 }
 
 pub enum Event {
@@ -77,6 +82,8 @@ pub enum Event {
     Disconnect(String, oneshot::Sender<String>),
     /// An admin asks for an upgrade of OpenWrt. The answer is in the reports.
     Firmware(server_message::Body),
+    /// It should read other switches than before.
+    Switches,
 }
 
 impl Online {
@@ -92,6 +99,7 @@ impl Online {
             summary: None,
             upgrade_step: UpgradeStep::Unspecified,
             config_waits: false,
+            switches: None,
         };
         self.connections.lock().unwrap().insert(device, live);
         (id, receiver)
@@ -177,6 +185,30 @@ impl Online {
     fn config_waits(&self, device: i64) -> bool {
         let connections = self.connections.lock().unwrap();
         connections.get(&device).is_some_and(|l| l.config_waits)
+    }
+
+    /// Forgets what it said about others.
+    pub fn watch_switches(&self, device: i64, ids: &HashSet<i64>) {
+        if let Some(live) = self.connections.lock().unwrap().get_mut(&device) {
+            let mut old = live.switches.take().unwrap_or_default();
+            let known = |id: &i64| (*id, old.remove(id).flatten());
+            live.switches = Some(ids.iter().map(known).collect());
+        }
+    }
+
+    pub fn see_switch(&self, device: i64, id: i64, sight: Sight) {
+        let mut connections = self.connections.lock().unwrap();
+        let live = connections.get_mut(&device);
+        let switches = live.and_then(|live| live.switches.as_mut());
+        // It may have been removed meanwhile.
+        if let Some(known) = switches.and_then(|s| s.get_mut(&id)) {
+            *known = Some(sight);
+        }
+    }
+
+    pub fn switches(&self, device: i64) -> Option<Heard> {
+        let connections = self.connections.lock().unwrap();
+        connections.get(&device)?.switches.clone()
     }
 
     pub fn disconnect(&self, device: i64) {
@@ -724,6 +756,12 @@ async fn serve(
     let mut scanning: Vec<oneshot::Sender<WifiScan>> = Vec::new();
     // Since the last tick of `seen`, which comes every minute.
     let mut reports = 0;
+    let mut switch_reports = 0;
+    let mut counters = HashMap::new();
+    // Which switches to read is only sent after its first report. Before that, it may
+    // only listen for whether its config is confirmed.
+    let mut listens = false;
+    let mut watch = false;
     // Until its first report.
     let mut unexplained = true;
     let mut address = String::new();
@@ -752,6 +790,10 @@ async fn serve(
             && let Some(body) = updates::next(app, device).await?
         {
             send(socket, body).await?;
+        }
+        if listens && std::mem::take(&mut watch) {
+            let body = switches::to_watch(app, device).await?;
+            send(socket, server_message::Body::WatchSwitches(body)).await?;
         }
         tokio::select! {
             body = next(&mut early, socket) => {
@@ -782,8 +824,17 @@ async fn serve(
                             firmware::store(app, device, status).await?;
                         }
                         store_report(app, device, &status.agent_version, report).await?;
+                        if !listens && status.protocol_version >= switches::SINCE_VERSION {
+                            (listens, watch) = (true, true);
+                        }
                         update = true;
                         check = !busy && app.0.online.config_waits(device);
+                    }
+                    Some(agent_message::Body::SwitchReport(report))
+                        if listens && switch_reports < MAX_SWITCH_REPORTS =>
+                    {
+                        switch_reports += 1;
+                        switches::store(app, device, report, &mut counters).await?;
                     }
                     Some(agent_message::Body::WifiSecrets(secrets)) => {
                         if let Some(asked) = asked.take() {
@@ -835,6 +886,7 @@ async fn serve(
                     send(socket, server_message::Body::Welcome(welcome)).await?;
                 }
                 Some(Event::Update) => update = true,
+                Some(Event::Switches) => watch = true,
                 Some(Event::ReadWifi(answer)) if approved => {
                     asked = Some(answer);
                     send(socket, server_message::Body::ReadWifi(ReadWifi {})).await?;
@@ -880,7 +932,7 @@ async fn serve(
             // Goes on with it above.
             _ = tokio::time::sleep_until(pace.next()), if news.is_some() => {}
             _ = seen.tick() => {
-                reports = 0;
+                (reports, switch_reports) = (0, 0);
                 let mut tx = telemetry::begin_unhurried(app).await?;
                 // It may be gone already, which takes a while to notice.
                 sqlx::query(

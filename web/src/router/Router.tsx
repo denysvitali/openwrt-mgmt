@@ -30,6 +30,7 @@ import {
   IconNetwork,
   IconReplace,
   IconRotate,
+  IconServer2,
   IconServerCog,
   IconShield,
   IconTopologyStar3,
@@ -72,6 +73,7 @@ import { Log } from "./Log";
 import { Network } from "./Network";
 import { Overview } from "./Overview";
 import { Move, Replace, ReplaceOffer } from "./Place";
+import { Switches } from "./Switches";
 import { System } from "./System";
 import { Tailscale } from "./Tailscale";
 import { Wifi } from "./Wifi";
@@ -82,6 +84,7 @@ const TABS = [
   { id: "network", title: "Network", icon: IconNetwork, Tab: Network },
   { id: "wifi", title: "Wi-Fi", icon: IconWifi, Tab: Wifi },
   { id: "clients", title: "Clients", icon: IconDevices, Tab: Clients },
+  { id: "switches", title: "Switches", icon: IconServer2, Tab: Switches },
   { id: "firewall", title: "Firewall", icon: IconShield, Tab: Firewall },
   { id: "dhcp", title: "DHCP & DNS", icon: IconArrowsDownUp, Tab: Dhcp },
   {
