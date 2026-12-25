@@ -15,8 +15,6 @@ What would make people choose this, in the order to build it.
 
 ## Wi-Fi
 
-- [ ] **Passwords for other networks with the full `wpad`** (S, agent). With `wpad-mbedtls` and the like, which some install for more features, hostapd puts these devices into a bridge of its own,
-  `brvlan4001`, so they get no address. `dynamic_vlan=1` on the `wifi-iface` prevents that, tried in the VM with both kinds. It has to be allowed in `policy.rs` first, so it takes a new protocol version. Before the next release.
 - [ ] **Try passwords on real radios** (S). Several on one Wi-Fi, and those that lead to another network, have only run on simulated ones. Best on one from MediaTek and one from Qualcomm, whose drivers differ most.
 
 ## The portal

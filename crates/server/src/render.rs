@@ -1270,11 +1270,14 @@ fn add_passwords(out: &mut Output, site: &SiteSettings, own: &Own) -> Result<()>
         let digest = hex(&auth::hash(&all)[..16]);
         let sections = out.0.get_mut("wireless").into_iter().flatten();
         for section in sections.filter(|s| names.contains(&s.name)) {
-            section.options.push(UciOption {
-                name: "nasid".into(),
-                value: Some(one(&digest)),
-                ..Default::default()
-            });
+            // Without the second one, the full `wpad` puts these devices into bridges of its own.
+            for (name, value) in [("nasid", digest.as_str()), ("dynamic_vlan", "1")] {
+                section.options.push(UciOption {
+                    name: name.into(),
+                    value: Some(one(value)),
+                    ..Default::default()
+                });
+            }
         }
     }
     Ok(())

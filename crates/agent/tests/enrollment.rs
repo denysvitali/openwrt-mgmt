@@ -1049,14 +1049,15 @@ async fn one_wifi_has_several_passwords(db: PgPool) {
         let query = format!("UPDATE device SET protocol_version = {to}");
         sqlx::query(sqlx::AssertSqlSafe(query)).execute(&db)
     };
-    change(10).await.unwrap();
+    // Rolling versions had 11 before the full `wpad` worked too.
+    change(11).await.unwrap();
     let blocked = server.wait_for_config(id, ConfigState::Blocked).await;
     let problem = blocked.config_message;
     assert!(
         problem.contains("networks for single passwords"),
         "{problem}"
     );
-    change(11).await.unwrap();
+    change(12).await.unwrap();
     // The last report may be from before the update, which said nothing about the radios.
     let report_of = |version: &str| {
         let query = format!("UPDATE device SET reported_version = {version}");

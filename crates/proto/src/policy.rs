@@ -307,6 +307,7 @@ const ALLOWED: &[(&str, &str, &[&str])] = &[
             "macfilter",
             "maclist",
             "nasid",
+            "dynamic_vlan",
         ],
     ),
     // Another password for the Wi-Fi in `iface`.
@@ -328,8 +329,8 @@ pub const PASSWORDS: u32 = 10;
 pub const WIFI_NETWORK: &str = "wifi-vlan";
 const NETWORK_NEEDS: [&str; 4] = ["iface", "name", "vid", "network"];
 /// Agents since this version of the protocol know a network for some of the passwords.
-/// With others, devices would end up in the wrong one.
-pub const PASSWORD_NETWORKS: u32 = 11;
+/// With others, devices would end up in the wrong one, or in none.
+pub const PASSWORD_NETWORKS: u32 = 12;
 
 pub fn has_password_networks(packages: &[Package]) -> bool {
     let mut sections = packages.iter().flat_map(|p| &p.sections);
@@ -352,6 +353,8 @@ fn is_valid_for_wifi(option: &str, value: &str) -> bool {
         "name" => is_short(4) && value.bytes().all(|b| b.is_ascii_alphanumeric()),
         "nasid" => is_short(48) && value.bytes().all(|b| b.is_ascii_hexdigit()),
         "network" => is_section_name(value),
+        // Not 2, which would turn away everyone else.
+        "dynamic_vlan" => value == "1",
         _ => true,
     }
 }
@@ -664,7 +667,9 @@ pub fn check(apply: &Apply) -> Result<(), String> {
                     "interface" if is_wireguard(section) => is_valid_tunnel,
                     "interface" => is_valid_interface,
                     WIFI_PASSWORD | WIFI_NETWORK => is_valid_for_wifi,
-                    "wifi-iface" if option.name == "nasid" => is_valid_for_wifi,
+                    "wifi-iface" if ["nasid", "dynamic_vlan"].contains(&&*option.name) => {
+                        is_valid_for_wifi
+                    }
                     _ => continue,
                 };
                 if !values.iter().all(|v| is_valid(&option.name, v)) {
@@ -828,6 +833,8 @@ mod tests {
         assert!(has_password_networks(&password("1").packages));
         assert!(check(&apply("wireless", "wifi-iface", "x", "nasid", "a1")).is_ok());
         assert!(check(&apply("wireless", "wifi-iface", "x", "nasid", "a b")).is_err());
+        let dynamic = |value| apply("wireless", "wifi-iface", "x", "dynamic_vlan", value);
+        assert!(check(&dynamic("1")).is_ok() && check(&dynamic("2")).is_err());
     }
 
     #[test]

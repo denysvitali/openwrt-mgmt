@@ -75,8 +75,9 @@ pub static DESCRIPTORS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/descri
 /// `DisconnectClient`, and allows `macfilter`. 9 installs what some config needs, see
 /// `policy::Feature`, and allows traffic shaping with `sqm`, and WireGuard. 10
 /// allows times in rules of the firewall, and several passwords on one Wi-Fi. 11
-/// allows a network for each of them, and reports which radios can do that.
-pub const PROTOCOL_VERSION: u32 = 11;
+/// allows a network for each of them, and reports which radios can do that. 12 also
+/// allows what the full `wpad` needs for it.
+pub const PROTOCOL_VERSION: u32 = 12;
 
 /// What OpenWrt's package of Tailscale needs on flash. It takes about half of
 /// this, but a full flash breaks more than Tailscale.

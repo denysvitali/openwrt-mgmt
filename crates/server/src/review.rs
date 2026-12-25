@@ -226,7 +226,7 @@ impl<'a> Reviewer<'a> {
                 self.compare(old, new);
             }
             // Others say what is behind these.
-            parts.retain(|p| !["macfilter", "maclist", "nasid"].contains(p));
+            parts.retain(|p| !["macfilter", "maclist", "nasid", "dynamic_vlan"].contains(p));
             let mut parts: Vec<_> = parts.into_iter().map(wifi_option).collect();
             // Some stand for several options.
             let mut said = BTreeSet::new();

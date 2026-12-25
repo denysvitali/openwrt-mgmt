@@ -1273,6 +1273,18 @@ fn puts_a_password_in_another_network(vm: &mut Vm, server: &FakeServer, report: 
     vm.eventually(&is_on(&main));
     vm.eventually(&reach("192.168.1.50"));
     vm.ok(&format!("! {members} | grep {other}"));
+
+    // Some install the full hostapd, which has bridges of its own for this.
+    vm.ok("apk del wpad-basic-mbedtls && apk add wpad-mbedtls");
+    vm.ok("/etc/init.d/wpad restart && wifi up radio0");
+    site.wifi[0].passwords[0].network = Some(cameras);
+    server.desire(apply(8, &site), true);
+    server.wait_for(APPLY, |s| s.applied_revision == 8);
+    join(vm, "the one of Anna");
+    vm.eventually(&is_on(&other));
+    vm.eventually(&format!("{lease}; {address} | grep 10.0.30."));
+    vm.ok(&format!("! {}", reach("192.168.1.50")));
+    vm.ok("! ls /sys/class/net | grep brvlan");
 }
 
 fn keeps_a_device_off_the_wifi(vm: &mut Vm, server: &FakeServer, report: &Report) {
