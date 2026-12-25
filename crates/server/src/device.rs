@@ -930,7 +930,7 @@ pub fn clean(text: &str) -> String {
 }
 
 /// For what programs have said, which can be longer.
-fn shorten(text: &str, limit: usize) -> String {
+pub fn shorten(text: &str, limit: usize) -> String {
     (text.chars())
         .filter(|c| !c.is_control())
         .take(limit)

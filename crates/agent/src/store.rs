@@ -19,9 +19,11 @@
 //! for files that did not exist (`absent/`), and `applied.pb` / `failed.pb` ready
 //! to be moved into place.
 //! Everything is written before the config is touched; from then on, going
-//! forward or back is only renames and cannot fail because flash is full.
+//! forward or back is only renames. JFFS2 refuses even these if it is almost full,
+//! so a transaction only starts with some space left.
 
 use crate::fingerprint::Fingerprints;
+use crate::system::is_flash_full;
 use crate::uci::{Document, Section, Value};
 use crate::{fsops, limits, wireguard};
 use openwrt_mgmt_proto::v1::{
@@ -462,6 +464,13 @@ impl Store {
         fsops::write(&dir.join("failed.pb"), &failure.encode_to_vec())?;
         for sub in ["new", "sums", "old", "absent", ""] {
             fsops::sync(&dir.join(sub))?;
+        }
+        // Now that all is written: going back must not be what fails.
+        if is_flash_full() == Some(true) {
+            return Err(io::Error::other(
+                "less than 0.26 MB of flash would be left, too little to go back safely. \
+                 Remove packages that the router does not need",
+            ));
         }
         fsops::rename(&dir, &self.state.join("txn"))
     }

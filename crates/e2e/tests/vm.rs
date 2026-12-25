@@ -67,7 +67,7 @@ fn router_survives_bad_config_and_power_loss() {
 
     let mut vm = boot();
     let is_installed = |v: &str| format!("apk info -v | grep -x openwrt-mgmt-agent-{v}-r1");
-    let settled = "[ ! -f /etc/openwrt-mgmt/fallback.apk ]";
+    let settled = "[ ! -f /etc/openwrt-mgmt/fallback.apk ] && [ ! -e /usr/lib/openwrt-mgmt-old ]";
     let online = server.wait_for(APPLY, |s| s.pending_revision.is_none());
     assert_eq!((online.applied_revision, online.agent_version), (0, old));
     server.desire(apply(1, false), true);
@@ -169,13 +169,17 @@ fn router_survives_bad_config_and_power_loss() {
     vm.eventually("logread -e openwrt-mgmt | tail -n 5 | grep connected");
 
     // The same if the power is cut before that is clear.
+    let program = "sha256sum /usr/sbin/openwrt-mgmt-agent /etc/init.d/openwrt-mgmt /etc/apk/world";
+    let before = vm.run(program);
     server.upgrade("99.0.0");
     vm.eventually(&is_installed(ROLLING));
-    vm.run("sync");
+    vm.ok("ls /usr/lib/openwrt-mgmt-old/go-back && sync");
     drop(vm);
     let mut vm = boot();
     // The shell may be there before the boot script is done.
     vm.eventually(&format!("{} && {settled}", is_installed(RELEASE)));
+    assert_eq!(vm.run(program), before);
+    vm.ok("! find / -xdev -name '*.mgmt-old' | grep . && apk add --no-network");
 
     vm.eventually("logread -e openwrt-mgmt | grep connected");
     sets_up_small_tailscale(&mut vm, &server);
@@ -679,7 +683,7 @@ fn survives_an_upgrade_of_openwrt() {
     vm.ok("echo '# old' >>/etc/init.d/openwrt-mgmt");
     server.upgrade(ROLLING);
     vm.eventually(&format!(
-        "apk info -v | grep -x openwrt-mgmt-agent-{ROLLING}-r1 && [ ! -f /etc/openwrt-mgmt/fallback.apk ]"
+        "apk info -v | grep -x openwrt-mgmt-agent-{ROLLING}-r1 && [ ! -e /usr/lib/openwrt-mgmt-old ]"
     ));
     vm.ok("[ ! -f /etc/openwrt-mgmt/upgrade-failed ]");
     vm.ok("! grep '# old' /etc/init.d/openwrt-mgmt && ! find /etc | grep apk-new");

@@ -9,11 +9,14 @@
 //! against someone who can change releases, but only counts once there are keys in
 //! `release-keys.txt`.
 //!
-//! In the state directory, both are there from before the installation until the
-//! new agent has reported:
+//! Both are there from before the installation until the new agent has reported:
 //!
-//! - `fallback.apk`: the old version, or `fallback.ipk` with opkg. The boot script installs it.
-//! - `upgrade-failed`: the version, whether it was rolled back, and the reason.
+//! - `/usr/lib/openwrt-mgmt-old`: links to the files of the old version and to what `apk`
+//!   knows about it, which take no space until the new ones are in their place, and
+//!   `go-back.sh`. An upgrade of OpenWrt must not keep these. With opkg, it is the package
+//!   as `fallback.ipk` in the state directory.
+//! - `upgrade-failed` in the state directory: the version, whether it was rolled back, and
+//!   the reason.
 
 use crate::agent::VERSION;
 use crate::fsops;
@@ -21,10 +24,12 @@ use crate::identity::release_field;
 use crate::report::read;
 use crate::store::is_applying;
 use crate::system::{free_storage, has_opkg};
-use openwrt_mgmt_proto::parse_version;
+use crate::tailscaled;
 use openwrt_mgmt_proto::v1::{UpgradeFailure, UpgradeStep};
+use openwrt_mgmt_proto::{STORAGE_FOR_UPDATES, parse_version};
 use ring::digest::{Context, SHA256};
 use ring::signature::{ED25519, UnparsedPublicKey};
+use std::collections::BTreeSet;
 use std::error::Error;
 use std::fs::{self, File};
 use std::io::{self, Read};
@@ -47,6 +52,21 @@ const APPLY_TIMEOUT: Duration = Duration::from_secs(600);
 /// does not keep the router from getting its config.
 pub const HOLD_TIMEOUT: Duration = Duration::from_secs(1800);
 
+const PROGRAM: &str = "usr/sbin/openwrt-mgmt-agent";
+/// The files of the package.
+const FILES: &str = "lib/apk/packages/openwrt-mgmt-agent.list";
+/// What `apk` changes when it installs something. It puts new files in their place.
+const APK: [&str; 4] = [
+    "etc/apk/world",
+    "lib/apk/db/installed",
+    "lib/apk/db/scripts.tar.gz",
+    "lib/apk/db/triggers",
+];
+const GO_BACK: &str = include_str!("go-back.sh");
+/// JFFS2 says that this much is free, and refuses to write anything. Measured were 0.16 MB
+/// of 10 MB, and it grows with the size of the flash. If it is more, the update goes back.
+const UNUSABLE: u64 = 160 * 1024;
+
 /// Those who may sign releases.
 const KEYS: &str = include_str!("release-keys.txt");
 
@@ -58,6 +78,8 @@ pub struct Source {
     pub state: PathBuf,
     /// `DIR`, except in tests.
     pub run_dir: PathBuf,
+    /// `/`, except in tests.
+    pub root: PathBuf,
 }
 
 /// Something that was published with a version.
@@ -125,14 +147,26 @@ impl Source {
         self.state.join(format!("fallback.{}", extension()))
     }
 
+    fn old(&self) -> PathBuf {
+        self.root.join("usr/lib/openwrt-mgmt-old")
+    }
+
+    /// Whether the new version still has to prove that it works.
+    fn is_open(&self) -> bool {
+        self.fallback().exists() || self.old().exists()
+    }
+
     /// What the old version takes on flash until the new one has proved that it works.
     pub fn fallback_size(&self) -> u64 {
-        fs::metadata(self.fallback()).map_or(0, |m| m.len())
+        match self.old().exists() {
+            true => STORAGE_FOR_UPDATES - UNUSABLE,
+            false => fs::metadata(self.fallback()).map_or(0, |m| m.len()),
+        }
     }
 
     pub fn failure(&self) -> Option<UpgradeFailure> {
         // Not decided yet.
-        if self.fallback().exists() {
+        if self.is_open() {
             return None;
         }
         let text = fs::read_to_string(self.failure_file()).ok()?;
@@ -205,8 +239,8 @@ impl Source {
             // The agent begins no other revision from here on.
             self.set_step(UpgradeStep::Installing);
             let ready = self.wait_for_config(APPLY_TIMEOUT);
-            if ready.is_err() {
-                let _ = fs::remove_file(&old);
+            if let (Err(_), Some(old)) = (&ready, &old) {
+                let _ = fs::remove_file(old);
             }
             ready.map(|()| (new, old))
         });
@@ -220,22 +254,118 @@ impl Source {
         };
         // What holds if the power is cut from here on.
         self.write_failure(version, false, "it was interrupted")?;
-        fsops::rename(&old, &self.fallback())?;
+        let kept = match &old {
+            Some(old) => fsops::rename(old, &self.fallback()),
+            None => self.keep_old(),
+        };
+        if let Err(e) = kept {
+            let _ = fs::remove_file(&new);
+            let _ = fs::remove_dir_all(self.old());
+            return self.write_failure(version, false, &format!("cannot keep the old one: {e}"));
+        }
 
         let result = self.install(&new, version);
         let _ = fs::remove_file(&new);
         if let Err(e) = result {
             eprintln!("going back from {version}: {e}");
+            if old.is_none() {
+                // First, as the flash may be too full to write anything.
+                let gone_back = self.go_back();
+                let written = self.write_failure(version, true, &e.to_string());
+                let mut restart = Command::new("/etc/init.d/openwrt-mgmt");
+                run(restart.arg("restart"), INSTALL_TIMEOUT)?;
+                return gone_back.and(written);
+            }
             self.write_failure(version, true, &e.to_string())?;
             install(&self.fallback())?;
             return Ok(fsops::remove_file(&self.fallback())?);
         }
+        flush_all();
         // In this order, or losing power in between would look like a failure
         // that did not happen.
         fsops::remove_file(&self.failure_file())?;
-        fsops::remove_file(&self.fallback())?;
+        self.settle()?;
         eprintln!("upgraded to {version}");
         Ok(())
+    }
+
+    /// Keeps the files of this version, and what `apk` knows about it.
+    fn keep_old(&self) -> io::Result<()> {
+        let (old, new) = (self.old(), self.old().with_extension("new"));
+        fsops::remove_dir_all(&new)?;
+        fsops::remove_dir_all(&old)?;
+        let files = fs::read_to_string(self.root.join(FILES))?;
+        let files = files.lines().map(|f| f.trim_start_matches('/'));
+        let files = files.filter(|f| !f.is_empty() && !f.starts_with("etc/config/"));
+        let all = (files.chain([FILES, PROGRAM]).map(|f| ("files", f)))
+            .chain(APK.map(|f| ("apk", f)))
+            .collect::<BTreeSet<_>>();
+        let (upper, rom) = (self.root.join("overlay/upper"), self.root.join("rom"));
+        let mut in_rom = String::new();
+        for (dir, name) in all {
+            let from = self.root.join(name);
+            if !from.exists() {
+                continue;
+            }
+            // A link would copy it to the flash.
+            if upper.is_dir() && !upper.join(name).exists() && rom.join(name).exists() {
+                in_rom += &format!("{dir}/{name}\n");
+                continue;
+            }
+            let to = new.join(dir).join(name);
+            fs::create_dir_all(to.parent().unwrap_or(&new))?;
+            fs::hard_link(&from, &to)?;
+        }
+        for dir in ["files", "apk"] {
+            fs::create_dir_all(new.join(dir))?;
+        }
+        fsops::write(&new.join("rom"), in_rom.as_bytes())?;
+        fsops::write(&new.join("go-back"), GO_BACK.as_bytes())?;
+        fs::set_permissions(new.join("go-back"), fs::Permissions::from_mode(0o700))?;
+        flush_all();
+        // The boot script looks for it.
+        fsops::rename(&new, &old)
+    }
+
+    /// Says that what `apk` knows from now on is only about the new version.
+    fn note_installed(&self) {
+        let known = File::open(self.root.join(APK[1]));
+        let sum = known.and_then(|f| Command::new("md5sum").stdin(f).output());
+        if let Ok(sum) = sum {
+            let _ = fsops::write(&self.old().join("after"), &sum.stdout);
+        }
+    }
+
+    fn go_back(&self) -> Result<()> {
+        let mut script = Command::new("sh");
+        script.arg(self.old().join("go-back"));
+        if self.root != Path::new("/") {
+            script.env("ROOT", &self.root);
+        }
+        run(&mut script, INSTALL_TIMEOUT)
+    }
+
+    /// For the agent, if the process that did this died.
+    pub fn settle_if_works(&self) -> io::Result<()> {
+        let works = fs::read_to_string(self.sign()).is_ok_and(|v| v == VERSION);
+        // Another one may be installed already, which did not start yet.
+        let is_installed = fs::read_link("/proc/self/exe")? == self.root.join(PROGRAM);
+        match works && is_installed {
+            true => self.settle(),
+            false => Ok(()),
+        }
+    }
+
+    /// The new version works, so the old one can go.
+    pub fn settle(&self) -> io::Result<()> {
+        let gone = self.old().with_extension("gone");
+        if self.old().exists() {
+            // At once: with a part of it, the boot script could not go back.
+            fsops::remove_dir_all(&gone)?;
+            fsops::rename(&self.old(), &gone)?;
+        }
+        fsops::remove_dir_all(&gone)?;
+        fsops::remove_file(&self.fallback())
     }
 
     /// Installing restarts the agent, which would revert it.
@@ -253,8 +383,8 @@ impl Source {
         Ok(())
     }
 
-    /// Gets both packages. The old one ends up on flash.
-    fn prepare(&self, version: &str) -> Result<(PathBuf, PathBuf)> {
+    /// Gets the new package. With opkg, also the old one, which ends up on flash.
+    fn prepare(&self, version: &str) -> Result<(PathBuf, Option<PathBuf>)> {
         fs::create_dir_all(&self.run_dir)?;
         let (arch, kind) = (package_arch()?, extension());
         let package = |version: &str| format!("openwrt-mgmt-agent-{version}-r1-{arch}.{kind}");
@@ -262,6 +392,18 @@ impl Source {
             self.temporary("old"),
             self.temporary(&format!("new.{kind}")),
         );
+        if !has_opkg() {
+            // The new program is about as large, and compressed to a bit less than half of it.
+            let program = fs::metadata(self.root.join(PROGRAM)).map_or(0, |m| m.len());
+            enough_flash(program / 2 + UNUSABLE, free_storage())?;
+            self.set_step(UpgradeStep::Downloading);
+            self.find(version, &package(version))?.download(&new)?;
+            let needed = needed(fs::metadata(&new)?.len());
+            return match enough_flash(needed, free_storage()) {
+                Ok(()) => Ok((new, None)),
+                Err(e) => Err(e.into()),
+            };
+        }
         self.set_step(UpgradeStep::SavingCurrent);
         self.find_own(package)?.download(&old)?;
         self.set_step(UpgradeStep::Downloading);
@@ -274,11 +416,11 @@ impl Source {
             return Err(format!("no space to keep the old version: {e}").into());
         }
         // Installed, it takes even more than its package, as flash is compressed in small parts.
-        if free_storage() < fs::metadata(&new)?.len() * 5 / 4 {
+        if let Err(e) = enough_flash(fs::metadata(&new)?.len() * 5 / 4, free_storage()) {
             let _ = fs::remove_file(&kept);
-            return Err("not enough flash is free for the new version".into());
+            return Err(e.into());
         }
-        Ok((new, kept))
+        Ok((new, Some(kept)))
     }
 
     /// Finds what was published with this agent. Only releases are kept forever, so
@@ -318,6 +460,9 @@ impl Source {
     fn install(&self, package: &Path, version: &str) -> Result<()> {
         let _ = fs::remove_file(self.sign());
         install(package)?;
+        if !has_opkg() {
+            self.note_installed();
+        }
         let deadline = Instant::now() + CONNECT_TIMEOUT;
         while Instant::now() < deadline {
             // The old agent may leave one more sign while it is replaced.
@@ -352,6 +497,35 @@ impl Published {
         }
         Ok(())
     }
+}
+
+/// `apk` leaves this to the kernel.
+fn flush_all() {
+    let _ = Command::new("sync").status();
+}
+
+/// What has to be free to install a package. Measured on JFFS2, one of 1.11 MB took 1.25 MB
+/// with what `apk` knows, as flash is compressed in small parts.
+fn needed(package: u64) -> u64 {
+    package * 6 / 5 + UNUSABLE
+}
+
+fn enough_flash(needed: u64, free: u64) -> std::result::Result<(), String> {
+    if free >= needed {
+        return Ok(());
+    }
+    // Rounded so that it is clear why. Without floats, which would take 20 KB here.
+    let mb = |hundredths: u64| format!("{}.{:02} MB", hundredths / 100, hundredths % 100);
+    let tailscale = match tailscaled::stored() {
+        0 => String::new(),
+        size => format!(", or turn off Tailscale, which takes {}", mb(size / 10_000)),
+    };
+    Err(format!(
+        "not enough flash is free: it has {}, and this needs {}. Remove packages \
+         that the router does not need{tailscale}",
+        mb(free / 10_000),
+        mb(needed.div_ceil(10_000)),
+    ))
 }
 
 /// The lines without comments. One that is no key fits no signature.
@@ -495,6 +669,7 @@ mod tests {
             url: String::new(),
             state: dir.path().into(),
             run_dir: dir.path().into(),
+            root: dir.path().into(),
         };
         assert_eq!(source.failure(), None);
         source.write_failure("9.0.0", true, "no luck").unwrap();
@@ -515,6 +690,7 @@ mod tests {
             url: String::new(),
             state: dir.path().into(),
             run_dir: dir.path().into(),
+            root: dir.path().into(),
         };
         let wait = |seconds| source.wait_for_config(Duration::from_secs(seconds));
         assert!(wait(0).is_err(), "the agent does not know");
@@ -540,6 +716,7 @@ mod tests {
             url: String::new(),
             state: "/nonexistent".into(),
             run_dir: "/nonexistent".into(),
+            root: "/nonexistent".into(),
         };
         for version in [
             "0.0.1",
@@ -626,5 +803,156 @@ mod tests {
         assert_eq!(location("1.2.3.4"), expected);
         assert_eq!(release_before("1.2.3.4").unwrap(), "1.2.3");
         assert_eq!(release_before("1.2.3"), None);
+    }
+
+    const NEW_ONLY: &str = "usr/share/openwrt-mgmt/new";
+
+    fn put(root: &Path, name: &str, content: &str) {
+        let path = root.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        // As `apk` does it, which leaves links to the old one alone.
+        let tmp = root.join("put");
+        fs::write(&tmp, content).unwrap();
+        fs::rename(&tmp, &path).unwrap();
+    }
+
+    /// A router with the old version, and how to install the new one.
+    fn router(in_rom: bool) -> (tempfile::TempDir, Source) {
+        let dir = tempfile::tempdir().unwrap();
+        let source = Source {
+            url: String::new(),
+            state: dir.path().into(),
+            run_dir: dir.path().into(),
+            root: dir.path().into(),
+        };
+        for name in [PROGRAM, "etc/init.d/openwrt-mgmt"].iter().chain(&APK[..3]) {
+            put(dir.path(), name, "old");
+            if in_rom {
+                put(&dir.path().join("rom"), name, "old");
+            }
+        }
+        let list = format!("/{PROGRAM}\n/etc/init.d/openwrt-mgmt\n/etc/config/openwrt-mgmt\n");
+        put(dir.path(), FILES, &list);
+        put(dir.path(), "etc/config/openwrt-mgmt", "settings");
+        if in_rom {
+            fs::create_dir_all(dir.path().join("overlay/upper")).unwrap();
+        }
+        (dir, source)
+    }
+
+    fn install_new(root: &Path) {
+        for name in [PROGRAM, "etc/init.d/openwrt-mgmt", NEW_ONLY]
+            .iter()
+            .chain(&APK)
+        {
+            put(root, name, "new");
+        }
+        let list = format!("/{PROGRAM}\n/{NEW_ONLY}\n/etc/config/openwrt-mgmt\n");
+        put(root, FILES, &list);
+    }
+
+    fn assert_old(root: &Path) {
+        let read = |name: &str| fs::read_to_string(root.join(name)).unwrap();
+        for name in [PROGRAM, "etc/init.d/openwrt-mgmt"].iter().chain(&APK[..3]) {
+            assert_eq!(read(name), "old", "{name}");
+        }
+        assert!(read(FILES).contains("/etc/init.d/openwrt-mgmt"));
+        assert_eq!(read("etc/config/openwrt-mgmt"), "settings");
+        assert!(!root.join(NEW_ONLY).exists());
+        for entry in fs::read_dir(root.join("usr/sbin")).unwrap() {
+            assert_eq!(entry.unwrap().file_name(), "openwrt-mgmt-agent");
+        }
+        assert_eq!(fs::read_dir(root.join("usr/lib")).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn goes_back_wherever_the_power_is_cut() {
+        for in_rom in [false, true] {
+            let mut cuts = 0;
+            loop {
+                let (dir, source) = router(in_rom);
+                source.keep_old().unwrap();
+                let kept = source.old().join("files").join(PROGRAM);
+                assert_eq!(kept.exists(), !in_rom);
+                install_new(dir.path());
+                put(dir.path(), "usr/sbin/.apk.1234", "half");
+                source.note_installed();
+                // Commands that change nothing any more after a few.
+                let bin = tempfile::tempdir().unwrap();
+                let count = bin.path().join("count");
+                for name in ["rm", "ln", "mv", "cp", "mkdir"] {
+                    let script = format!(
+                        "#!/bin/sh\necho >>{0}\n[ $(wc -l <{0}) -le {cuts} ] || exit 1\n\
+                         PATH=/usr/bin:/bin exec {name} \"$@\"\n",
+                        count.display()
+                    );
+                    let path = bin.path().join(name);
+                    fs::write(&path, script).unwrap();
+                    fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+                }
+                let path = format!("{}:/usr/bin:/bin", bin.path().display());
+                let mut script = Command::new("sh");
+                script.arg(source.old().join("go-back"));
+                script.env("ROOT", dir.path()).env("PATH", path);
+                let _ = script.stderr(Stdio::null()).status().unwrap();
+                let was_cut = fs::read_to_string(&count).unwrap().len() > cuts;
+                // The next boot.
+                if source.old().exists() {
+                    source.go_back().unwrap();
+                }
+                let _ = fs::remove_dir_all(source.old().with_extension("gone"));
+                assert_old(dir.path());
+                if !was_cut {
+                    break;
+                }
+                cuts += 1;
+            }
+            assert!(cuts > 10, "{cuts}");
+        }
+    }
+
+    #[test]
+    fn keeps_all_of_the_old_version_or_nothing() {
+        for cuts in 0.. {
+            let (dir, source) = router(false);
+            fsops::crash_after(Some(cuts));
+            let kept = source.keep_old();
+            fsops::crash_after(None);
+            if source.old().exists() {
+                install_new(dir.path());
+                source.go_back().unwrap();
+                assert_old(dir.path());
+            }
+            if kept.is_ok() {
+                break;
+            }
+        }
+    }
+
+    #[test]
+    fn keeps_what_apk_installed_since() {
+        let (dir, source) = router(false);
+        source.keep_old().unwrap();
+        install_new(dir.path());
+        source.note_installed();
+        put(dir.path(), APK[1], "and tcpdump");
+        source.go_back().unwrap();
+        let read = |name: &str| fs::read_to_string(dir.path().join(name)).unwrap();
+        assert_eq!(
+            (read(PROGRAM), read(APK[1])),
+            ("old".into(), "and tcpdump".into())
+        );
+    }
+
+    #[test]
+    fn says_what_is_missing() {
+        let package = 1_092_032;
+        assert!(needed(package) <= STORAGE_FOR_UPDATES);
+        assert_eq!(enough_flash(needed(package), needed(package)), Ok(()));
+        let error = enough_flash(needed(package), 1_200_000).unwrap_err();
+        assert!(
+            error.contains("it has 1.20 MB, and this needs 1.48 MB"),
+            "{error}"
+        );
     }
 }

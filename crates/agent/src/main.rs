@@ -107,6 +107,7 @@ fn start() -> Result<(), Box<dyn Error>> {
         url: releases,
         state: state.clone(),
         run_dir: run_dir.clone(),
+        root: "/".into(),
     };
     match command.as_str() {
         "recover" => {

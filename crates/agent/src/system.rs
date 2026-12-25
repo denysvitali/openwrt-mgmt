@@ -117,6 +117,13 @@ pub fn free_storage() -> u64 {
     number(&ubus("system", "info")["root"]["avail"]) * 1024
 }
 
+/// JFFS2 refuses even to rename a file while it says that up to 0.16 MB of 10 MB are free.
+/// `None` if it does not say how much there is.
+pub fn is_flash_full() -> Option<bool> {
+    let root = &ubus("system", "info")["root"];
+    (number(&root["total"]) > 0).then(|| number(&root["avail"]) < 256)
+}
+
 fn interfaces(dump: &Value) -> Vec<Interface> {
     let network = |a: &Value| format!("{}/{}", text(&a["address"]), number(&a["mask"]));
     let interface = |i: &Value| {

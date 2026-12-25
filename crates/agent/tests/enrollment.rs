@@ -1810,12 +1810,11 @@ async fn an_update_fails_until_it_works(db: PgPool) {
     };
     router.report(Some(failure.clone()));
     moment().await;
-    let ago = "update_sent_at = now() - interval '11 minutes',
-        update_failing_since = update_failing_since - interval '2 hours'";
-    set(ago).await;
+    set("update_sent_at = now() - interval '11 minutes'").await;
     router.heard.lock().unwrap().clear();
     router.report(Some(failure.clone()));
     router.wait(|b| matches!(b, Upgrade(_))).await;
+    set("update_failing_since = now() - interval '2 hours'").await;
     router.report(None);
     moment().await;
     let device = server.overview().await.devices.remove(0);
@@ -1834,6 +1833,49 @@ async fn an_update_fails_until_it_works(db: PgPool) {
     // The next version starts from zero.
     set("agent_version = '0.0.1'").await;
     assert_eq!(server.gauge(failing, id).await, 0.0);
+}
+
+/// Old agents download the new version each time before they notice.
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn an_old_agent_only_updates_with_enough_flash(db: PgPool) {
+    use server_message::Body::{Upgrade, Welcome};
+    let (server, ca) = setup(db.clone()).await;
+    let status = Status {
+        protocol_version: 4,
+        agent_version: "0.0.1".into(),
+        ..Default::default()
+    };
+    let token = server.add_site_and_token().await;
+    let router = Scripted::connect(&server, &ca, &token, status);
+    let id = server.wait_for_device("pending", true, false).await;
+    let approve = format!("/api/devices/{id}/approve");
+    server.change(Method::POST, &approve, ()).await;
+    router.wait(|b| matches!(b, Welcome(w) if w.approved)).await;
+    let has_free = |storage_available| {
+        let system = System {
+            storage_total: 8_000_000,
+            storage_available,
+            ..Default::default()
+        };
+        router.say(agent_message::Body::Report(Box::new(Report {
+            system: Some(system),
+            ..Default::default()
+        })));
+    };
+    has_free(1_528_000);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let is_told = |b: &server_message::Body| matches!(b, Upgrade(_));
+    assert!(!router.heard.lock().unwrap().iter().any(is_told));
+    let device = server.overview().await.devices.remove(0);
+    assert_eq!(device.agent_update(), AgentUpdate::Failed);
+    let message = device.agent_update_message;
+    assert!(
+        message.contains("1.52 MB, and this version needs 2.5 MB"),
+        "{message}"
+    );
+
+    has_free(3_000_000);
+    router.wait(is_told).await;
 }
 
 /// Edits a file of a router that is not connected.

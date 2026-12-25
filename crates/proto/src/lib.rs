@@ -83,10 +83,10 @@ pub const PROTOCOL_VERSION: u32 = 12;
 /// this, but a full flash breaks more than Tailscale.
 pub const TAILSCALE_STORAGE: u64 = 24 * 1024 * 1024;
 
-/// An update of the agent needs flash for a while: for the old package, and for the new
-/// program next to the old one. With 2.5 MB for MIPS, that is 1.1 MB, and 1.2 to 1.3 MB as
-/// the file system compresses it. So this stays free. It has to grow with the agent.
-pub const STORAGE_FOR_UPDATES: u64 = 5 * 1024 * 1024 / 2;
+/// An update of the agent needs flash for a while, for the new program next to the old one.
+/// Measured on JFFS2, that is 1.48 MB with a program of 2.5 MB for MIPS, with what JFFS2
+/// keeps for itself. So this stays free. It has to grow with the agent, see `upgrade.rs`.
+pub const STORAGE_FOR_UPDATES: u64 = 13 * 1024 * 1024 / 8;
 /// What the small one of this project has to find in memory before the first start.
 pub const TAILSCALE_MEMORY: u64 = 26 * 1024 * 1024;
 /// What it needs there on top if its image does not fit on the flash either.

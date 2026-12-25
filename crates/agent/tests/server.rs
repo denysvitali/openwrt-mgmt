@@ -343,10 +343,23 @@ fn a_config_fails_without_a_trial_if_something_cannot_be_installed() {
     assert!(reason.starts_with("apk add failed: "), "{reason}");
     fs::remove_file(agent.dir.path().join("broken")).unwrap();
     // The agent could not be updated anymore.
-    fs::write(agent.dir.path().join("storage"), storage(4000)).unwrap();
+    fs::write(agent.dir.path().join("storage"), storage(3000)).unwrap();
     let reason = failure(2);
     assert!(reason.contains("not enough storage"), "{reason}");
     assert!(!agent.has("installed"));
+}
+
+/// JFFS2 refuses even to rename a file then, so the config could not go back.
+#[test]
+fn changes_nothing_with_a_full_flash() {
+    let agent = Agent::new();
+    fs::write(agent.dir.path().join("storage"), storage(200)).unwrap();
+    agent.server.desire(host(1, "10.0.0.1"), true);
+    let status = agent.server.wait_for(WAIT, |s| s.last_failure.is_some());
+    let failure = status.last_failure.unwrap();
+    assert_eq!(failure.kind(), FailureKind::Rejected);
+    assert!(failure.reason.contains("MB of flash"), "{}", failure.reason);
+    assert_eq!(agent.dhcp(), DHCP);
 }
 
 fn tunnel(revision: u64) -> Apply {

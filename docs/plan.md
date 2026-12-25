@@ -94,7 +94,7 @@ so a power cut before confirmation leaves the bad config in place. The agent run
 
 1. Refuse if owned sections changed locally since the last apply; report drift instead.
 2. Write new and original files to flash, fsync, and mark the transaction live with one rename.
-3. Move the new files into `/etc/config`, unless someone edited one since it was read, and reload services. From here on, going forward or back is only renames, so a full flash cannot block a rollback.
+3. Move the new files into `/etc/config`, unless someone edited one since it was read, and reload services. From here on, going forward or back is only renames. JFFS2 refuses even these once it is almost full (up to 0.16 MB of 10 MB left), so a config is only tested if 0.26 MB are left after step 2.
 4. Wait for services to settle, or the test would pass on the old config. Open a **new** connection to the server. An existing one can survive a config that blocks new ones.
 5. Server confirms the revision: delete the marker. Deadline passes (default 120 s): restore, reload, report failure.
 6. Marker found at boot: restore before the network starts.
@@ -322,7 +322,7 @@ as it is, so only what is in use gets unpacked, and the kernel can drop that aga
 Tailscale is what the kernel ends first. It takes about 15 MB and has to find 27 MB before the first start, so 128 MB of RAM are usually enough, and
 64 MB are not.
 
-The image is on flash if that leaves the 2.6 MB that an agent update needs for a while. Then 16 MB of flash are usually enough. Otherwise, it is in
+The image is on flash if that leaves the 1.7 MB that an agent update needs for a while. Then 16 MB of flash are usually enough. Otherwise, it is in
 memory, and the router downloads it again after each restart. It does so without help from the server, which may only be reachable through Tailscale.
 A new image is always complete in memory before it takes the place of the one before, as flash has no room for both.
 
@@ -442,11 +442,17 @@ The server asks for a version, by number only. The agent downloads it from GitHu
 router, checks it against the published checksums and refuses anything older. So a compromised server cannot supply code, and
 whoever can publish releases of this repository can. The work is done by a copy of the old agent as a service of its own:
 
-1. Put the current version on flash as a fallback. Without space for it, there is no upgrade.
+1. Keep the current version in `/usr/lib/openwrt-mgmt-old`, as links to its files and to the database of `apk`. `apk` puts new files in the place of old
+   ones, so these take no space until then. With `opkg`, it is the old package instead.
 2. Install the new one. Its package restarts the agent, which would revert a config that is being tested. So this waits for such a test, 10 minutes at
    most, and from then on the agent takes no config until the update is over. It then sends its status, and the server sends the config again.
-3. If it has not sent a report after 3 minutes, install the fallback. After a power cut, the boot script does. Connecting is not enough:
+3. If it has not sent a report after 3 minutes, put the old files back (`go-back.sh`). After a power cut, the boot script does. Connecting is not enough:
    collecting a report is where a new version may trip over what it finds on a router.
+
+This needs 1.5 MB of flash for a moment, measured on JFFS2 with a package of 1.11 MB: 1.25 MB for the program and the database, what JFFS2
+keeps for itself, and some to spare. With less, the agent says what is missing before it downloads anything. Without the old program on flash, 0.3 MB would do, but a power cut would
+leave no agent, so that is only for an admin (README). Agents before 0.7.0 kept the old package next to both programs and need 2.5 MB. The server does not
+tell them to update with less, as they would download it each time. After failures, it waits longer each time, up to a day.
 
 The restart would undo a config that is being tested. So the server keeps a new one until the update is done or has failed, but for half an hour at
 most.

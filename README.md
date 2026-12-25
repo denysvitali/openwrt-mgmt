@@ -333,6 +333,25 @@ The agent survives an upgrade of OpenWrt that keeps the settings, also from LuCI
 are free. Otherwise, only the settings and the router's identity stay, so install it again. `apk` does not know the agent
 afterwards, until its next update. To remove it before that, install it again first.
 
+### When the flash is full
+
+An update needs about 1.5 MB of free flash, and agents before 0.7.0 need 2.5 MB. Routers with 16 MB have that, unless other
+packages take it. The portal says how much is missing. Removing packages helps, or turning off Tailscale until the update is done. If neither is
+possible, the old program has to go first. The router works meanwhile, but without the agent if the power is cut. Then install the package again:
+
+```sh
+V=0.7.0; F=openwrt-mgmt-agent-$V-r1-$(cat /etc/apk/arch).apk; cd /tmp
+U=https://github.com/denysvitali/openwrt-mgmt/releases/download/v$V
+wget $U/$F $U/SHA256SUMS && grep " $F\$" SHA256SUMS | sha256sum -c || echo STOP
+# Only if it says OK:
+/etc/init.d/openwrt-mgmt stop
+cp /etc/apk/world /tmp/world.old
+cp -p /usr/sbin/openwrt-mgmt-agent /tmp/agent.old && cmp /usr/sbin/openwrt-mgmt-agent /tmp/agent.old && rm /usr/sbin/openwrt-mgmt-agent
+apk add --allow-untrusted --no-network /tmp/$F
+# If that fails, this is the way back:
+cp /tmp/world.old /etc/apk/world; cp -p /tmp/agent.old /usr/sbin/openwrt-mgmt-agent; /etc/init.d/openwrt-mgmt start
+```
+
 ### Older versions
 
 On OpenWrt 23.05 and 24.10, and on what vendors such as GL.iNet build on these, the agent shows how the router is doing and updates

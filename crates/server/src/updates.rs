@@ -39,6 +39,16 @@ const SILENT: &str = "(o.update_sent <> '' AND o.update_error = ''
     AND coalesce(o.update_sent_at <= now() - interval '30 minutes'
         AND o.last_seen < o.update_sent_at + interval '30 minutes', false))";
 
+/// After a failure. As long as it has been failing already, as each time may be a download
+/// and wear the flash.
+const PAUSE: &str = "greatest(interval '10 minutes', least(interval '1 day',
+    coalesce(update_sent_at - update_failing_since, interval '0')))";
+/// Agents from here on need less flash for an update, and say themselves what is missing.
+const FRUGAL: &str = "0.6.0.39";
+/// What the ones before take: a copy of the old package, and the new program next to the old
+/// one. Measured on JFFS2: 2.40 MB was too little for 0.6.0, and 2.49 MB was enough.
+const GREEDY_STORAGE: u64 = 2_500_000;
+
 #[derive(sqlx::FromRow)]
 struct Row {
     id: i64,
@@ -61,6 +71,27 @@ impl Row {
         let wanted = rolling.unwrap_or(RELEASE);
         let current = parse_version(&self.agent_version)?;
         (Some(current) < parse_version(wanted)).then_some(wanted)
+    }
+
+    /// Why an old agent would fail again and again, for the admin.
+    fn lacks_flash(&self, app: &App) -> Option<String> {
+        let system = app
+            .0
+            .online
+            .system(self.id)
+            .filter(|s| s.storage_total > 0)?;
+        let free = system.storage_available;
+        let is_greedy = parse_version(&self.agent_version) < parse_version(FRUGAL);
+        (is_greedy && free < GREEDY_STORAGE).then(|| {
+            format!(
+                "not enough flash is free. It has {:.2} MB, and this version needs {:.1} MB to \
+                 update itself. Later ones need less. Remove packages that the router does not \
+                 need, turn off Tailscale until it is done, or update it by hand once, as the \
+                 README says.",
+                (free / 10_000) as f64 / 100.0,
+                GREEDY_STORAGE as f64 / 1e6,
+            )
+        })
     }
 }
 
@@ -85,11 +116,12 @@ pub async fn store_failure(
     failure: Option<&UpgradeFailure>,
 ) -> Result<(), sqlx::Error> {
     let clean = |text: &str| crate::device::clean(text);
+    let shorten = |text: &str| crate::device::shorten(text, 400);
     let undone = failure.filter(|f| f.rolled_back);
     let rows = rows(app, None, Some(device)).await?;
     // Another version may be next already.
     let works = (rows.iter()).all(|r| r.agent_version == r.update_sent || r.newer(app).is_none());
-    let reason = failure.map(|f| clean(&f.reason)).unwrap_or_default();
+    let reason = failure.map(|f| shorten(&f.reason)).unwrap_or_default();
     // It tries again and again, which is not worth an event each time.
     let begins = !works && !reason.is_empty() && rows.iter().all(|r| r.failing_secs == 0.0);
     let mut tx = app.0.db.begin().await?;
@@ -141,6 +173,9 @@ pub async fn next(app: &App, device: i64) -> Result<Option<Body>, Error> {
     let Some(version) = row.newer(app) else {
         return Ok(None);
     };
+    if !row.update_requested && row.lacks_flash(app).is_some() {
+        return Ok(None);
+    }
     let mut tx = app.0.db.begin().await?;
     // Or two routers could both go first.
     sqlx::query("SELECT pg_advisory_xact_lock(1)")
@@ -152,8 +187,9 @@ pub async fn next(app: &App, device: i64) -> Result<Option<Body>, Error> {
          WHERE device.id = $1 AND site.id = site_id
          AND NOT EXISTS (SELECT FROM revision WHERE device_id = $1 AND state = 'sent')
          AND (update_requested OR (auto_update AND {IN_WINDOW}
-             AND (update_sent <> $2 OR update_sent_at < now() - interval '1 hour'
-                 OR (update_error <> '' AND update_sent_at < now() - interval '10 minutes'))
+             AND (update_sent <> $2 OR CASE WHEN update_error = ''
+                 THEN update_sent_at < now() - interval '1 hour'
+                 ELSE update_sent_at < now() - {PAUSE} END)
              AND NOT EXISTS (SELECT FROM device o WHERE o.org_id = device.org_id AND o.approved AND o.update_failed = $2)
              AND NOT EXISTS (SELECT FROM device o WHERE o.org_id = device.org_id AND o.approved AND {SILENT})
              AND (EXISTS (SELECT FROM device o WHERE o.org_id = device.org_id AND o.approved
@@ -235,13 +271,15 @@ pub async fn states(app: &App, org: Option<i64>) -> Result<HashMap<i64, Update>,
         let Some(version) = row.newer(app) else {
             return (row.id, Update::default());
         };
+        let is_running = row.recent && row.update_sent == version && row.update_error.is_empty();
+        let lacks_flash = row.lacks_flash(app).filter(|_| !is_running);
         let state = if row.protocol_version < MIN_PROTOCOL {
             AgentUpdate::Manual
         } else if row.update_requested {
             AgentUpdate::Requested
-        } else if !row.update_error.is_empty() {
+        } else if !row.update_error.is_empty() || lacks_flash.is_some() {
             AgentUpdate::Failed
-        } else if row.recent && row.update_sent == version {
+        } else if is_running {
             AgentUpdate::Running
         } else {
             AgentUpdate::Available
@@ -249,10 +287,9 @@ pub async fn states(app: &App, org: Option<i64>) -> Result<HashMap<i64, Update>,
         let failed = state == AgentUpdate::Failed;
         let update = Update {
             state,
-            error: if failed {
-                row.update_error
-            } else {
-                String::new()
+            error: match failed {
+                true => lacks_flash.unwrap_or(row.update_error),
+                false => String::new(),
             },
             failing_secs: row.failing_secs,
             version: version.into(),
@@ -286,5 +323,31 @@ mod tests {
         assert!(!told().await);
         run("UPDATE site SET window_start = 0, window_minutes = 1440").await;
         assert!(told().await);
+    }
+
+    #[sqlx::test]
+    async fn waits_longer_the_longer_it_fails(db: sqlx::PgPool) {
+        let (app, device) = app_with_router(&db).await;
+        // Since when it fails, when it was told last, and whether it is told again.
+        for (failing, sent, again) in [
+            (11, 11, true),
+            (9, 9, false),
+            (60, 25, false),
+            (60, 31, true),
+            (600, 90, false),
+            (6000, 1430, false),
+            (6000, 1450, true),
+        ] {
+            let sql = format!(
+                "UPDATE device SET agent_version = '0.1.0', protocol_version = 8,
+                 update_sent = '{RELEASE}', update_error = 'no space',
+                 update_failing_since = now() - interval '{failing} minutes',
+                 update_sent_at = now() - interval '{sent} minutes'"
+            );
+            let sql = sqlx::AssertSqlSafe(sql);
+            sqlx::raw_sql(sql).execute(&db).await.unwrap();
+            let told = next(&app, device).await.unwrap().is_some();
+            assert_eq!(told, again, "{failing} {sent}");
+        }
     }
 }

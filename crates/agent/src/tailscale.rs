@@ -707,6 +707,7 @@ mod tests {
             url: String::new(),
             state: dir.into(),
             run_dir: dir.into(),
+            root: dir.into(),
         })
     }
 

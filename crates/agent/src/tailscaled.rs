@@ -116,6 +116,15 @@ impl Image {
     }
 }
 
+/// What it takes on flash.
+pub fn stored() -> u64 {
+    images()
+        .iter()
+        .filter(|i| i.is_stored())
+        .map(Image::size)
+        .sum()
+}
+
 /// The one to use comes last.
 fn images() -> Vec<Image> {
     let dirs = [MEMORY, STORAGE]

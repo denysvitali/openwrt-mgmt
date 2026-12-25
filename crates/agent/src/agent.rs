@@ -440,6 +440,10 @@ impl Agent {
         if since.elapsed() > upgrade::HOLD_TIMEOUT {
             eprintln!("the upgrade is gone");
             self.upgrades.set_step(UpgradeStep::Unspecified);
+            // Or the next boot would go back from what has worked since.
+            if let Err(e) = self.upgrades.settle_if_works() {
+                eprintln!("cannot remove the old version: {e}");
+            }
             return false;
         }
         true

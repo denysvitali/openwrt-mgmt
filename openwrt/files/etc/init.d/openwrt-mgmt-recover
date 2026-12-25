@@ -7,6 +7,12 @@ START=11
 boot() {
 	# The power was cut before a new agent proved that it works. First, because
 	# the next step needs an agent that does.
+	if [ -x /usr/lib/openwrt-mgmt-old/go-back ]; then
+		/usr/lib/openwrt-mgmt-old/go-back 2>&1 | sed 's/^/openwrt-mgmt: /' >/dev/kmsg
+	fi
+	# What is left if that, or an update, was interrupted. It would keep old files on flash.
+	rm -rf /usr/lib/openwrt-mgmt-old.new /usr/lib/openwrt-mgmt-old.gone
+	# From an agent before 0.7.0.
 	if [ -f /etc/openwrt-mgmt/fallback.apk ]; then
 		apk add --allow-untrusted --no-network /etc/openwrt-mgmt/fallback.apk 2>&1 | sed 's/^/openwrt-mgmt: /' >/dev/kmsg
 		rm -f /etc/openwrt-mgmt/fallback.apk
