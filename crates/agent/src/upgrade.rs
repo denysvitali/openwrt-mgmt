@@ -43,7 +43,7 @@ const INSTALL_TIMEOUT: Duration = Duration::from_secs(120);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(180);
 /// How long to wait for the test of a config. Most take two minutes at most.
 const APPLY_TIMEOUT: Duration = Duration::from_secs(600);
-/// How long `UpgradeStep::Installing` takes at most, so that a process that died
+/// How long each `UpgradeStep` takes at most, so that a process that died
 /// does not keep the router from getting its config.
 pub const HOLD_TIMEOUT: Duration = Duration::from_secs(1800);
 
@@ -273,8 +273,8 @@ impl Source {
             let _ = fs::remove_file(&kept);
             return Err(format!("no space to keep the old version: {e}").into());
         }
-        // Installed, it takes even more than its package.
-        if free_storage() < fs::metadata(&new)?.len() {
+        // Installed, it takes even more than its package, as flash is compressed in small parts.
+        if free_storage() < fs::metadata(&new)?.len() * 5 / 4 {
             let _ = fs::remove_file(&kept);
             return Err("not enough flash is free for the new version".into());
         }
