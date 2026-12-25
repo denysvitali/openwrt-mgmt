@@ -1669,7 +1669,7 @@ mod tests {
             processor: "Qualcomm Atheros QCA9558 ver 1 rev 0".into(),
             storage_total: 9_000_000,
             // Enough for it, but not for an update of the agent after that.
-            storage_available: 4_000_000,
+            storage_available: 3_000_000,
             ..Default::default()
         };
         let about = |system: &System| {
