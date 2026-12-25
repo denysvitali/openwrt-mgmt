@@ -114,17 +114,31 @@ impl Reload {
         }
     }
 
-    /// Waits for services that may miss what they were told, but not for longer than this.
-    pub fn settle(&mut self, limit: Duration) {
-        let deadline = Instant::now() + limit;
-        while !self.dnsmasq.look() && Instant::now() < deadline {
-            sleep(Duration::from_secs(1));
+    /// Waits until services have done what they were told, and then for those that missed it,
+    /// but not for longer than `limit`.
+    pub fn settle(&mut self, wait: Duration, limit: Duration) {
+        let done = Instant::now() + wait;
+        loop {
+            // Also while they are at it, as one may start again and miss what comes next.
+            let is_settled = self.dnsmasq.look();
+            let left = done.saturating_duration_since(Instant::now());
+            if left.is_zero() && (is_settled || done.elapsed() >= limit) {
+                return;
+            }
+            sleep(match left.is_zero() {
+                true => self.dnsmasq.interval,
+                false => left.min(self.dnsmasq.interval),
+            });
         }
     }
 
-    /// Tries again if it is time to.
-    pub fn retry(&mut self) {
-        self.dnsmasq.follow();
+    /// Tries again if it is time to. `may_restart` says whether services that missed something
+    /// may be started again.
+    pub fn retry(&mut self, may_restart: bool) {
+        match may_restart {
+            true => self.dnsmasq.follow(),
+            false => self.dnsmasq.forget(),
+        }
         if self.retry.is_some_and(|t| Instant::now() >= t) && self.run() {
             self.finish();
         }
@@ -170,10 +184,12 @@ fn delay(attempts: u32) -> Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::Child;
     use tempfile::TempDir;
 
     /// Records what is announced, and fails while `broken` is there.
-    const UBUS: &str = "[ ! -f broken ] || exit 1\necho \"$4\" >>announced";
+    const UBUS: &str =
+        "[ \"$3\" != list ] || exec cat list\n[ ! -f broken ] || exit 1\necho \"$4\" >>announced";
     const COMMAND: &str = "echo reload >>announced\n[ ! -f hangs ] || exec sleep 5";
 
     struct Router(TempDir);
@@ -207,10 +223,16 @@ mod tests {
         }
 
         fn open(&self) -> Reload {
+            let mut dnsmasq = Dnsmasq::default();
+            dnsmasq.configs = self.path("etc");
+            dnsmasq.ubus = self.path("ubus");
+            dnsmasq.interval = Duration::from_millis(50);
+            dnsmasq.patience = Duration::from_millis(300);
             Reload {
                 ubus: self.path("ubus"),
                 checksums: self.path("checksums"),
                 timeout: Duration::from_millis(500),
+                dnsmasq,
                 ..Reload::open(&self.path("command"), &self.path("run"))
             }
         }
@@ -225,6 +247,90 @@ mod tests {
 
     fn event(package: &str) -> String {
         format!(r#"{{"type":"config.change","data":{{"package":"{package}"}}}}"#)
+    }
+
+    /// Two of them, as with an instance for guests. Real processes, but not of dnsmasq.
+    struct Services<'a>(&'a Router, [Child; 2]);
+
+    impl<'a> Services<'a> {
+        fn start(router: &'a Router) -> Self {
+            let start = || Command::new("sleep").arg("60").spawn().unwrap();
+            let all = [start(), start()];
+            let instance = |i: usize| {
+                let config = router.path("etc").join(format!("dnsmasq.conf.{i}"));
+                let pid = all[i].id();
+                format!(r#""{i}":{{"pid":{pid},"command":["dnsmasq","-C",{config:?}]}}"#)
+            };
+            let instances = [instance(0), instance(1)].join(",");
+            let list = format!(r#"{{"dnsmasq":{{"instances":{{{instances}}}}}}}"#);
+            router.write("list", &list);
+            Self(router, all)
+        }
+
+        /// Which of them still run.
+        fn run(&mut self) -> [bool; 2] {
+            self.1.each_mut().map(|c| c.try_wait().unwrap().is_none())
+        }
+    }
+
+    impl Drop for Services<'_> {
+        fn drop(&mut self) {
+            for child in &mut self.1 {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            self.0.remove("list");
+        }
+    }
+
+    const MOMENT: Duration = Duration::from_millis(100);
+
+    fn with_configs() -> Router {
+        let router = Router::new();
+        fs::create_dir(router.path("etc")).unwrap();
+        for i in 0..2 {
+            router.write(&format!("etc/dnsmasq.conf.{i}"), "before");
+        }
+        router
+    }
+
+    #[test]
+    fn stops_the_one_that_missed_a_change_unless_forbidden() {
+        for may_restart in [true, false] {
+            let router = with_configs();
+            let mut services = Services::start(&router);
+            sleep(MOMENT);
+            let mut reload = router.open();
+            reload.retry(may_restart);
+            router.write("etc/dnsmasq.conf.1", "after");
+            for _ in 0..10 {
+                sleep(MOMENT);
+                reload.retry(may_restart);
+            }
+            assert_eq!(services.run(), [true, !may_restart]);
+        }
+    }
+
+    /// It started because of the same config, and then missed the rest: a new network is
+    /// announced once more when it is up.
+    #[test]
+    fn notices_what_is_missed_right_after_a_start() {
+        let router = with_configs();
+        let mut reload = router.open();
+        assert!(reload.run());
+        let mut services = std::thread::scope(|scope| {
+            let change = scope.spawn(|| {
+                sleep(MOMENT);
+                router.write("etc/dnsmasq.conf.0", "first");
+                let services = Services::start(&router);
+                sleep(MOMENT * 3);
+                router.write("etc/dnsmasq.conf.0", "second");
+                services
+            });
+            reload.settle(MOMENT * 8, MOMENT * 10);
+            change.join().unwrap()
+        });
+        assert_eq!(services.run(), [false, true]);
     }
 
     #[test]
@@ -289,7 +395,7 @@ mod tests {
             let wait = reload.retry.unwrap() - Instant::now();
             assert!(wait > last, "{wait:?}");
             last = wait;
-            reload.retry();
+            reload.retry(true);
             assert!(router.announced().is_empty(), "too early");
             assert!(!reload.run());
             reload.finish();
@@ -298,7 +404,7 @@ mod tests {
         router.remove("broken");
         let mut reload = router.open();
         reload.retry = Some(Instant::now());
-        reload.retry();
+        reload.retry(true);
         assert_eq!(router.announced(), [event("network"), "reload".into()]);
         assert!(!router.path("run/reload").exists());
         assert_eq!(delay(u32::MAX), MAX_RETRY);

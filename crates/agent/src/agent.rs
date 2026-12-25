@@ -81,7 +81,7 @@ impl Agent {
         let mut offline: Option<Instant> = None;
         let mut suspected = false;
         loop {
-            self.reload.retry();
+            self.reload.retry(!limits::read(&self.store).only_monitor);
             self.clock.follow(&self.store, &self.reload);
             // Otherwise, a change that cuts the connection would never be reverted.
             if connection.is_none()
@@ -154,7 +154,7 @@ impl Agent {
                 // The server answers with what the router should have.
                 connection.send(self.status(None))?;
             }
-            self.reload.retry();
+            self.reload.retry(!limits::read(&self.store).only_monitor);
             self.clock.follow(&self.store, &self.reload);
             let step = self.upgrades.step();
             if connection.approved && step != shown {
@@ -461,9 +461,9 @@ impl Agent {
         let reloaded = self.reload.run();
         let deadline = Instant::now() + timeout;
         if reloaded {
-            sleep(self.settle.min(timeout / 2));
             // While this can still go back.
-            self.reload.settle(SERVICES_TIMEOUT.min(timeout / 4));
+            let limit = SERVICES_TIMEOUT.min(timeout / 4);
+            self.reload.settle(self.settle.min(timeout / 2), limit);
         }
         while let Some(left) = left(deadline).filter(|_| reloaded) {
             match self.await_confirm(apply.revision, left.min(CONNECT_TIMEOUT), deadline) {
@@ -487,6 +487,8 @@ impl Agent {
         }
         drop(guard);
         log::keep(&self.upgrades.run_dir, apply.revision, &message);
+        // They can miss the old config just as well.
+        self.reload.settle(self.settle, SERVICES_TIMEOUT);
         None
     }
 

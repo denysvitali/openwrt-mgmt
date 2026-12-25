@@ -14,11 +14,13 @@ use crate::upgrade;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-const INTERVAL: Duration = Duration::from_secs(5);
+/// Between two looks, nobody knows whether dnsmasq or the change came first. This only reads
+/// small files from memory, as long as they stay the same.
+const INTERVAL: Duration = Duration::from_secs(1);
 /// It has to stop by itself until then: `ujail` kills it after 5 seconds.
 const PATIENCE: Duration = Duration::from_secs(10);
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -27,7 +29,10 @@ const TICKS: f64 = 100.0;
 
 pub struct Dnsmasq {
     /// One for each instance, made by its init script.
-    configs: PathBuf,
+    pub configs: PathBuf,
+    pub ubus: PathBuf,
+    pub interval: Duration,
+    pub patience: Duration,
     looked: Option<Instant>,
     files: BTreeMap<PathBuf, File>,
 }
@@ -42,6 +47,9 @@ impl Default for Dnsmasq {
     fn default() -> Self {
         Self {
             configs: "/var/etc".into(),
+            ubus: "ubus".into(),
+            interval: INTERVAL,
+            patience: PATIENCE,
             looked: None,
             files: BTreeMap::new(),
         }
@@ -50,14 +58,21 @@ impl Default for Dnsmasq {
 
 impl Dnsmasq {
     pub fn follow(&mut self) {
-        if self.looked.is_none_or(|t| t.elapsed() >= INTERVAL) {
+        if self.looked.is_none_or(|t| t.elapsed() >= self.interval) {
             self.look();
         }
     }
 
+    /// For when it must be left alone.
+    pub fn forget(&mut self) {
+        self.looked = None;
+        self.files.clear();
+    }
+
     /// Returns whether all of them run with what is in their files.
     pub fn look(&mut self) -> bool {
-        self.look_with(running, stop)
+        let ubus = self.ubus.clone();
+        self.look_with(|| running(&ubus), stop)
     }
 
     fn look_with(
@@ -103,7 +118,7 @@ impl Dnsmasq {
             let old = (running.iter()).find(|i| i.config == *path && i.age > before.elapsed());
             match old {
                 None => file.changed = None,
-                Some(_) if since.elapsed() < PATIENCE => {}
+                Some(_) if since.elapsed() < self.patience => {}
                 Some(old) => {
                     eprintln!("dnsmasq missed a change of its config, starting it again");
                     stop(old.pid);
@@ -123,9 +138,9 @@ struct Instance {
 }
 
 /// `None` if OpenWrt does not say.
-fn running() -> Option<Vec<Instance>> {
+fn running(ubus: &Path) -> Option<Vec<Instance>> {
     let text = report::run(
-        "ubus",
+        &ubus.to_string_lossy(),
         &["call", "service", "list", r#"{"name":"dnsmasq"}"#],
     );
     let services: Value = serde_json::from_str(&text).ok()?;
