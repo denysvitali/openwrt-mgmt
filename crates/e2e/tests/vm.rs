@@ -163,8 +163,9 @@ fn router_survives_bad_config_and_power_loss() {
     vm.eventually("logread -e openwrt-mgmt | tail -n 5 | grep connected");
     server.upgrade("99.0.0");
     vm.eventually(&is_installed(ROLLING));
-    vm.eventually(&is_installed(RELEASE));
-    vm.eventually(settled);
+    // Exactly what was there, not what was published with that version.
+    let has_old = format!("apk info -v | grep -x openwrt-mgmt-agent-{RELEASE}-r2 && {settled}");
+    vm.eventually(&has_old);
     vm.ok("grep -x 99.0.0 /etc/openwrt-mgmt/upgrade-failed");
     vm.eventually("logread -e openwrt-mgmt | tail -n 5 | grep connected");
 
@@ -177,7 +178,7 @@ fn router_survives_bad_config_and_power_loss() {
     drop(vm);
     let mut vm = boot();
     // The shell may be there before the boot script is done.
-    vm.eventually(&format!("{} && {settled}", is_installed(RELEASE)));
+    vm.eventually(&has_old);
     assert_eq!(vm.run(program), before);
     vm.ok("! find / -xdev -name '*.mgmt-old' | grep . && apk add --no-network");
 
