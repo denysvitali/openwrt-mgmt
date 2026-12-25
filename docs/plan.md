@@ -342,7 +342,8 @@ repositories once a config needs it. The server cannot ask for it in any other w
   can be reached, and tries every ten minutes.
 
 - **A restart**, once, if OpenWrt has to start again to know what is new, as it does for WireGuard. The network alone could be started again too, but a router
-  with the config it had is what comes back after every power cut. If it still does not know it then, the revision fails.
+  with the config it had is what comes back after every power cut. If it still does not know it then, the revision fails. It waits if the router has only
+  just started.
 
 ### Traffic shaping
 

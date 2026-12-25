@@ -41,6 +41,8 @@ pub enum Step {
 }
 
 struct Plan {
+    /// Whether what is set aside on the disk is from this upgrade.
+    begun: bool,
     /// Whether the disk has the new system.
     moved: bool,
     /// The version before the upgrade, for the name of what is set aside.
@@ -57,6 +59,7 @@ impl Plan {
         let text = |key: &str| plan[key].as_str().map(String::from);
         let packages = plan["packages"].as_array()?.iter();
         Some(Self {
+            begun: plan["begun"] == true,
             moved: plan["moved"] == true,
             from: text("from")?,
             section: text("section")?,
@@ -66,6 +69,7 @@ impl Plan {
 
     fn write(&self, state: &Path) -> Result<()> {
         let plan = json!({
+            "begun": self.begun,
             "moved": self.moved,
             "from": self.from,
             "section": self.section,
@@ -170,6 +174,7 @@ const CONFIG: &str = "/etc/config";
 /// is up to the copy on flash, so this changes nothing until then.
 pub fn prepare(state: &Path, section: &str, from: &str, packages: &[String]) -> Result<()> {
     let plan = Plan {
+        begun: false,
         moved: false,
         from: from.into(),
         section: section.into(),
@@ -245,8 +250,7 @@ pub fn move_back(state: &Path, run_dir: &Path) -> Result<()> {
 }
 
 fn copy(plan: &mut Plan, state: &Path, disk: &Path) -> Result<()> {
-    set_aside(disk, &plan.from)
-        .map_err(|e| format!("Cannot set aside what is on the disk: {e}"))?;
+    make_room(plan, state, disk)?;
     let script = "set -o pipefail; tar -C /overlay -cf - upper | tar -C \"$1\" -xf -";
     let path = disk.to_string_lossy();
     execute("sh", &["-c", script, "sh", &path], COPY_TIMEOUT)
@@ -257,6 +261,20 @@ fn copy(plan: &mut Plan, state: &Path, disk: &Path) -> Result<()> {
     plan.moved = true;
     plan.write(&inside(state))?;
     turn(&plan.section, true, &inside(Path::new(CONFIG)))
+}
+
+/// Leaves only what was there before this upgrade, and that set aside.
+fn make_room(plan: &mut Plan, state: &Path, disk: &Path) -> Result<()> {
+    let failed = |e: std::io::Error| format!("Cannot set aside what is on the disk: {e}");
+    if !plan.begun {
+        // From an earlier upgrade of the same version. Has to be gone for good before the
+        // plan says so, or it would be taken for what this one has set aside.
+        let old = disk.join(format!("{SET_ASIDE}{}", plan.from));
+        fsops::remove_dir_all(&old).map_err(failed)?;
+        plan.begun = true;
+        plan.write(state)?;
+    }
+    set_aside(disk, &plan.from).map_err(failed)
 }
 
 /// Can be done again if it was interrupted.
@@ -356,11 +374,42 @@ mod tests {
         assert_eq!(read(&kept.to_string_lossy()), "old");
     }
 
+    /// Someone installed the old version again, and then upgrades once more.
+    #[test]
+    fn sets_aside_what_is_there_now() {
+        let dirs = [(); 2].map(|()| tempfile::tempdir().unwrap());
+        let [state, disk] = dirs.each_ref().map(|d| d.path());
+        let write = |path: &str, text: &str| {
+            fs::create_dir_all(disk.join(path).parent().unwrap()).unwrap();
+            fs::write(disk.join(path), text).unwrap();
+        };
+        let kept = disk.join("openwrt-mgmt-before-25.12.6/upper/tool");
+        let new = Plan {
+            begun: false,
+            moved: false,
+            from: "25.12.6".into(),
+            section: "fstab.rwm".into(),
+            packages: Vec::new(),
+        };
+        for system in ["first", "second"] {
+            write("upper/tool", system);
+            new.write(state).unwrap();
+            // The power is cut twice while the new system is copied.
+            for _ in 0..3 {
+                make_room(&mut Plan::read(state).unwrap(), state, disk).unwrap();
+                assert_eq!(read(&kept.to_string_lossy()), system);
+                assert!(!disk.join("upper").exists());
+                write("upper/tool", "half");
+            }
+        }
+    }
+
     #[test]
     fn remembers_the_plan() {
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(left(dir.path()), Ok(None));
         let plan = Plan {
+            begun: false,
             moved: false,
             from: "25.12.6".into(),
             section: "fstab.@mount[0]".into(),

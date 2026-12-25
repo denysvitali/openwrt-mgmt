@@ -132,7 +132,7 @@ impl Agent {
         let mut reported: Option<Instant> = None;
         let mut works = false;
         let mut shown = UpgradeStep::Unspecified;
-        let mut held_back: Option<Instant> = None;
+        let mut held_back: Option<Hold> = None;
         loop {
             if connection.approved
                 && let Some(done) = self.packages.finish()
@@ -140,13 +140,13 @@ impl Agent {
                 if let Some((revision, reason)) = done {
                     self.store.reject(revision, reason);
                 }
-                held_back = Some(Instant::now());
+                held_back = Some(Hold::new());
                 reported = None;
             }
-            if let Some(since) = held_back
+            if let Some(hold) = &held_back
                 && !self.is_installing()
                 && !self.packages.is_busy()
-                && (self.is_free() || since.elapsed() > ASK_AGAIN)
+                && hold.is_over(self.is_free())
             {
                 held_back = None;
                 // The server answers with what the router should have.
@@ -317,7 +317,7 @@ impl Agent {
             if self.is_installing() {
                 eprintln!("revision {} waits for the upgrade", apply.revision);
                 settled(self.store.recover());
-                held_back = Some(Instant::now());
+                held_back = Some(Hold::new());
                 continue;
             }
             // What it needs comes first, as that may take minutes. Then the server
@@ -331,8 +331,21 @@ impl Agent {
             {
                 eprintln!("revision {} waits for software", apply.revision);
                 settled(self.store.recover());
-                held_back = Some(Instant::now());
+                held_back = Some(Hold::new());
                 reported = None;
+                continue;
+            }
+            // Not if it did not help. Then there is nothing to wait for.
+            if needs_restart
+                && !self.store.has_restarted_for(apply.revision)
+                && let Some(wait) = until_restart()
+            {
+                eprintln!(
+                    "revision {} waits until the router may restart",
+                    apply.revision
+                );
+                settled(self.store.recover());
+                held_back = Some(Hold::at_least(wait));
                 continue;
             }
             if needs_restart {
@@ -349,7 +362,7 @@ impl Agent {
                 eprintln!("{reason}");
                 settled(self.store.recover());
                 self.store.reject(apply.revision, reason);
-                held_back = Some(Instant::now());
+                held_back = Some(Hold::new());
                 continue;
             }
             eprintln!("applying revision {}", apply.revision);
@@ -391,7 +404,7 @@ impl Agent {
         if self.packages.is_busy() {
             return Err(INSTALLING.into());
         }
-        if ubus("system", "info")["uptime"].as_u64() < Some(MIN_UPTIME) {
+        if uptime() < Some(MIN_UPTIME) {
             return Err("It has only just started, try again in a few minutes".into());
         }
         eprintln!("restarting the router");
@@ -554,6 +567,40 @@ impl Agent {
             pending_revision,
             last_failure: self.store.last_failure().cloned(),
         }
+    }
+}
+
+fn uptime() -> Option<u64> {
+    ubus("system", "info")["uptime"].as_u64()
+}
+
+/// `None` if it may restart now, or if nobody knows.
+fn until_restart() -> Option<Duration> {
+    let left = MIN_UPTIME.checked_sub(uptime()?)?;
+    (left > 0).then(|| Duration::from_secs(left))
+}
+
+/// A config has to wait, and the server is asked for it again after that.
+struct Hold {
+    begun: Instant,
+    at_least: Duration,
+}
+
+impl Hold {
+    fn new() -> Self {
+        Self::at_least(Duration::ZERO)
+    }
+
+    fn at_least(wait: Duration) -> Self {
+        Self {
+            begun: Instant::now(),
+            at_least: wait.min(ASK_AGAIN),
+        }
+    }
+
+    fn is_over(&self, is_free: bool) -> bool {
+        let waited = self.begun.elapsed();
+        waited >= self.at_least && is_free || waited > ASK_AGAIN
     }
 }
 

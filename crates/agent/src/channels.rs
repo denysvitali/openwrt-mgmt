@@ -10,23 +10,31 @@ use std::path::Path;
 /// Of all bands together.
 const MAX_CHANNELS: usize = 200;
 
-/// Of these sections of /etc/config/wireless. Without those that have no hardware.
+/// Of these sections of /etc/config/wireless. Without those that have no hardware. Those that
+/// say nothing are there, but without channels.
 pub fn collect<'a>(radios: impl Iterator<Item = (&'a str, &'a Section)>) -> Vec<RadioChannels> {
     let mut countries = None;
     let mut channels = |(name, section): (&str, &Section)| {
         let (phy, index) = find(Path::new("/sys"), section)?;
         let countries = countries.get_or_insert_with(|| run("iw", &["reg", "get"]));
         let text = run("iw", &["phy", &phy, "channels"]);
-        let (channels, radar) = parse(&text, &scalar(section, "band")?);
-        (!channels.is_empty()).then(|| RadioChannels {
-            radio: name.into(),
-            country: country(countries, index),
-            channels,
-            radar,
-            several_networks: has_vlans(&run("iw", &["phy", &phy, "info"])),
-        })
+        let info = run("iw", &["phy", &phy, "info"]);
+        let country = country(countries, index);
+        let band = scalar(section, "band")?;
+        Some(describe(name, &band, country, &text, &info))
     };
     radios.filter_map(&mut channels).collect()
+}
+
+fn describe(radio: &str, band: &str, country: String, channels: &str, info: &str) -> RadioChannels {
+    let (channels, radar) = parse(channels, band);
+    RadioChannels {
+        radio: radio.into(),
+        country,
+        channels,
+        radar,
+        several_networks: has_vlans(info),
+    }
 }
 
 /// The name and number of a radio's hardware, found as OpenWrt does.
@@ -128,6 +136,13 @@ mod tests {
         // Only what it would combine.
         let cannot = "\tSupported interface modes:\n\t\t * AP\n\tvalid interface combinations:\n\t\t * #{ AP, AP/VLAN } <= 8\n";
         assert!(has_vlans(can) && !has_vlans(cannot) && !has_vlans(""));
+    }
+
+    /// Without an answer, the server would take it for one that is not there.
+    #[test]
+    fn a_silent_radio_is_there_but_can_do_nothing() {
+        let radio = describe("radio0", "5g", "CH".into(), "", "");
+        assert!(radio.channels.is_empty() && !radio.several_networks);
     }
 
     #[test]

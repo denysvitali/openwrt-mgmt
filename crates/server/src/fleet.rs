@@ -39,6 +39,8 @@ const NO_PASSWORDS: &str =
     "Update the agent on this router, it does not know several passwords for one Wi-Fi yet";
 const NO_PASSWORD_NETWORKS: &str = "Update the agent on this router, it does not know networks \
      for single passwords of a Wi-Fi yet";
+const UNKNOWN_RADIOS: &str = "The agent on this router was updated and has not said yet which \
+     radios can have networks for single passwords. That takes a minute once it is online.";
 const TOO_OLD: &str = "Update the agent on this router to configure it";
 const ONLY_MONITOR: &str =
     "This router only allows monitoring. Only someone on the router itself can change that.";
@@ -74,6 +76,8 @@ pub struct Row {
     live_config: Option<Vec<u8>>,
     done_number: Option<i64>,
     done_config: Option<Vec<u8>>,
+    /// What it said last is from before an update of its agent.
+    outdated: bool,
     /// The router just said that the last one works.
     confirming: bool,
 }
@@ -194,6 +198,7 @@ pub fn select(with_configs: bool) -> String {
     format!(
         "SELECT device.id, site_id, org.name AS org, site.name AS site, hostname, approved,
          left(encode(sha256(public_key), 'hex'), 16) AS fingerprint, protocol_version, applied_revision,
+         agent_version <> reported_version AS outdated,
          device.settings, sealed_settings, inventory, last.state AS last_state, last.reason AS last_reason,
          live.number AS live_number, {live} AS live_config,
          done.number AS done_number, {done} AS done_config,
@@ -355,6 +360,10 @@ fn plan(
         if policy::has_password_networks(&packages) {
             if device.protocol_version < i64::from(policy::PASSWORD_NETWORKS) {
                 return Err(NO_PASSWORD_NETWORKS.into());
+            }
+            // One without hardware is never in there, so only this tells.
+            if device.outdated {
+                return Err(UNKNOWN_RADIOS.into());
             }
             render::check_password_networks(&packages, inventory)?;
         }

@@ -29,6 +29,10 @@ What would make people choose this, in the order to build it.
 ## Security of the server and the releases
 
 - [ ] **Insist on signed releases** (S, agent). Whoever can write releases gets root on all routers. All is there but the keys, which only the owner should make: "Signing releases" in the README. It takes a release between the two steps.
+- [ ] **Hash sections of the config with a key** (S, agent). Reports have a SHA-256 of each section with its passwords (`Section.fingerprint`). Whoever has the server can try passwords on it until it fits, for a weak one of the Wi-Fi or PPPoE, also if the router forbids handing them out.
+  - Use HMAC-SHA256 with a random key that the router makes and never tells, next to `wireguard.key`. It has the same length, and the server only compares it with others of the same router.
+  - Saved edits stay as they are: they know a section by `edits::reference`, which leaves passwords out. Only revisions that are planned or on their way have the old hash. So the agent takes both kinds in what it gets for one release, and only reports the new one.
+  - Hashes from before stay in the database and its backups, and are good for guessing until those are gone.
 
 ## Left out on purpose
 

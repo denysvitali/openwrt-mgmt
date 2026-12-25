@@ -349,14 +349,8 @@ fn a_config_fails_without_a_trial_if_something_cannot_be_installed() {
     assert!(!agent.has("installed"));
 }
 
-/// OpenWrt has to start again to know a new kind of network.
-#[test]
-fn a_router_restarts_once_before_it_tries_a_tunnel() {
-    let mut agent = Agent::new();
-    let file = |agent: &Agent, name: &str| agent.dir.path().join(name);
-    fs::write(file(&agent, "protocols"), r#"{"dhcp":{}}"#).unwrap();
-    agent.touch("go");
-    let tunnel = |revision| Apply {
+fn tunnel(revision: u64) -> Apply {
+    Apply {
         revision,
         confirm_timeout_secs: 10,
         packages: vec![Package {
@@ -364,7 +358,16 @@ fn a_router_restarts_once_before_it_tries_a_tunnel() {
             sections: vec![section("interface", "mgv", &[("proto", "wireguard")])],
         }],
         ..Default::default()
-    };
+    }
+}
+
+/// OpenWrt has to start again to know a new kind of network.
+#[test]
+fn a_router_restarts_once_before_it_tries_a_tunnel() {
+    let mut agent = Agent::new();
+    let file = |agent: &Agent, name: &str| agent.dir.path().join(name);
+    fs::write(file(&agent, "protocols"), r#"{"dhcp":{}}"#).unwrap();
+    agent.touch("go");
     agent.server.desire(tunnel(1), true);
     agent.wait_until(|a| a.has("rebooted"));
     assert!(agent.has("installed") && !agent.has("config/network"));
@@ -402,6 +405,23 @@ fn a_router_restarts_once_before_it_tries_a_tunnel() {
     let again = fs::read_to_string(file(&agent, "config/network")).unwrap();
     assert!(again.contains(&key), "{again}");
     assert!(!agent.has("rebooted"));
+}
+
+/// It would fail for good, and stop the change for the routers that wait for this one.
+#[test]
+fn a_tunnel_waits_until_the_router_may_restart() {
+    let agent = Agent::new();
+    let write = |name: &str, text: &str| fs::write(agent.dir.path().join(name), text).unwrap();
+    write("protocols", r#"{"dhcp":{}}"#);
+    write("storage", &storage(5000).replace("9000,", "295,"));
+    agent.touch("installed");
+    agent.server.desire(tunnel(1), true);
+    agent.wait_until(|a| a.has("asked"));
+    sleep(Duration::from_secs(2));
+    write("storage", &storage(5000));
+    agent.wait_until(|a| a.has("rebooted"));
+    // The server would have heard of a failure by now.
+    assert!(!agent.has("state/failed.pb") && !agent.has("config/network"));
 }
 
 #[test]

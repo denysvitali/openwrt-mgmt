@@ -196,13 +196,17 @@ impl Store {
         }
     }
 
+    pub fn has_restarted_for(&self, revision: u64) -> bool {
+        let last = fs::read_to_string(self.state.join("restarted"));
+        last.is_ok_and(|last| last == revision.to_string())
+    }
+
     /// Whether the router may restart to be ready for a revision. Only once for each, or
     /// it might never stop.
     pub fn restart_for(&self, revision: u64) -> bool {
         let file = self.state.join("restarted");
-        let revision = revision.to_string();
-        fs::read_to_string(&file).ok().as_ref() != Some(&revision)
-            && fsops::write(&file, revision.as_bytes()).is_ok()
+        !self.has_restarted_for(revision)
+            && fsops::write(&file, revision.to_string().as_bytes()).is_ok()
     }
 
     /// Keeps the live revision.

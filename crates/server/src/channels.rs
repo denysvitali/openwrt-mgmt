@@ -27,7 +27,8 @@ pub fn at(mhz: u32) -> (Band, u32) {
 /// What the router says about a radio, if that is about the country it is to have.
 pub fn known<'a>(router: &'a Report, radio: &str, country: &str) -> Option<&'a RadioChannels> {
     let mut all = router.radio_channels.iter();
-    all.find(|c| c.radio == radio && c.country == country)
+    // Without any, the router could not tell.
+    all.find(|c| c.radio == radio && c.country == country && !c.channels.is_empty())
 }
 
 /// `None` if nobody knows, or if the radio chooses by itself.
@@ -143,6 +144,14 @@ mod tests {
             }],
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn a_silent_radio_forbids_no_channel() {
+        let mut router = router("CH");
+        assert!(known(&router, "radio0", "CH").is_some());
+        router.radio_channels[0].channels.clear();
+        assert_eq!(known(&router, "radio0", "CH"), None);
     }
 
     #[test]
