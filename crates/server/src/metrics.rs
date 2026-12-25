@@ -40,7 +40,7 @@ async fn metrics(app: &App, org: Option<i64>) -> Result<String, StatusCode> {
     let orgs = "SELECT id FROM org WHERE $1::bigint IS NULL OR id = $1";
     let orgs = sqlx::query_scalar(orgs).bind(org).fetch_all(&app.0.db);
     let orgs: Vec<i64> = orgs.await.map_err(failed)?;
-    let silent = glance::silent_wifi(app, orgs).await.map_err(failed)?;
+    let sights = glance::by_router(app, orgs).await.map_err(failed)?;
     let cables = cables::best(&app.0.db, org).await.map_err(failed)?;
     let mut out = String::new();
     let mut gauge = |name: &str, help: &str, value: &dyn Fn(&fleet::Known) -> Option<f64>| {
@@ -68,7 +68,10 @@ async fn metrics(app: &App, org: Option<i64>) -> Result<String, StatusCode> {
     gauge(
         "openwrt_mgmt_router_config_failed",
         "The last config was refused or reverted.",
-        &|p| yes(p.device.last_state.as_deref() == Some("failed")),
+        &|p| {
+            let failed = p.device.last_state.as_deref() == Some("failed");
+            yes(failed && !fleet::is_only_monitored(&p.report))
+        },
     );
     gauge(
         "openwrt_mgmt_router_database_restored",
@@ -76,7 +79,8 @@ async fn metrics(app: &App, org: Option<i64>) -> Result<String, StatusCode> {
          replaced.",
         &|p| {
             let reason = p.device.last_reason.as_deref();
-            yes(reason.is_some_and(|r| backup::REASONS.contains(&r)))
+            let stopped = reason.is_some_and(|r| backup::REASONS.contains(&r));
+            yes(stopped && !fleet::is_only_monitored(&p.report))
         },
     );
     gauge(
@@ -101,7 +105,7 @@ async fn metrics(app: &App, org: Option<i64>) -> Result<String, StatusCode> {
     gauge(
         "openwrt_mgmt_router_silent_wifi",
         "Wi-Fi networks it should have on the air, but does not.",
-        &|p| Some(silent.get(&p.device.id).map_or(0, Vec::len) as f64),
+        &|p| Some(sights.get(&p.device.id).map_or(0, |s| s.0.len()) as f64),
     );
     gauge(
         "openwrt_mgmt_router_open_to_internet",

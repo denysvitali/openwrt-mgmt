@@ -67,6 +67,7 @@ import { Months } from "./Daily";
 import { RouterList } from "./Devices";
 import { Guide, useGuide } from "./Guide";
 import { Outages } from "./Outages";
+import { isOnlyMonitored, onlyMonitored } from "./Review";
 import { Rollout } from "./Rollout";
 import { Shared } from "./Shared";
 import { Health } from "./Sites";
@@ -79,6 +80,7 @@ import {
   Facts,
   FormDialog,
   List,
+  nameOf,
   Section,
   Status,
   useAction,
@@ -181,6 +183,7 @@ export function Site({
   if (!detail) return error ? <ErrorNotice>{error}</ErrorNotice> : <Loading />;
 
   const settings = settingsOf(detail);
+  const monitored = routers.filter((d) => d.approved && isOnlyMonitored(d));
   const limited = [...settings.paused, ...settings.blocked];
   const edit = (what: Editing) => setEditing({ ...what, detail });
 
@@ -422,6 +425,17 @@ export function Site({
               settings.wifi.length > 0 &&
               !settings.country && (
                 <Country id={id} detail={detail} act={act} onSaved={reload} />
+              )}
+            {monitored.length > 0 &&
+              tabs.some(
+                (t) =>
+                  t.id === active &&
+                  "items" in t &&
+                  settings[t.items].length > 0,
+              ) && (
+                <Text size="sm" c="dimmed">
+                  {onlyMonitored(monitored.map(nameOf))}
+                </Text>
               )}
             {part(detail)}
           </Stack>

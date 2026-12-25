@@ -41,6 +41,8 @@ an FPU (`arm_cortex-a7`, `arm_cortex-a9`), and MIPS before release 2 (`mips_mips
 **25.12, and older ones only to watch.** Vendors such as GL.iNet still ship 23.05. There, the agent comes as an ipk and updates itself with `opkg`,
 but always behaves as if `only_monitor` was set: neither the rendered config nor its way back was ever tried on these, and their drivers and
 settings differ. The agent decides that itself (`limits.rs`), so no server can change it. One test in the VM runs on 23.05.
+Such a router is not a problem: it has a state of its own (`CONFIG_STATE_ONLY_MONITORED`), needs no review, and has no alert about a change that failed, as nobody could apply
+another one. The portal says on its page why it is so, going by its version, and wherever the settings of its site are, that it does not get them.
 The portal flags anything below 25.12.7, which fixes an unauthenticated root RCE in uhttpd's `/ubus`
 ([GHSA-788h-w5m4-j5xv](https://github.com/openwrt/uhttpd/security/advisories/GHSA-788h-w5m4-j5xv)).
 
@@ -600,6 +602,8 @@ asks before it throws away what was typed.
 
 For screen readers, only what is new or failed is announced, and not again with each poll: `News` for a text that appears by itself, `announce` for
 what an action did, `ErrorNotice` for errors. Other notices are just text. When what had the focus goes away, the place it was in gets it (`focus.ts`).
+In the list, a router that is offline only shows why it may be gone, or what waits for it, as nothing else can happen until it is back.
+
 Charts have a slider for their values, a summary, and can be tables. Their lines differ in more than the color.
 
 It can be installed on a phone, but there is no service worker: an old portal from a cache would talk to a new server. After an update of the

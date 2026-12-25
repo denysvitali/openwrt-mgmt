@@ -326,6 +326,25 @@ export const SilentWifi = ({ device }: { device: Device }) =>
     <Status color="orange">Wi-Fi not on the air</Status>
   );
 
+/**
+ * What is going on with a router. While it is offline, only why it may be gone, or what
+ * waits for it: nothing else can happen until it is back.
+ */
+function Badges({ device }: { device: Device }) {
+  const { online, agentUpdate, openwrtUpgrade } = device;
+  if (!online && openwrtUpgrade) return <OpenwrtBadge device={device} />;
+  const updating = [AgentUpdate.SILENT, AgentUpdate.RUNNING];
+  if (!online && updating.includes(agentUpdate))
+    return <AgentBadge device={device} />;
+  return (
+    <>
+      {agentUpdate !== AgentUpdate.MANUAL && <ConfigBadge device={device} />}
+      {online && <AgentBadge device={device} />}
+      <OpenwrtBadge device={device} />
+    </>
+  );
+}
+
 const SlowCable = ({ device }: { device: Device }) =>
   device.slowCable && <Status color="orange">Cable slower than before</Status>;
 
@@ -402,22 +421,20 @@ export function RouterList({ devices }: { devices: Device[] }) {
       name={nameOf}
       href={(d) => `#routers/${d.id}`}
       icon={(d) => <RouterIcon device={d} />}
-      badge={(d) => (
-        <>
-          {d.agentUpdate !== AgentUpdate.MANUAL && <ConfigBadge device={d} />}
-          <AgentBadge device={d} />
-          <OpenwrtBadge device={d} />
-        </>
-      )}
+      badge={(d) => <Badges device={d} />}
       columns={[
         {
           title: "Status",
           cell: (d) => (
             <div className="router-status">
               <OnlineStatus device={d} />
-              <Exposed device={d} />
-              <SilentWifi device={d} />
-              <SlowCable device={d} />
+              {d.online && (
+                <>
+                  <Exposed device={d} />
+                  <SilentWifi device={d} />
+                  <SlowCable device={d} />
+                </>
+              )}
             </div>
           ),
           by: (d) => (d.online ? 0 : 1 + d.secondsSinceSeen),
@@ -490,13 +507,13 @@ export function RouterList({ devices }: { devices: Device[] }) {
         {
           title: "OpenWrt",
           cell: (d) =>
-            d.vulnerable ? (
+            d.vulnerable && d.online ? (
               <Vulnerable>{d.openwrtRelease}</Vulnerable>
             ) : (
               d.openwrtRelease
             ),
           by: (d) => d.openwrtRelease,
-          minor: (d) => !d.vulnerable,
+          minor: (d) => !d.vulnerable || !d.online,
         },
       ]}
     />

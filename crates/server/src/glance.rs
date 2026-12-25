@@ -16,19 +16,24 @@ pub struct Glance {
     pub device: i64,
     pub state: (ConfigState, String),
     pub access_point: bool,
+    pub only_monitored: bool,
     pub openings: Vec<Found>,
     pub wifi: silent::Applied,
 }
 
-/// The Wi-Fi that is not on the air, of the routers of some orgs.
-pub async fn silent_wifi(
+/// The Wi-Fi of each router of some orgs that is not on the air, and whether the router only
+/// allows monitoring.
+pub async fn by_router(
     app: &App,
     orgs: impl IntoIterator<Item = i64>,
-) -> Result<HashMap<i64, Vec<String>>, sqlx::Error> {
+) -> Result<HashMap<i64, (Vec<String>, bool)>, sqlx::Error> {
     let mut found = HashMap::new();
     for org in orgs {
         for site in of_org(app, org).await? {
-            found.extend((site.iter()).map(|g| (g.device, silent::names(app, g.device, &g.wifi))));
+            found.extend((site.iter()).map(|g| {
+                let silent = silent::names(app, g.device, &g.wifi);
+                (g.device, (silent, g.only_monitored))
+            }));
         }
     }
     Ok(found)
@@ -72,6 +77,7 @@ pub async fn of_org(app: &App, org: i64) -> Result<Vec<Arc<Vec<Glance>>>, sqlx::
                 device: plan.device.id,
                 state: config::state(&plan),
                 access_point: is_access_point(&plan.settings, &plan.report),
+                only_monitored: plan.only_monitored().is_some(),
                 openings: Firewall::reported(&plan.settings, &plan.report).openings(),
                 wifi: silent::applied(&plan),
             };

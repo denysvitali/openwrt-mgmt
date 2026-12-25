@@ -53,6 +53,7 @@ const BADGES = {
   [ConfigState.SENT]: ["blue", "Applying…"],
   [ConfigState.FAILED]: ["red", "Apply failed"],
   [ConfigState.BLOCKED]: ["red", "Cannot configure"],
+  [ConfigState.ONLY_MONITORED]: ["gray", "Monitoring only"],
 };
 
 export const configText = ({ config }: Device) => BADGES[config]?.[1];
@@ -72,12 +73,22 @@ export function ConfigBadge({ device }: { device: Device }) {
   return badge && <Badge color={badge[0]}>{badge[1]}</Badge>;
 }
 
+export const isOnlyMonitored = ({ config }: Device) =>
+  config === ConfigState.ONLY_MONITORED;
+
 /** Whether there is something for an admin to review. */
 export const needsReview = ({ config, localChanges }: Device) =>
-  localChanges > 0 ||
+  // Nobody could apply anything there.
+  (localChanges > 0 && config !== ConfigState.ONLY_MONITORED) ||
   [ConfigState.CHANGED, ConfigState.FAILED, ConfigState.BLOCKED].includes(
     config,
   );
+
+/** For who expects the settings of a site on all of its routers. */
+export const onlyMonitored = (names: string[]) =>
+  names.length > 3
+    ? `${names.length} routers only allow monitoring, so they do not get this.`
+    : `${names.join(", ")} only ${names.length === 1 ? "allows monitoring, so it does" : "allow monitoring, so they do"} not get this.`;
 
 const UNDO = [
   { value: "0", label: "Never" },
@@ -365,7 +376,9 @@ export function Review({
   const [at, setAt] = useState("");
   const { busy, error: failed, run } = useAction();
 
-  const changes = data?.changes.filter((c) => !only || c.deviceId === only);
+  const all = data?.changes.filter((c) => !only || c.deviceId === only);
+  const changes = all?.filter((c) => !c.onlyMonitored);
+  const monitored = all?.filter((c) => c.onlyMonitored) ?? [];
   const possible = changes?.filter((c) => !c.problem) ?? [];
   const sites = new Set(changes?.map((c) => c.site));
   const blocked = (changes?.length ?? 0) - possible.length;
@@ -411,7 +424,10 @@ export function Review({
       {error && <ErrorNotice>{error}</ErrorNotice>}
       {!changes && !error && <Text c="dimmed">Loading…</Text>}
       {changes?.length === 0 && (
-        <Text>Every router has what the settings ask for.</Text>
+        <Text>
+          Every {monitored.length > 0 && "other "}router has what the settings
+          ask for.
+        </Text>
       )}
       {changes && changes.length > 1 && (
         <Group gap="4px 16px">
@@ -442,6 +458,11 @@ export function Review({
           onLeave={onClose}
         />
       ))}
+      {monitored.length > 0 && (
+        <Text size="sm" c="dimmed">
+          {onlyMonitored(monitored.map((c) => c.name || "Unnamed router"))}
+        </Text>
+      )}
       {possible.length > 0 && (
         <Input.Wrapper label="Start" labelElement="div">
           <SegmentedControl

@@ -20,6 +20,7 @@ import {
   IconDotsVertical,
   IconDownload,
   IconExternalLink,
+  IconEye,
   IconFileText,
   IconGauge,
   IconGitCompare,
@@ -57,7 +58,7 @@ import {
   Vulnerable,
 } from "../Devices";
 import { OpenwrtNotice } from "../Openwrt";
-import { configText } from "../Review";
+import { configText, isOnlyMonitored } from "../Review";
 import { Undecided, waitsForClients } from "../Rollout";
 import { ErrorNotice, FormDialog, nameOf, useAction, useLoad } from "../ui";
 import { replaceView } from "../view";
@@ -222,7 +223,9 @@ export function Router({
             </Menu.Item>
             <Menu.Item
               leftSection={<IconReplace size={16} />}
-              disabled={!device.online || !data?.fullControl}
+              disabled={
+                !device.online || !data?.fullControl || isOnlyMonitored(device)
+              }
               onClick={() => setPlacing("replace")}
             >
               Replace a broken router
@@ -243,7 +246,7 @@ export function Router({
             </Menu.Item>
             <Menu.Item
               leftSection={<IconRotate size={16} />}
-              disabled={!device.online}
+              disabled={!device.online || isOnlyMonitored(device)}
               onClick={() => setRestarting(true)}
             >
               Restart
@@ -306,6 +309,7 @@ export function Router({
             {active.id === "overview" &&
               data?.fullControl &&
               device.online &&
+              !isOnlyMonitored(device) &&
               data.revisions.length === 0 && (
                 <ReplaceOffer
                   device={device}
@@ -414,6 +418,7 @@ const COLORS: Partial<Record<ConfigState, string>> = {
   [ConfigState.BLOCKED]: "red",
   [ConfigState.QUEUED]: "blue",
   [ConfigState.SENT]: "blue",
+  [ConfigState.ONLY_MONITORED]: "gray",
 };
 
 function Progress({
@@ -436,12 +441,22 @@ function Progress({
   return (
     <Alert
       color={color}
-      icon={<IconGitCompare size={20} />}
+      // Gray would be lost on the page.
+      variant={isOnlyMonitored(device) ? "default" : undefined}
+      icon={
+        isOnlyMonitored(device) ? (
+          <IconEye size={20} />
+        ) : (
+          <IconGitCompare size={20} />
+        )
+      }
       title={<News text={configText(device) ?? ""} />}
     >
       <Group justify="space-between" gap="sm">
         <Text size="sm" flex="1 1 240px">
           {device.configMessage || EXPLANATIONS[config]}
+          {isOnlyMonitored(device) &&
+            ` It does not get the settings of ${device.site}, such as Wi-Fi.`}
         </Text>
         {[ConfigState.QUEUED, ConfigState.SENT].includes(config) && (
           <Button

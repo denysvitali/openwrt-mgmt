@@ -1631,10 +1631,9 @@ async fn a_router_decides_what_the_server_may_do(db: PgPool) {
         .wait(|all| all.iter().any(|d| d.summary.is_some()))
         .await;
     assert!(limits().await.unwrap().only_monitor);
-    // What is on by default is no reason to complain.
-    server.wait_for_config(id, ConfigState::Unspecified).await;
+    server.wait_for_config(id, ConfigState::OnlyMonitored).await;
     server.save_wifi("Home", "correct horse").await;
-    server.wait_for_config(id, ConfigState::Blocked).await;
+    server.wait_for_config(id, ConfigState::OnlyMonitored).await;
     assert!(
         server.preview().await.changes[0]
             .problem
@@ -1653,7 +1652,7 @@ async fn a_router_decides_what_the_server_may_do(db: PgPool) {
     server.wait_for_config(id, ConfigState::Changed).await;
     limit(agent.dir.path(), &["only_monitor"]);
     server.apply(false).await;
-    server.wait_for_config(id, ConfigState::Blocked).await;
+    server.wait_for_config(id, ConfigState::OnlyMonitored).await;
     let last = &server.detail(id).await.revisions[0];
     assert_eq!(last.state(), RevisionState::Failed);
     assert!(last.reason.contains("only allows monitoring"), "{last:?}");

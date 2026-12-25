@@ -481,7 +481,7 @@ async fn observe(app: &App, losses: &mut Losses, busy: &HashSet<i64>) -> sqlx::R
         let rollouts = rollout::open(app, None).await?;
         let upgrades = firmware::open(app, None).await?;
         let orgs: HashSet<i64> = routers.iter().map(|r| r.org_id).collect();
-        let silent = glance::silent_wifi(app, orgs).await?;
+        let sights = glance::by_router(app, orgs).await?;
         let cables = cables::best(db, None).await?;
         for router in &routers {
             let id = router.id;
@@ -493,11 +493,14 @@ async fn observe(app: &App, losses: &mut Losses, busy: &HashSet<i64>) -> sqlx::R
             let update = updates.get(&id);
             let report = app.0.online.report(id);
             let system = report.as_ref().and_then(|r| r.system.as_ref());
+            let (silent, only_monitored) = sights.get(&id).cloned().unwrap_or_default();
             for kind in Kind::ALL {
                 let known = known.get(&(id, kind.name().to_string()));
                 let is_known = known.is_some_and(|k| k.state != State::New);
                 let now = match kind {
                     Kind::Offline => router.offline.map_or(Now::Fine, Now::Lasts),
+                    // Nobody can apply another one, so this would never end.
+                    Kind::ConfigFailed | Kind::Restored if only_monitored => Now::Fine,
                     Kind::ConfigFailed => Now::is(router.config_failed),
                     Kind::Restored => Now::is(router.restored),
                     Kind::RolloutWaits => Now::is(rollout::needs_decision(rollouts.get(&id), id)),
@@ -510,7 +513,7 @@ async fn observe(app: &App, losses: &mut Losses, busy: &HashSet<i64>) -> sqlx::R
                     }
                     // After a disconnect, nobody knows.
                     Kind::WifiSilent if !app.0.online.contains(id) => Now::Unknown,
-                    Kind::WifiSilent => Now::is(silent.get(&id).is_some_and(|s| !s.is_empty())),
+                    Kind::WifiSilent => Now::is(!silent.is_empty()),
                     Kind::UpgradeSilent => Now::is(upgrades.get(&id).is_some_and(|u| u.silent)),
                     Kind::Hot => {
                         let temperature = summary.as_ref().and_then(|s| s.temperature);
@@ -1079,5 +1082,20 @@ mod tests {
         assert!(said[0].starts_with("The database of the server was restored or replaced."));
         revision(6, "applied").await;
         assert_eq!(minutes(&app, org, 5, true).await.len(), 1);
+
+        // Nobody can apply anything else to it.
+        let limits = openwrt_mgmt_proto::v1::Limits {
+            only_monitor: true,
+            ..Default::default()
+        };
+        let report = Report {
+            limits: Some(limits),
+            ..Default::default()
+        };
+        let monitored = sqlx::query("UPDATE device SET inventory = $1");
+        let monitored = monitored.bind(openwrt_mgmt_proto::Message::encode_to_vec(&report));
+        monitored.execute(&db).await.unwrap();
+        revision(7, "failed").await;
+        assert_eq!(minutes(&app, org, 5, true).await, [""; 0]);
     }
 }

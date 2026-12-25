@@ -250,6 +250,7 @@ pub fn state(plan: &Plan) -> (ConfigState, String) {
         (Some("planned"), _) if !plan.changed => (ConfigState::Planned, String::new()),
         (Some("queued"), _) => (ConfigState::Queued, String::new()),
         (Some("sent"), _) => (ConfigState::Sent, String::new()),
+        _ if let Some(why) = plan.only_monitored() => (ConfigState::OnlyMonitored, why),
         (_, Err(problem)) => (ConfigState::Blocked, problem.clone()),
         (Some("failed"), _) if plan.changed => (ConfigState::Failed, reason),
         _ if plan.changed => (ConfigState::Changed, String::new()),
@@ -311,7 +312,10 @@ pub async fn preview_of(app: &App, access: &Access, ids: &[i64]) -> Result<Proto
                 ..Default::default()
             };
             match &plan.wanted {
-                Err(problem) => change.problem = problem.clone(),
+                Err(problem) => {
+                    change.problem = problem.clone();
+                    change.only_monitored = plan.only_monitored().is_some();
+                }
                 Ok(_) if !plan.changed && local_changes.is_empty() => return None,
                 Ok(wanted) => {
                     let before = render::before(&plan.current, wanted, &plan.report);

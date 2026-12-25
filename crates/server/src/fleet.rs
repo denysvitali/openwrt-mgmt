@@ -44,8 +44,9 @@ pub const NO_PASSWORD_NETWORKS: &str = "Update the agent on this router. Only a 
 const UNKNOWN_RADIOS: &str = "The agent on this router was updated and has not said yet which \
      radios can have networks for single passwords. That takes a minute once it is online.";
 const TOO_OLD: &str = "Update the agent on this router to configure it";
-const ONLY_MONITOR: &str =
-    "This router only allows monitoring. Only someone on the router itself can change that.";
+const ONLY_MONITOR: &str = "This router only allows monitoring. Its page says why.";
+/// Agents take no config on older ones, see `limits.rs` there.
+const OLDEST_OPENWRT: (u32, u32) = (25, 12);
 const NO_TAILSCALE: &str = "This router does not allow Tailscale. Remove its settings, or allow it \
     on the router itself.";
 const KEEP_REVISIONS: i64 = 50;
@@ -68,6 +69,7 @@ pub struct Row {
     pub fingerprint: String,
     pub approved: bool,
     pub protocol_version: i64,
+    pub openwrt_release: String,
     applied_revision: i64,
     pub settings: Vec<u8>,
     pub sealed_settings: Option<Vec<u8>>,
@@ -114,6 +116,12 @@ impl Plan {
         self.device.protocol_version >= FULL_CONTROL
     }
 
+    /// Why the router takes no config, if that is so. Not a problem, as someone wants it so or
+    /// it cannot be otherwise.
+    pub fn only_monitored(&self) -> Option<String> {
+        is_only_monitored(&self.report).then(|| why_only_monitored(&self.device.openwrt_release))
+    }
+
     /// The agent cannot keep devices off the Wi-Fi yet.
     pub fn cannot_block(&self) -> bool {
         self.device.protocol_version < BLOCKING
@@ -150,9 +158,38 @@ pub fn is_access_point(settings: &DeviceSettings, report: &Report) -> bool {
 /// Whether the router lets the server change it at all. It refuses by itself, this only
 /// says so earlier.
 pub fn check_control(report: &Report) -> Result<(), String> {
-    match report.limits.is_some_and(|l| l.only_monitor) {
+    match is_only_monitored(report) {
         true => Err(ONLY_MONITOR.into()),
         false => Ok(()),
+    }
+}
+
+pub fn is_only_monitored(report: &Report) -> bool {
+    report.limits.is_some_and(|l| l.only_monitor)
+}
+
+/// Why a router only allows monitoring, and what changes that. The agent has one limit for
+/// both reasons, but which OpenWrt is too old is known here too.
+fn why_only_monitored(release: &str) -> String {
+    // Vendors have versions such as 23.05-SNAPSHOT.
+    let mut numbers = release.split(|c: char| !c.is_ascii_digit());
+    let mut number = || numbers.next()?.parse::<u32>().ok();
+    let version = number().zip(number());
+    let forbidden = "/etc/config/openwrt-mgmt on the router says so or cannot be read";
+    match version {
+        Some(version) if version < OLDEST_OPENWRT => format!(
+            "This router only allows monitoring, as its OpenWrt {release} is older than 25.12. That \
+             changes by itself once it runs 25.12 or newer, for example with a newer firmware of \
+             its manufacturer."
+        ),
+        Some(_) => format!(
+            "This router only allows monitoring, as {forbidden}. Only someone on the router itself \
+             can change that."
+        ),
+        None => format!(
+            "This router only allows monitoring, as its OpenWrt is older than 25.12, or as \
+             {forbidden}."
+        ),
     }
 }
 
@@ -199,7 +236,7 @@ pub fn select(with_configs: bool) -> String {
     };
     format!(
         "SELECT device.id, site_id, org.name AS org, site.name AS site, hostname, approved,
-         left(encode(sha256(public_key), 'hex'), 16) AS fingerprint, protocol_version, applied_revision,
+         left(encode(sha256(public_key), 'hex'), 16) AS fingerprint, protocol_version, openwrt_release, applied_revision,
          agent_version <> reported_version AS outdated,
          device.settings, sealed_settings, inventory, last.state AS last_state, last.reason AS last_reason,
          live.number AS live_number, {live} AS live_config,
@@ -336,7 +373,9 @@ fn plan(
         }
         let inventory = (inventory.as_ref())
             .ok_or("This router has not reported its radios and networks yet")?;
-        check_control(inventory)?;
+        if is_only_monitored(inventory) {
+            return Err(why_only_monitored(&device.openwrt_release));
+        }
         if limits.no_tailscale && settings.tailscale.is_some() {
             return Err(NO_TAILSCALE.into());
         }
@@ -801,4 +840,105 @@ async fn next(
         overwrite_local_changes: overwrite,
         ..config
     })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::auth::Access;
+    use crate::samples::{app_with_router, gateway};
+    use openwrt_mgmt_proto::portal::ConfigState;
+    use openwrt_mgmt_proto::settings::Network;
+    use openwrt_mgmt_proto::v1::Limits;
+
+    #[test]
+    fn says_why_a_router_only_allows_monitoring() {
+        for release in ["23.05.3", "23.05-SNAPSHOT", "24.10.8"] {
+            let why = why_only_monitored(release);
+            assert!(why.contains(release) && !why.contains("/etc/config"));
+        }
+        for release in ["25.12.0", "25.12-SNAPSHOT", "26.1.0"] {
+            let why = why_only_monitored(release);
+            assert!(why.contains("/etc/config") && !why.contains("older"));
+        }
+        // Nobody can tell.
+        for release in ["", "SNAPSHOT", "r28739"] {
+            let why = why_only_monitored(release);
+            assert!(why.contains("/etc/config") && why.contains("older"));
+        }
+    }
+
+    #[sqlx::test]
+    async fn a_router_that_only_allows_monitoring_is_no_problem(db: sqlx::PgPool) {
+        let (_, device) = app_with_router(&db).await;
+        let config = crate::Config {
+            public_url: "https://portal.example".into(),
+            admin_password: Some("correct horse battery".into()),
+            encryption_key: Some("07".repeat(32)),
+            ..Default::default()
+        };
+        let app = App::new(db.clone(), config).unwrap();
+        let (org, site): (i64, i64) = sqlx::query_as("SELECT org_id, site_id FROM device")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        let set = async |only_monitor: bool| {
+            let report = Report {
+                limits: Some(Limits {
+                    only_monitor,
+                    ..Default::default()
+                }),
+                ..gateway()
+            };
+            sqlx::query(
+                "UPDATE device SET inventory = $1, protocol_version = 8, openwrt_release = '23.05.3'",
+            )
+            .bind(report.encode_to_vec())
+            .execute(&db)
+            .await
+            .unwrap();
+        };
+        let look = async || {
+            let plan = plans(&app, Some(org), None).await.unwrap().remove(0);
+            assert_eq!(plan.device.id, device);
+            let access = Access::for_tests(org);
+            let preview = crate::config::preview_of(&app, &access, &[site]).await;
+            let changes = preview.unwrap_or_else(|_| panic!("no preview")).0.changes;
+            let change = changes
+                .first()
+                .map(|c| (c.only_monitored, c.problem.clone()));
+            (crate::config::state(&plan), change)
+        };
+        set(true).await;
+        let ((state, why), change) = look().await;
+        assert_eq!((state, change), (ConfigState::OnlyMonitored, None));
+        assert!(why.contains("23.05.3"));
+
+        // This site has something that does not fit its router.
+        let network = Network {
+            id: 1,
+            name: "Guests".into(),
+            vlan: 30,
+            address: "10.0.30.1/24".into(),
+            ..Default::default()
+        };
+        let settings = SiteSettings {
+            networks: vec![network],
+            last_id: 1,
+            ..Default::default()
+        };
+        let sealed = app.0.vault.as_ref().unwrap();
+        let sealed = sealed.seal(&site_place(site), &settings);
+        let save = sqlx::query("UPDATE site SET settings = $1").bind(sealed);
+        save.execute(&db).await.unwrap();
+        let ((state, again), change) = look().await;
+        assert_eq!(state, ConfigState::OnlyMonitored);
+        assert_eq!((again.clone(), change), (why, Some((true, again))));
+
+        // Which is a problem if the router would take it.
+        set(false).await;
+        let ((state, _), change) = look().await;
+        assert_eq!(state, ConfigState::Blocked);
+        assert!(!change.unwrap().0);
+    }
 }

@@ -1,6 +1,14 @@
 import { create } from "@bufbuild/protobuf";
-import { Role } from "../../gen/openwrt_mgmt/portal/v1/portal_pb";
-import { NetworkSchema } from "../../gen/openwrt_mgmt/settings/v1/settings_pb";
+import {
+  AgentUpdate,
+  ConfigState,
+  OpeningKind,
+  Role,
+} from "../../gen/openwrt_mgmt/portal/v1/portal_pb";
+import {
+  NetworkSchema,
+  SiteSettingsSchema,
+} from "../../gen/openwrt_mgmt/settings/v1/settings_pb";
 import { expect, test } from "./fixture";
 
 const PAGES = [
@@ -410,4 +418,73 @@ test("only who sees all sites shares networks with the tailnet", async ({
       dialog.getByRole("button", { name: "Leave the tailnet" }),
     ).toHaveCount(whole ? 1 : 0);
   }
+});
+
+test("a router that only allows monitoring is no problem", async ({
+  page,
+  server,
+}) => {
+  const why = "This router only allows monitoring, as its OpenWrt is old.";
+  const [gateway, monitored] = server.devices;
+  if (!gateway || !monitored) throw new Error("There are three");
+  server.devices = [gateway, monitored];
+  server.settings = create(SiteSettingsSchema, { wifi: [{ ssid: "Home" }] });
+  gateway.config = ConfigState.CHANGED;
+  monitored.config = ConfigState.ONLY_MONITORED;
+  monitored.configMessage = why;
+  await page.goto("/#routers");
+  const row = page.locator("tbody tr", { hasText: "ap-upstairs" });
+  await expect(row).toContainText("Monitoring only");
+  await expect(page.locator(".change-bar")).toContainText("for 1 router");
+
+  // The others get the changes, and it says who does not.
+  await page.getByRole("button", { name: "Review changes" }).click();
+  const dialog = page.getByRole("dialog");
+  const note = "ap-upstairs only allows monitoring, so it does not get this.";
+  await expect(dialog).toContainText(note);
+  await expect(dialog.getByRole("alert")).toHaveCount(0);
+  await dialog.getByRole("button", { name: "Apply to 1" }).click();
+  await expect(dialog).toHaveCount(0);
+  await page.goto("/#sites/1/wifi");
+  await expect(page.getByText(note)).toBeVisible();
+  await expect(page.getByText("All online")).toBeVisible();
+  await page.goto("/#routers/11/wifi");
+  await expect(page.getByText(why)).toContainText("such as Wi-Fi");
+  gateway.config = ConfigState.BLOCKED;
+  await page.goto("/#sites/1");
+  await page.reload();
+  await expect(page.getByText("1 not configured")).toBeVisible();
+});
+
+test("a router that is gone only shows what counts", async ({
+  page,
+  server,
+}) => {
+  const [gateway, , gone] = server.devices;
+  if (!gateway || !gone) throw new Error("There are three");
+  const busy = {
+    config: ConfigState.QUEUED,
+    agentUpdate: AgentUpdate.AVAILABLE,
+    openings: [{ kind: OpeningKind.RISKY, text: "SSH" }],
+    vulnerable: true,
+    openwrtRelease: "25.12.5",
+  };
+  Object.assign(gateway, busy);
+  Object.assign(gone, busy, { openwrtUpgrade: "25.12.7", openwrtSilent: true });
+  await page.goto("/#routers");
+  const row = (name: string) => page.locator("tbody tr", { hasText: name });
+  const also = ["Waiting to apply", "Agent update", "Open to the internet"];
+  await expect(row("ap-garden")).toContainText("Did not come back");
+  for (const text of also) {
+    await expect(row("ap-garden")).not.toContainText(text);
+    await expect(row("gateway")).toContainText(text);
+  }
+  const hole = { name: "has a security hole" };
+  await expect(row("ap-garden").getByRole("button", hole)).toHaveCount(0);
+  await expect(row("gateway").getByRole("button", hole)).toHaveCount(1);
+  // Without that, what waits for it says why nothing happens.
+  gone.openwrtUpgrade = "";
+  await page.reload();
+  await expect(row("ap-garden")).toContainText("Waiting to apply");
+  await expect(row("ap-garden")).not.toContainText("Agent update");
 });

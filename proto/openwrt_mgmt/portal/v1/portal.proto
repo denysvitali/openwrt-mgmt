@@ -445,6 +445,9 @@ enum ConfigState {
   CONFIG_STATE_BLOCKED = 5;
   // Waits for the time it was applied for.
   CONFIG_STATE_PLANNED = 6;
+  // The router takes no config, as its OpenWrt is too old or someone on it decided so.
+  // Nothing is wrong, and the message says why.
+  CONFIG_STATE_ONLY_MONITORED = 7;
 }
 
 // GET /api/clients: the devices on the networks of all sites, as the routers
@@ -715,6 +718,9 @@ message PlannedChange {
   // What the router cannot get back if this is undone.
   repeated string lost = 12;
   string site = 13;
+  // The problem is only that the router takes no config, as in
+  // CONFIG_STATE_ONLY_MONITORED, so there is nothing to do about it.
+  bool only_monitored = 14;
 }
 
 message DiffLine {

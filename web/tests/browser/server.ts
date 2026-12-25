@@ -230,17 +230,31 @@ export async function serve(page: Page): Promise<State> {
     }
     if (on("GET", /^(sites\/\d+|connections)\/preview$/))
       return answer(P.PreviewSchema, {
-        changes: state.devices
-          .filter((d) => d.config === P.ConfigState.CHANGED)
-          .map((d) => ({
-            deviceId: d.id,
-            name: d.hostname,
-            online: d.online,
-            fingerprint: d.fingerprint,
-            digest: new Uint8Array([1]),
-            diff: [{ added: true, text: "wireless.x=wifi-iface" }],
-            summary: ["Adds a Wi-Fi network"],
-          })),
+        changes: state.devices.flatMap(
+          (d): MessageInitShape<typeof P.PlannedChangeSchema>[] => {
+            if (d.config === P.ConfigState.ONLY_MONITORED)
+              return [
+                {
+                  deviceId: d.id,
+                  name: d.hostname,
+                  problem: d.configMessage,
+                  onlyMonitored: true,
+                },
+              ];
+            if (d.config !== P.ConfigState.CHANGED) return [];
+            return [
+              {
+                deviceId: d.id,
+                name: d.hostname,
+                online: d.online,
+                fingerprint: d.fingerprint,
+                digest: new Uint8Array([1]),
+                diff: [{ added: true, text: "wireless.x=wifi-iface" }],
+                summary: ["Adds a Wi-Fi network"],
+              },
+            ];
+          },
+        ),
       });
     if (on("POST", /^apply$/)) {
       for (const { deviceId } of fromBinary(P.ApplyRequestSchema, body).items) {
