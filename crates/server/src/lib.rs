@@ -5,6 +5,7 @@
 mod alerts;
 mod auth;
 mod awaited;
+mod backup;
 mod blueprint;
 mod cables;
 mod channel_plan;
@@ -204,6 +205,7 @@ pub fn router(app: App) -> Router {
 }
 
 pub use alerts::watch as watch_alerts;
+pub use backup::check as check_backup;
 pub use metrics::routes as metrics;
 pub use oidc::Provider;
 pub use outages::watch as watch_outages;

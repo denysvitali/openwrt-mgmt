@@ -420,6 +420,7 @@ struct RevisionRow {
 
 pub struct LoadedDevice {
     pub site: i64,
+    pub applied_revision: i64,
     pub settings: DeviceSettings,
     /// The last one that is known.
     pub report: Report,
@@ -428,22 +429,24 @@ pub struct LoadedDevice {
     pub can_install: bool,
 }
 
-type DeviceRow = (i64, i64, Vec<u8>, Option<Vec<u8>>, Option<Vec<u8>>);
+type DeviceRow = (i64, i64, i64, Vec<u8>, Option<Vec<u8>>, Option<Vec<u8>>);
 
 pub async fn load_device(app: &App, id: i64) -> Result<LoadedDevice> {
     let row: Option<DeviceRow> = sqlx::query_as(
-        "SELECT site_id, protocol_version, settings, sealed_settings, inventory
+        "SELECT site_id, applied_revision, protocol_version, settings, sealed_settings, inventory
          FROM device WHERE id = $1",
     )
     .bind(id)
     .fetch_optional(&app.0.db)
     .await?;
-    let (site, protocol, plain, sealed, inventory) = row.ok_or_else(|| missing("router"))?;
+    let (site, applied_revision, protocol, plain, sealed, inventory) =
+        row.ok_or_else(|| missing("router"))?;
     let vault = app.0.vault.as_ref();
     let settings = fleet::open_device(vault, id, &plain, sealed.as_deref()).map_err(refuse)?;
     let stored = || Report::decode(&*inventory.unwrap_or_default()).ok();
     Ok(LoadedDevice {
         site,
+        applied_revision,
         settings,
         report: app.0.online.report(id).or_else(stored).unwrap_or_default(),
         full_control: protocol >= fleet::FULL_CONTROL,

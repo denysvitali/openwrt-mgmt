@@ -1,8 +1,22 @@
+{{- $name := printf "%s-postgres" .Release.Name }}
+{{- $plugin := "barman-cloud.cloudnative-pg.io" }}
+{{- $backup := .Values.postgres.backup }}
+{{- $restore := .Values.postgres.restore }}
+{{- if $restore.serverName }}
+{{- if not $backup.objectStore }}
+{{- fail "postgres.restore needs postgres.backup.objectStore, which has the backup" }}
+{{- end }}
+{{- if eq $restore.serverName ($backup.serverName | default $name) }}
+{{- fail "postgres.backup.serverName has to be another one than what is restored, as a database only starts with an empty folder" }}
+{{- end }}
+{{- else if $restore.targetTime }}
+{{- fail "postgres.restore.serverName says what to restore" }}
+{{- end }}
 # Needs the CloudNativePG operator.
 apiVersion: postgresql.cnpg.io/v1
 kind: Cluster
 metadata:
-  name: {{ .Release.Name }}-postgres
+  name: {{ $name }}
   namespace: {{ .Release.Namespace }}
 spec:
   instances: 1
@@ -10,10 +24,53 @@ spec:
   enablePDB: false
   imageName: {{ .Values.postgres.image }}
   bootstrap:
+    {{- if $restore.serverName }}
+    recovery:
+      source: backup
+      database: openwrt_mgmt
+      owner: openwrt_mgmt
+      {{- with $restore.targetTime }}
+      recoveryTarget:
+        targetTime: {{ . | quote }}
+      {{- end }}
+  externalClusters:
+    - name: backup
+      plugin:
+        name: {{ $plugin }}
+        parameters:
+          barmanObjectName: {{ $backup.objectStore }}
+          serverName: {{ $restore.serverName }}
+    {{- else }}
     initdb:
       database: openwrt_mgmt
       owner: openwrt_mgmt
+    {{- end }}
+  {{- if $backup.objectStore }}
+  plugins:
+    - name: {{ $plugin }}
+      isWALArchiver: true
+      parameters:
+        barmanObjectName: {{ $backup.objectStore }}
+        serverName: {{ $backup.serverName | default $name }}
+  {{- end }}
   storage:
     {{- toYaml .Values.postgres.storage | nindent 4 }}
   resources:
     {{- toYaml .Values.postgres.resources | nindent 4 }}
+{{- if $backup.objectStore }}
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: ScheduledBackup
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+spec:
+  cluster:
+    name: {{ $name }}
+  schedule: {{ $backup.schedule | quote }}
+  immediate: true
+  backupOwnerReference: self
+  method: plugin
+  pluginConfiguration:
+    name: {{ $plugin }}
+{{- end }}

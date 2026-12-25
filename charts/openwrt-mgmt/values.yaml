@@ -100,3 +100,18 @@ postgres:
       memory: 128Mi
     limits:
       memory: 512Mi
+  # See "Backup and restore" in the README. The encryption key is not part of it.
+  backup:
+    # Name of an ObjectStore of the Barman Cloud plugin, in the same namespace.
+    # Without it, there are no backups.
+    objectStore: ""
+    # The folder in there. By default, <release>-postgres.
+    serverName: ""
+    # When to copy all of it, seconds first. Changes in between are always kept.
+    schedule: "0 0 3 * * *"
+  # Where a new database gets its data from. Ignored if there is one already.
+  restore:
+    # The folder of the lost one. `backup.serverName` has to be another one.
+    serverName: ""
+    # Such as 2026-12-24T18:00:00Z. By default, as late as possible.
+    targetTime: ""

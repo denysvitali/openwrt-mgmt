@@ -113,6 +113,9 @@ pub async fn restore(
 pub async fn change_to(app: &App, id: i64, number: i64, overwrite: bool) -> Result<Change> {
     let device = load_device(app, id).await?;
     fleet::check_control(&device.report).map_err(refuse)?;
+    if device.applied_revision == fleet::NOT_HEARD {
+        return Err(refuse(fleet::NOT_HEARD_YET));
+    }
     let step = step(app, id, number, &device.report).await?;
     Ok(Change {
         device: id,

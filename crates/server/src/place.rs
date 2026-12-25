@@ -544,6 +544,7 @@ mod tests {
 
     fn loaded(settings: DeviceSettings, report: Report) -> LoadedDevice {
         LoadedDevice {
+            applied_revision: 0,
             site: 1,
             settings,
             report,

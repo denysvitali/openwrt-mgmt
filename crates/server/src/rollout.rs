@@ -494,6 +494,14 @@ async fn go_back(app: &App, device: i64, number: i64, author: &str) -> Result<()
     .bind(number)
     .fetch_one(&app.0.db)
     .await?;
+    // Such as after someone put an old copy of the database in place.
+    let applied: i64 = sqlx::query_scalar("SELECT applied_revision FROM device WHERE id = $1")
+        .bind(device)
+        .fetch_one(&app.0.db)
+        .await?;
+    if applied != number {
+        return Err(refuse("The router has another config by now"));
+    }
     let change = history::change_to(app, device, before, false).await?;
     fleet::roll_out(app, vec![change], author, None, Start::Now)
         .await
@@ -546,6 +554,11 @@ mod tests {
             protocol_version: 8,
             ..Default::default()
         };
+        let applied = "UPDATE device SET applied_revision = $2 WHERE id = $1";
+        let applied = sqlx::query(applied)
+            .bind(device)
+            .bind(applied_revision as i64);
+        applied.execute(&app.0.db).await.unwrap();
         match fleet::react(app, device, &status).await.unwrap() {
             Some(Body::Apply(apply)) => Some(apply.revision),
             _ => None,
@@ -610,6 +623,17 @@ mod tests {
         .await;
         check(&app).await.unwrap();
         assert_eq!(says(&app, first, 1).await, Some(2));
+
+        // The database is an old copy, and the router got something else since.
+        run(
+            &db,
+            "UPDATE revision SET reason = ''; DELETE FROM revision WHERE number = 2",
+        )
+        .await;
+        assert_eq!(says(&app, first, 3).await, None);
+        check(&app).await.unwrap();
+        assert_eq!(says(&app, first, 3).await, None);
+        assert_eq!(state(&app, first).await, Some(RolloutState::Stuck));
     }
 
     #[sqlx::test]

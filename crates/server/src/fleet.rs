@@ -44,6 +44,12 @@ const NO_TAILSCALE: &str = "This router does not allow Tailscale. Remove its set
     on the router itself.";
 const KEEP_REVISIONS: i64 = 50;
 
+/// In place of the applied revision, if the database is from a backup and the router was
+/// not there since. It may have any config, and has used any number.
+pub const NOT_HEARD: i64 = -1;
+pub const NOT_HEARD_YET: &str = "The database was restored from a backup, and this router has not \
+    been online since. It can be changed once it has said what it has.";
+
 pub const NO_KEY: &str = "The server needs ENCRYPTION_KEY to store settings, see the README";
 
 #[derive(sqlx::FromRow)]
@@ -303,6 +309,9 @@ fn plan(
     let wanted = (|| {
         let site = site.as_ref().map_err(Clone::clone)?;
         let settings = settings.clone()?;
+        if applied == NOT_HEARD {
+            return Err(NOT_HEARD_YET.into());
+        }
         live.clone()?;
         done?;
         let untouched = site == &SiteSettings::default() && settings == DeviceSettings::default();

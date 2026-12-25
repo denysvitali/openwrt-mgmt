@@ -8,14 +8,15 @@ use http_body_util::BodyExt;
 use openwrt_mgmt_e2e::{section, tls_config};
 use openwrt_mgmt_proto::portal::apply_request::Item;
 use openwrt_mgmt_proto::portal::{
-    AddSiteRequest, AgentUpdate, ApplyRequest, ConfigState, Device, DeviceDetail, EnrollmentToken,
-    EventKind, Events, Import, ImportRequest, InstallOpenwrtRequest, LoginRequest, Metrics,
-    Neighborhood, OutageCause, Outages, Overview, Preview, RestoreRequest, RevisionDetail,
-    RevisionState, RolloutState, SaveSiteRequest, Series, SiteDetail, Traffic,
+    AddSiteRequest, AgentUpdate, ApplyRequest, ConfigState, CreateApiKeyRequest, CreatedApiKey,
+    Device, DeviceDetail, EnrollmentToken, EventKind, Events, Import, ImportRequest,
+    InstallOpenwrtRequest, LoginRequest, Metrics, Neighborhood, OutageCause, Outages, Overview,
+    Preview, RestoreRequest, RevisionDetail, RevisionState, Role, RolloutState, SaveSiteRequest,
+    SaveWebhookRequest, Series, SiteDetail, Traffic, Webhook,
 };
 use openwrt_mgmt_proto::settings::{
     Action, Band, BlockedDevice, DeviceSettings, Edit, Hours, OwnNetwork, Radio, Security,
-    SiteSettings, Wifi, WifiPassword,
+    SiteSettings, WebhookFormat, Wifi, WifiPassword,
 };
 use openwrt_mgmt_proto::v1::{
     AccessPoint, AgentMessage, DeviceInfo, FirmwareStatus, FirmwareStep, Hello, Interface,
@@ -23,7 +24,9 @@ use openwrt_mgmt_proto::v1::{
     UpgradeProgress, UpgradeStep, agent_message, option::Value, server_message,
 };
 use openwrt_mgmt_proto::{Message, signed_content};
-use openwrt_mgmt_server::{App, Config, MIGRATOR, metrics, router, watch_rollouts};
+use openwrt_mgmt_server::{
+    App, Config, MIGRATOR, change_key, check_backup, metrics, migrate, router, watch_rollouts,
+};
 use ring::signature::{Ed25519KeyPair, KeyPair};
 use rustls::pki_types::{CertificateDer, pem::PemObject};
 use sqlx::PgPool;
@@ -91,6 +94,16 @@ struct Server {
 
 impl Server {
     async fn start(db: PgPool, tls: TlsAcceptor, port: u16) -> Self {
+        Self::start_with(db, tls, port, Some(KEY), None).await
+    }
+
+    async fn start_with(
+        db: PgPool,
+        tls: TlsAcceptor,
+        port: u16,
+        key: Option<&str>,
+        old_key: Option<&str>,
+    ) -> Self {
         let deadline = Instant::now() + Duration::from_secs(5);
         let listener = loop {
             match TcpListener::bind(("127.0.0.1", port)).await {
@@ -102,7 +115,16 @@ impl Server {
             tokio::time::sleep(Duration::from_millis(20)).await;
         };
         let port = listener.local_addr().unwrap().port();
-        let app = App::new(db.clone(), config(port)).unwrap();
+        let config = Config {
+            encryption_key: key.map(|k| k.repeat(32)),
+            old_encryption_key: old_key.map(|k| k.repeat(32)),
+            ..config(port)
+        };
+        let app = App::new(db.clone(), config).unwrap();
+        check_backup(&app).await.unwrap();
+        if old_key.is_some() {
+            change_key(app.clone()).await;
+        }
         let every = Duration::from_millis(200);
         let watch = tokio::spawn(watch_rollouts(app.clone(), every));
         let (router, metrics) = (router(app.clone()), metrics(app));
@@ -134,6 +156,11 @@ impl Server {
 
     /// Same address and database, but nothing kept in memory.
     async fn restart(self) -> Self {
+        let (db, tls, port) = self.stop().await;
+        Self::start(db, tls, port).await
+    }
+
+    async fn stop(self) -> (PgPool, TlsAcceptor, u16) {
         let Self { port, tls, db, .. } = self;
         self.task.abort();
         self.watch.abort();
@@ -143,7 +170,7 @@ impl Server {
             // The router may have closed it already.
             let _ = socket.shutdown(Shutdown::Both);
         }
-        Self::start(db, tls, port).await
+        (db, tls, port)
     }
 
     async fn request(&self, request: Request<Body>) -> Response<Body> {
@@ -1656,6 +1683,252 @@ async fn a_restored_backup_does_not_hide_what_a_router_has(db: PgPool) {
     assert!(!agent.config("wireless").contains("New"));
     assert!(server.preview().await.changes.is_empty());
     agent.stop();
+}
+
+/// The README says the same.
+const BACKUP: &str = r#"pg_dump --format=custom "$DATABASE_URL" >openwrt-mgmt.dump"#;
+const RESTORE: &str = r#"pg_restore --no-owner --exit-on-error --single-transaction --dbname="$DATABASE_URL" <openwrt-mgmt.dump"#;
+
+/// Runs a command of the README on the database of the test.
+fn in_shell(command: &str, dir: &TempDir, db: &PgPool) {
+    let readme = include_str!("../../../README.md");
+    assert!(readme.contains(command), "not in the README: {command}");
+    let server = std::env::var("DATABASE_URL").unwrap();
+    let name = db.connect_options().get_database().unwrap().to_string();
+    let url = format!("{}/{name}", server.rsplit_once('/').unwrap().0);
+    let mut shell = Command::new("sh");
+    let shell = shell.args(["-c", command]).current_dir(dir.path());
+    assert!(shell.env("DATABASE_URL", url).status().unwrap().success());
+}
+
+/// The database is gone, and an older one takes its place.
+async fn lose_and_restore(db: PgPool, dir: &TempDir) -> PgPool {
+    let options = db.connect_options().as_ref().clone();
+    let name = options.get_database().unwrap().to_string();
+    db.close().await;
+    let server = std::env::var("DATABASE_URL").unwrap();
+    let admin = PgPool::connect(&server).await.unwrap();
+    for query in [
+        format!("DROP DATABASE \"{name}\" WITH (FORCE)"),
+        format!("CREATE DATABASE \"{name}\""),
+    ] {
+        let query = sqlx::query(sqlx::AssertSqlSafe(query));
+        query.execute(&admin).await.unwrap();
+    }
+    admin.close().await;
+    let db = PgPool::connect_with(options).await.unwrap();
+    in_shell(RESTORE, dir, &db);
+    migrate(&db).await.unwrap();
+    db
+}
+
+/// Everything that is encrypted.
+async fn stored(db: &PgPool) -> Vec<Vec<u8>> {
+    let query = "SELECT settings FROM site WHERE settings IS NOT NULL UNION ALL
+         SELECT sealed FROM webhook UNION ALL
+         (SELECT config FROM revision ORDER BY device_id, number)";
+    sqlx::query_scalar(query).fetch_all(db).await.unwrap()
+}
+
+impl Server {
+    /// Asks like a program. `None` if the key is not known.
+    async fn overview_with(&self, key: &str) -> Option<Overview> {
+        let request = Request::get("/api/overview")
+            .header(header::AUTHORIZATION, format!("Bearer {key}"))
+            .body(Body::empty());
+        let response = self.request(request.unwrap()).await;
+        match response.status() {
+            StatusCode::UNAUTHORIZED => None,
+            _ => Some(decode(response).await),
+        }
+    }
+
+    async fn create_key(&self, name: &str) -> String {
+        let request = CreateApiKeyRequest {
+            name: name.into(),
+            role: Role::Editor.into(),
+            ..Default::default()
+        };
+        let created = self.send(Method::POST, "/api/keys", request).await;
+        decode::<CreatedApiKey>(created).await.key
+    }
+
+    async fn site(&self) -> SiteDetail {
+        let site = self.overview().await.sites[0].id;
+        decode(
+            self.send(Method::GET, &format!("/api/sites/{site}"), ())
+                .await,
+        )
+        .await
+    }
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+#[ignore = "needs pg_dump and pg_restore of the same version as Postgres: mise run restore"]
+async fn a_lost_database_comes_back_from_a_backup(db: PgPool) {
+    let (server, ca) = setup(db.clone()).await;
+    let (agent, id) = server.enroll(router_dir(&ca, WIRELESS)).await;
+    server.save_wifi("One", "first password").await;
+    server.wait_for_config(id, ConfigState::Changed).await;
+    server.apply(false).await;
+    server.wait_for_config(id, ConfigState::Unspecified).await;
+    let hook = SaveWebhookRequest {
+        format: WebhookFormat::Ntfy.into(),
+        url: "https://ntfy.example/secret".into(),
+    };
+    let saved = server.send(Method::PUT, "/api/webhook", hook).await;
+    assert_eq!(saved.status(), StatusCode::OK);
+    let known_key = server.create_key("before").await;
+
+    // When the backup is made, one change goes back unless someone keeps it, and another
+    // one waits for a router that is offline.
+    server.save_wifi("Two", "").await;
+    server.apply_for(15, false).await;
+    let on_trial = |all: &[Device]| {
+        let rollout = all[0].rollout.as_ref();
+        rollout.is_some_and(|r| r.state() == RolloutState::Trial)
+    };
+    server.wait(on_trial).await;
+    let token = server.add_site_and_token().await;
+    let away = Scripted::connect(&server, &ca, &token, new_agent(0));
+    let devices = server.wait(|all| all.len() == 2).await;
+    let away_id = devices.iter().find(|d| d.id != id).unwrap().id;
+    let approve = format!("/api/devices/{away_id}/approve");
+    server.change(Method::POST, &approve, ()).await;
+    away.wait(|b| matches!(b, server_message::Body::Welcome(w) if w.approved))
+        .await;
+    away.report(None);
+    server.wait_for_config(away_id, ConfigState::Changed).await;
+    drop(away);
+    server
+        .wait(|all| all.iter().any(|d| d.id == away_id && !d.online))
+        .await;
+    server.apply(false).await;
+    server.wait_for_config(away_id, ConfigState::Queued).await;
+    in_shell(BACKUP, &ca, &db);
+
+    // Life goes on: what was open is decided, and there are another change, key and router.
+    let path = format!("/api/devices/{id}/revisions/2/keep");
+    server.change(Method::POST, &path, ()).await;
+    let path = format!("/api/devices/{away_id}/cancel");
+    server.change(Method::POST, &path, ()).await;
+    server.save_wifi("Three", "").await;
+    server.apply(false).await;
+    let applied = async |server: &Server, id: i64, ssid: &str, agent: &Agent| {
+        server.wait_for_config(id, ConfigState::Unspecified).await;
+        let wireless = agent.config("wireless");
+        assert!(wireless.contains(&format!("option ssid '{ssid}'")));
+        assert!(wireless.contains("option key 'first password'"));
+        wireless
+    };
+    let wireless = applied(&server, id, "Three", &agent).await;
+    let lost_key = server.create_key("after").await;
+    let (newcomer, newcomer_id) = server.enroll(router_dir(&ca, WIRELESS)).await;
+    server
+        .wait_for_config(newcomer_id, ConfigState::Changed)
+        .await;
+    server.apply(false).await;
+    applied(&server, newcomer_id, "Three", &newcomer).await;
+
+    let cookie = server.cookie.clone();
+    let (db, tls, port) = server.stop().await;
+    let db = lose_and_restore(db, &ca).await;
+    // It is from yesterday.
+    sqlx::query("UPDATE rollout SET undo_at = undo_at - interval '1 day'")
+        .execute(&db)
+        .await
+        .unwrap();
+    let before = stored(&db).await;
+    assert_eq!(before.len(), 5);
+
+    // Without the right key, the routers are there, and nothing gets lost.
+    let mut db = db;
+    let mut tls = tls;
+    for key in [None, Some("a5")] {
+        let server = Server::start_with(db, tls, port, key, None).await;
+        server
+            .wait(|all| all.iter().any(|d| d.id == id && d.online))
+            .await;
+        server.wait_for_config(id, ConfigState::Blocked).await;
+        let site = server.site().await;
+        assert!(site.unavailable.contains("ENCRYPTION_KEY"), "{site:?}");
+        let save = SaveSiteRequest {
+            name: site.name,
+            version: site.version,
+            settings: Some(SiteSettings::default()),
+        };
+        let path = format!("/api/sites/{}", server.overview().await.sites[0].id);
+        let refused = server.send(Method::PUT, &path, save).await;
+        assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(stored(&server.db).await, before);
+        assert_eq!(agent.config("wireless"), wireless);
+        (db, tls, _) = server.stop().await;
+    }
+
+    // The key was changed after the backup, so it takes both, and later only the new one.
+    let server = Server::start_with(db, tls, port, Some("a5"), Some(KEY)).await;
+    let (db, tls, port) = server.stop().await;
+    let mut server = Server::start_with(db, tls, port, Some("a5"), None).await;
+
+    // Whoever was logged in still is, and so are programs from before the backup.
+    server.cookie = cookie;
+    assert_eq!(server.overview().await.devices.len(), 2);
+    assert!(server.overview_with(&known_key).await.is_some());
+    assert!(server.overview_with(&lost_key).await.is_none());
+    let site = server.site().await;
+    assert_eq!(site.unavailable, "");
+    assert_eq!(site.settings.unwrap().wifi[0].ssid, "Two");
+    let hook: Webhook = decode(server.send(Method::GET, "/api/webhook", ()).await).await;
+    assert_eq!(hook.format(), WebhookFormat::Ntfy);
+
+    // The router is back by itself, and keeps what it has. Nobody knows that here.
+    server
+        .wait(|all| all.iter().any(|d| d.id == id && d.online))
+        .await;
+    server.wait_for_config(id, ConfigState::Changed).await;
+    let changes = server.preview().await.changes;
+    let change = |id: i64| changes.iter().find(|c| c.device_id == id).unwrap();
+    assert!(change(id).warnings[0].contains("a backup was restored"));
+    // The other one may have any config until it says so.
+    assert!(change(away_id).problem.contains("not been online since"));
+    let away = Scripted::connect(&server, &ca, "", new_agent(0));
+    server.wait_for_config(away_id, ConfigState::Changed).await;
+    away.report(None);
+    // More than enough for what was open in the backup.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(agent.config("wireless"), wireless);
+    assert_eq!(away.configs(), Vec::<u64>::new());
+    assert!(
+        server
+            .overview()
+            .await
+            .devices
+            .iter()
+            .all(|d| d.rollout.is_none())
+    );
+
+    // A change gets a number that neither has seen: one had 3, the other maybe 1.
+    server.apply(false).await;
+    away.wait_for_config(2).await;
+    away.say(agent_message::Body::Status(new_agent(2)));
+    applied(&server, id, "Two", &agent).await;
+    server
+        .wait_for_config(away_id, ConfigState::Unspecified)
+        .await;
+    assert_eq!(server.detail(id).await.revisions[0].number, 4);
+
+    // The one from after the backup still works, and joins again with a new token.
+    assert!(newcomer.config("wireless").contains("Three"));
+    let (newcomer, newcomer_id) = server.enroll(newcomer.stop()).await;
+    server
+        .wait_for_config(newcomer_id, ConfigState::Changed)
+        .await;
+    let changes = server.preview().await.changes;
+    assert!(changes[0].warnings[0].contains("a backup was restored"));
+    server.apply(false).await;
+    applied(&server, newcomer_id, "Two", &newcomer).await;
+    // The test only knows of the connections to the lost one.
+    server.stop().await.0.close().await;
 }
 
 #[sqlx::test(migrator = "MIGRATOR")]

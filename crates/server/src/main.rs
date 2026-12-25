@@ -1,6 +1,6 @@
 use openwrt_mgmt_server::{
-    App, Config, Provider, change_key, clean_up, metrics, migrate, router, watch_alerts,
-    watch_outages, watch_rollouts,
+    App, Config, Provider, change_key, check_backup, clean_up, metrics, migrate, router,
+    watch_alerts, watch_outages, watch_rollouts,
 };
 use sqlx::PgPool;
 use std::error::Error;
@@ -103,6 +103,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let db = PgPool::connect(&database).await?;
     migrate(&db).await?;
     let app = App::new(db, config)?;
+    check_backup(&app).await?;
     if is_new_key {
         tokio::spawn(change_key(app.clone()));
     }

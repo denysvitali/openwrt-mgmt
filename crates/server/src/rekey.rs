@@ -8,14 +8,14 @@ use std::time::Duration;
 
 /// An encrypted column, the one or two numbers its rows are known by, and what
 /// the vault calls its place.
-type Sealed = (
+pub type Sealed = (
     &'static str,
     &'static str,
     [&'static str; 2],
     fn(i64, i64) -> String,
 );
 
-const SEALED: [Sealed; 7] = [
+pub const SEALED: [Sealed; 7] = [
     ("site", "settings", ["id", "0"], |id, _| {
         fleet::site_place(id)
     }),

@@ -32,6 +32,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: mise run lint
       - run: mise run test
+      - run: mise run restore
+        timeout-minutes: 10
 
   browser:
     runs-on: namespace-profile-basic
@@ -196,6 +198,7 @@ jobs:
           install_args: helm
       - run: helm lint --strict charts/openwrt-mgmt --set hostname=example.com,metrics.enabled=true,metrics.operator=true
       - run: helm lint --strict charts/openwrt-mgmt --set 'hostname=example.com,networkPolicy.enabled=true,networkPolicy.proxy[0].podSelector.matchLabels.app=proxy'
+      - run: helm lint --strict charts/openwrt-mgmt --set hostname=example.com,postgres.backup.objectStore=store,postgres.backup.serverName=new,postgres.restore.serverName=old
       - run: mise run image
         timeout-minutes: 30
         env:

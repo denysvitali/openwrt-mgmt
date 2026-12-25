@@ -12,6 +12,7 @@ Design and phases: `docs/plan.md`. Keep it current when a decision changes. What
 - Rendered config must stay the same once applied, or every router shows changes forever. What it takes from the router's own config is stored with the revision (`render::replaced`), so that `history.rs` can bring it back.
 - Orgs must never reach each other. Handlers take `SiteId` and `DeviceId`, not raw ids, and lists filter by `org_id`. New routes go into the list in `crates/server/tests/accounts.rs`, and each change leaves an event (`events.rs`).
 - What routers send is untrusted: limit and clean it before storing it.
+- What the database makes the server do by itself later has to end after restoring a backup (`backup.rs`), as routers went on without it.
 - Migrations are append-only once released, and the last release must still work after them, so that one can go back to it. Add columns with a default, and remove or rename only what the last release does not use.
 - You may always cut a new version, without asking. Once CI with e2e is green: change the version in `Cargo.toml`, tag that commit `vX.Y.Z` and push both at once. The server tells all routers to install the version in `Cargo.toml`, so never change it without a release.
 - Every commit on `main` that changes the agent becomes a rolling version such as `0.3.0.7` (`mise-tasks/rolling`), which sites that opted in install right after CI. So `main` always has to be fit for real routers.

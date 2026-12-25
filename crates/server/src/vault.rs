@@ -10,7 +10,8 @@ pub struct Vault {
     old: Option<LessSafeKey>,
 }
 
-const WRONG: &str = "ENCRYPTION_KEY does not fit the stored settings";
+pub const WRONG: &str = "ENCRYPTION_KEY does not fit the stored settings. After restoring a backup, \
+    it takes the key from that time, see the README";
 
 impl Vault {
     /// The key is 64 hex digits, such as from `openssl rand -hex 32`.

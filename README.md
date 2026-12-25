@@ -25,6 +25,7 @@ mise run image              # build the server image and check that it starts, n
 mise run audit              # look for known holes in what we use, also done every week
 mise run fleet              # how much one server carries, with 500 simulated routers, needs Postgres like the tests
 mise run previous -- ...    # go from the previous server, run by this command, to this one and back, on an empty database
+mise run restore            # lose the database and restore a backup, needs Postgres and its tools or Docker
 mise run e2e                # OpenWrt in QEMU: upgrade the last release and OpenWrt, lose WAN, lose power, recover
 ```
 
@@ -122,7 +123,7 @@ The server needs `ENCRYPTION_KEY` for this, from `openssl rand -hex 32`. It prot
 To start over without it: `UPDATE site SET settings = NULL, blueprint_id = NULL, blueprint_links = NULL; DELETE FROM blueprint; DELETE FROM webhook; UPDATE device SET sealed_settings = NULL; DELETE FROM revision;`
 
 To change the key, set the current one as `ENCRYPTION_KEY_OLD` next to a new `ENCRYPTION_KEY`, and restart. The server encrypts everything again while
-it runs, and says in its log once the old one can go. An older server needs the new key too then, and a backup from before the change needs the old one.
+it runs, and says in its log once the old one can go. An older server needs the new key too then, and a [backup](#backup-and-restore) from before the change needs the old one.
 
 1. Open a site, set its country, and add Wi-Fi networks, networks and fixed addresses.
 2. If the site has several routers, make all but one of them access points, on the page of each router.
@@ -236,6 +237,72 @@ publishes. Set `hostname`, create the Secret named in
 
 If a new version causes trouble, run the one before it again, on the same database. Versions after 0.5.0 accept what a newer one has added there and
 say so in the log. They do not know its new settings though, and saving a site or router in the portal drops them. Routers keep their newer agent.
+
+## Backup and restore
+
+Two things have to be kept, **apart from each other**, as together they open all passwords: the database, and `ENCRYPTION_KEY`. The other settings of the
+server are easy to make again, but the host in `PUBLIC_URL` has to stay the same, or no router finds the server. Routers need no backup for this: they
+go on with the config they have while the server is away.
+
+With a Postgres of your own, make a backup every day, with tools at least as new as the database. The server can run meanwhile:
+
+```sh
+pg_dump --format=custom "$DATABASE_URL" >openwrt-mgmt.dump
+```
+
+To restore it, stop the server, create an empty database that belongs to the same user, and start the server once this is done:
+
+```sh
+pg_restore --no-owner --exit-on-error --single-transaction --dbname="$DATABASE_URL" <openwrt-mgmt.dump
+```
+
+Use the same version of the server or a newer one. CI does all of this for each change (`mise run restore`). Do not put an old copy of the disk in place
+instead: the server cannot tell that from an ordinary restart, and would go on with what was planned back then.
+
+### After restoring
+
+- **Routers** connect again by themselves and keep their config, also a newer one than the backup knows. "Review changes" says so then, and nothing
+  changes until you apply it. Changes that were planned, waiting or on trial when the backup was made are cancelled. If one was on trial, it stays.
+- **Routers added after the backup** keep working too, but the server does not know them. Its log names them ("a router that is not in the database"). Choose
+  "Add router", run the `uci` commands shown there on the router, and approve it.
+- **People, API keys and routers** that you removed after the backup are back. Remove them again first.
+- **If the log says that `ENCRYPTION_KEY` does not fit**, it was changed after the backup. Set the key from back then as `ENCRYPTION_KEY_OLD`, as when
+  [changing it](#configuring-routers). Until then, routers stay as they are, and what is stored is not touched.
+
+### With the Helm chart
+
+The database can back itself up to an object store such as S3, all the time. This needs CloudNativePG 1.30 or newer, its
+[Barman Cloud plugin](https://cloudnative-pg.io/plugin-barman-cloud/docs/installation/) with cert-manager, and an
+[`ObjectStore`](https://cloudnative-pg.io/plugin-barman-cloud/docs/usage/) in the namespace of the release, which also says for how long to keep backups:
+
+```yaml
+postgres:
+  backup:
+    objectStore: my-store
+```
+
+Keep the Secret with `encryption-key` somewhere else, as it is not in there. `kubectl get backup` shows whether it works. To restore, for a release called
+`openwrt-mgmt`, choose another folder for the backups from now on, as the old one has to stay as it is:
+
+```yaml
+postgres:
+  backup:
+    objectStore: my-store
+    serverName: openwrt-mgmt-postgres-2 # the next time, count on
+  restore:
+    serverName: openwrt-mgmt-postgres # the folder so far
+    targetTime: "" # or a time before something went wrong, such as 2026-12-24T18:00:00Z
+```
+
+```sh
+kubectl delete cluster openwrt-mgmt-postgres # with all that is left in it
+helm upgrade openwrt-mgmt oci://ghcr.io/denysvitali/charts/openwrt-mgmt --version X.Y.Z -f values.yaml
+kubectl wait --for=condition=Ready --timeout=30m cluster/openwrt-mgmt-postgres
+kubectl rollout restart deployment/openwrt-mgmt # it has the address and password of the old one
+```
+
+`restore` only counts while the database is created, so it can stay. CI only renders this part of the chart. It has not been tried on a cluster, so
+do that before you count on it. Without an object store, `pg_dump` works here too, with the address in the Secret `openwrt-mgmt-postgres-app`.
 
 ## Installing the agent
 

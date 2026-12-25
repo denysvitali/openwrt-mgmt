@@ -385,6 +385,17 @@ the routers get. Until then it is `planned` and another change replaces it.
 A router may have another revision than the database knows, such as after restoring a backup. Then there is always something to apply, with a
 warning, and queued revisions with a number that the router has seen are dropped: it would refuse them, and has something else under that number.
 
+**After restoring a backup** (`backup.rs`), what was open back then must not go on: a planned change may have been cancelled since, and one on trial kept, but its
+time is long over. So the server compares at each start where its database is with the last time: the system, the timeline and the table `server_run`. That is in a comment
+on this table, which `pg_dump` and copies of the whole server both keep. If it is another place, all that is planned, queued, sent or on trial ends, and no router
+gets or loses anything until an admin applies something.
+
+- Nothing can be applied to a router until it has connected again, because its revision, and the numbers it has used, are not known before.
+- A major upgrade of Postgres and a failover look the same as a restore, as the last changes may be missing there too. A copy of the disk does not look like one. Then at
+  least, a router with another revision than the one to undo does not go back.
+- Backups from before this was there have no such comment, so they are not noticed.
+- A wrong `ENCRYPTION_KEY` does not stop the server, or all routers would be offline. It says so in the log and the portal, and refuses to save over what it cannot open.
+
 ### Agent updates
 
 The server asks for a version, by number only. The agent downloads it from GitHub, or from a mirror set on the
@@ -606,7 +617,7 @@ Done when: a deliberately broken agent release stops at the first device and tha
 Status: done, with charts of the last 30 days, a list of all clients, and alerts through Prometheus or a webhook. Signal and scans work with simulated radios on the VM. Left: what real Wi-Fi drivers report about them.
 
 **5. More users.** OIDC, roles per org/site, org UI, backup/restore drill, threat-model review.
-Status: login with Google or another provider, orgs, roles and API keys work. Left: roles per site, the restore drill.
+Status: login with Google or another provider, orgs, roles and API keys work. The restore drill runs in CI. Left: roles per site, and a restore with the Helm chart on a real cluster.
 
 **6. The whole router.** Its state and config, changes to it, import into a site, Tailscale.
 Status: works on the VM, including the installation of Tailscale, and in tests with routers set up like a real pair without a `lan`. The small Tailscale
@@ -633,6 +644,8 @@ If it is needed after all, then with certificates that browsers know already, fo
 - Renderer: golden files, settings in and UCI out.
 - Going back to the last release: CI starts it on an empty database, then the server of the commit, then the last release again (`mise-tasks/previous`). Each has to show
   the sites that were added so far. There are no routers in it.
+- Restoring a backup: `mise run restore` loses the database with a real agent connected, and restores an older one with the commands of the README, which it compares. The
+  key is missing, wrong and changed, one change was on trial and another one queued, and one router is newer than the backup. The part of the chart for CloudNativePG is only rendered.
 - Transaction: fault injection at every step, in CI against an OpenWrt VM.
 - Wi-Fi: simulated radios on the VM show what the tools print. Drivers need real hardware.
 

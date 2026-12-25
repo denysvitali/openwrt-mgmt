@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+#MISE description="Lose the database and restore a backup, with a real agent"
+#MISE depends=["web"]
+# Needs a Postgres in DATABASE_URL like the tests. Its tools have to be as new as that is, so
+# without them, those of the image for tests are used.
+set -euo pipefail
+
+cd "$MISE_PROJECT_ROOT"
+version=$(sed 's/^postgres:\([0-9]*\).*/\1/' <<<"$POSTGRES")
+if ! pg_dump --version 2>/dev/null | grep -q " $version\."; then
+  tools=$(mktemp -d)
+  trap 'rm -r "$tools"' EXIT
+  for tool in pg_dump pg_restore; do
+    printf '#!/bin/sh\nexec docker run --rm -i --network host %s %s "$@"\n' "$POSTGRES" "$tool" >"$tools/$tool"
+    chmod +x "$tools/$tool"
+  done
+  PATH=$tools:$PATH
+fi
+# Like all the tests, or most of it would be compiled again.
+cargo test --locked --workspace --test enrollment -- --ignored --nocapture a_lost_database

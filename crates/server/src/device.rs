@@ -3,7 +3,7 @@
 use crate::events::{self, About};
 use crate::pace::Pace;
 use crate::silent::OnAir;
-use crate::{App, awaited, cables, firmware, fleet, outages, random, telemetry, updates};
+use crate::{App, awaited, cables, firmware, fleet, hex, outages, random, telemetry, updates};
 use axum::extract::State;
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade, close_code};
 use axum::response::Response;
@@ -251,8 +251,16 @@ async fn greet(app: &App, socket: &mut WebSocket) -> Result<Option<(Known, Statu
     let known = update(app, &hello)
         .await?
         .map(|known| (known, status.clone()));
-    if known.is_some() || hello.enrollment_token.is_empty() {
+    if known.is_some() {
         return Ok(known);
+    }
+    // After restoring a backup, this says which ones have to be added again.
+    let key = digest::digest(&digest::SHA256, &hello.public_key);
+    let key = hex(&key.as_ref()[..8]);
+    let name = clean(hello.device.as_ref().map_or("", |d| &d.hostname));
+    tracing::info!(key, name, "a router that is not in the database");
+    if hello.enrollment_token.is_empty() {
+        return Ok(None);
     }
     let token = digest::digest(&digest::SHA256, hello.enrollment_token.as_bytes());
     let mut tx = app.0.db.begin().await?;
@@ -270,7 +278,7 @@ async fn greet(app: &App, socket: &mut WebSocket) -> Result<Option<(Known, Statu
     .bind(token.as_ref())
     .bind(&hello.public_key)
     .bind(MAX_DEVICES)
-    .bind(clean(hello.device.as_ref().map_or("", |d| &d.hostname)))
+    .bind(name)
     .fetch_optional(&mut *tx)
     .await?;
     let Some(added) = added else {
