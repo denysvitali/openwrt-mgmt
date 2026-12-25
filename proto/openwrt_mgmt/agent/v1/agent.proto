@@ -592,7 +592,8 @@ message Section {
   bool adopt = 3;
   repeated Option options = 4;
   // Identifies the exact content, including what a report leaves out. A section
-  // is only adopted if it still has the content the server knows about.
+  // is only adopted if it still has the content the server knows about. Only the
+  // router can compute it, see fingerprint.rs.
   bytes fingerprint = 5;
   // Since protocol version 3. The section exists already. Only the options below
   // are set, or removed if they have no value, and the others stay. If no

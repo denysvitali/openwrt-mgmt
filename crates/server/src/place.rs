@@ -582,6 +582,10 @@ mod tests {
         let system = |name| package("system", vec![section("system", "", &[("hostname", name)])]);
         old.config.push(system("hall"));
         router.config.push(system("OpenWrt"));
+        // Each router has a key of its own for these.
+        for section in router.config.iter_mut().flat_map(|p| &mut p.sections) {
+            section.fingerprint = vec![9; 32];
+        }
         let radio = |name: &str, band| section("wifi-device", name, &[("band", band)]);
         old.radios = vec![radio("radio0", "5g"), radio("radio1", "6g")];
         router.radios = vec![radio("radio0", "2g"), radio("radio1", "5g")];

@@ -11,7 +11,8 @@
 //!   reverted. Only the latest of each, for people to look at.
 //!
 //! - `restarted`: the last revision that the router restarted for.
-//! - `wireguard.key`: see `wireguard.rs`. Not part of any transaction.
+//! - `wireguard.key`, `fingerprint.key`: see `wireguard.rs` and `fingerprint.rs`. Not part of
+//!   any transaction.
 //!
 //! Moving between those states is one rename. A transaction holds the new
 //! files (`new/`) and their checksums (`sums/`), the originals (`old/`), markers
@@ -20,6 +21,7 @@
 //! Everything is written before the config is touched; from then on, going
 //! forward or back is only renames and cannot fail because flash is full.
 
+use crate::fingerprint::Fingerprints;
 use crate::uci::{Document, Section, Value};
 use crate::{fsops, limits, wireguard};
 use openwrt_mgmt_proto::v1::{
@@ -27,6 +29,7 @@ use openwrt_mgmt_proto::v1::{
 };
 use openwrt_mgmt_proto::{Message, policy};
 use ring::digest::{SHA256, digest};
+use std::cell::OnceCell;
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, TryLockError};
@@ -40,6 +43,7 @@ pub struct Store {
     config: PathBuf,
     applied: Apply,
     failed: Option<Failure>,
+    fingerprints: OnceCell<Fingerprints>,
     _lock: File,
 }
 
@@ -80,6 +84,7 @@ impl Store {
             config: config.into(),
             applied: Apply::default(),
             failed: None,
+            fingerprints: OnceCell::new(),
             _lock: lock,
         };
         let recovered = store.recover()?;
@@ -104,6 +109,12 @@ impl Store {
     /// The config in use.
     pub fn applied(&self) -> &Apply {
         &self.applied
+    }
+
+    /// Only once someone asks, as recovering at boot must not wait for a new key.
+    pub fn fingerprints(&self) -> &Fingerprints {
+        let open = || Fingerprints::open(&self.state, self.highest_revision());
+        self.fingerprints.get_or_init(open)
     }
 
     pub fn tailscale(&self) -> Option<&Tailscale> {
@@ -313,7 +324,7 @@ impl Store {
             let owned = owned.get(package).unwrap_or(&none);
             let wanted = wanted.get(package).unwrap_or(&none);
             let planned = self
-                .edit(package, owned, wanted, apply.overwrite_local_changes)
+                .edit(package, owned, wanted, &apply)
                 .map_err(|(kind, e)| (kind, format!("{package}: {e}")))?;
             files.insert(package.to_string(), planned);
         }
@@ -330,9 +341,15 @@ impl Store {
         package: &str,
         owned: &BTreeMap<&str, &PbSection>,
         wanted: &BTreeMap<&str, &PbSection>,
-        overwrite: bool,
+        apply: &Apply,
     ) -> Result<Option<Planned>, (FailureKind, String)> {
         let reject = |reason: String| (FailureKind::Rejected, reason);
+        let overwrite = apply.overwrite_local_changes;
+        let fingerprints = self.fingerprints();
+        let takes_plain = fingerprints.takes_plain(apply);
+        let fits = |name: &str, section: &Section, expected: &[u8]| {
+            fingerprints.fits(name, section, expected, takes_plain)
+        };
         let before = match fs::read_to_string(self.config.join(package)) {
             Ok(text) => Some(text),
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
@@ -349,9 +366,12 @@ impl Store {
         }
         for (name, section) in wanted {
             let existing = section.patch || section.remove;
+            let mut is_known = false;
             if existing && doc.get(name).map_err(reject)?.is_none() {
-                let (kind, fingerprint) = (&section.r#type, &section.fingerprint);
-                doc.name_unnamed(kind, fingerprint, name).map_err(reject)?;
+                let is_it = |found: &Section| fits("", found, &section.fingerprint);
+                is_known = doc
+                    .name_unnamed(&section.r#type, is_it, name)
+                    .map_err(reject)?;
             }
             let current = doc.get(name).map_err(reject)?.cloned();
             if let Some(current) = &current
@@ -361,7 +381,8 @@ impl Store {
                     return Err(reject(format!("section '{name}' exists and is not ours")));
                 }
                 let expected = &section.fingerprint;
-                if !overwrite && !expected.is_empty() && *expected != current.fingerprint() {
+                if !(overwrite || is_known || expected.is_empty() || fits(name, current, expected))
+                {
                     let reason = format!("section '{name}' was changed on the router");
                     return Err((FailureKind::LocalChanges, reason));
                 }
@@ -573,6 +594,7 @@ fn list(dir: &Path) -> io::Result<Vec<OsString>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fingerprint::plain;
     use crate::fsops::crash_after;
     use openwrt_mgmt_proto::v1::{Option as PbOption, Package};
     use std::os::unix::fs::MetadataExt;
@@ -766,7 +788,9 @@ mod tests {
         fs::write(&path, FIREWALL).unwrap();
         let (mut store, _) = router.open();
         let document = store.read("firewall").unwrap();
-        let mut rules = document.of_kind("rule").map(|(_, s)| s.fingerprint());
+        let mut rules = document
+            .of_kind("rule")
+            .map(|(name, s)| store.fingerprints().of(name, s));
         let (ping, igmp) = (rules.next().unwrap(), rules.next().unwrap());
         let mut patch = PbSection {
             patch: true,
@@ -828,6 +852,58 @@ mod tests {
         let failure = store.begin(&apply(5, &[patch]), |_| {}).unwrap();
         assert_eq!(failure.unwrap_err().kind(), FailureKind::LocalChanges);
         assert_eq!(router.files()["firewall"], now);
+    }
+
+    /// With the plain hash that agents reported before, and with the one of now.
+    #[test]
+    fn a_change_from_before_the_key_still_works() {
+        let router = Router::new();
+        let path = router.0.path().join("config/network");
+        let network = NETWORK.to_string() + "\toption password 'secret'\n";
+        fs::write(&path, &network).unwrap();
+        let key = router.0.path().join("state/fingerprint.key");
+        let patch = |revision, fingerprint: &[u8]| Apply {
+            revision,
+            packages: vec![Package {
+                name: "network".into(),
+                sections: vec![PbSection {
+                    patch: true,
+                    fingerprint: fingerprint.into(),
+                    ..section("interface", "wan", ("proto", "none"))
+                }],
+            }],
+            ..Default::default()
+        };
+        let (store, _) = router.open();
+        let wan = store.read("network").unwrap().get("wan").unwrap().cloned();
+        let old = plain(&wan.unwrap());
+        assert!(!key.exists());
+        drop(store);
+
+        // The agent is updated while one is on trial, and the next one was queued already.
+        let (mut store, _) = router.open();
+        store.begin(&patch(1, &old), |_| {}).unwrap().unwrap();
+        fs::remove_file(&key).unwrap();
+        drop(store);
+        let (mut store, recovered) = router.open();
+        assert_eq!(recovered, Recovered::RolledBack);
+        assert!(!key.exists(), "it would wait for randomness at boot");
+        assert_eq!(router.files()["network"], network);
+        assert!(store.begin(&patch(2, &old[1..]), |_| {}).unwrap().is_err());
+        store.begin(&patch(3, &old), |_| {}).unwrap().unwrap();
+        store.commit().unwrap();
+        assert!(key.exists());
+
+        // Another key is no change, neither here nor for what the server has set.
+        for damaged in [&b""[..], b"half of it"] {
+            drop(store);
+            fs::write(&key, damaged).unwrap();
+            (store, _) = router.open();
+            assert!(store.local_changes().is_empty());
+            let next = store.applied_revision() + 1;
+            store.begin(&patch(next, &old), |_| {}).unwrap().unwrap();
+            store.commit().unwrap();
+        }
     }
 
     /// As radios were once.

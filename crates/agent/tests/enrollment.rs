@@ -27,9 +27,11 @@ use openwrt_mgmt_proto::{Message, signed_content};
 use openwrt_mgmt_server::{
     App, Config, MIGRATOR, change_key, check_backup, metrics, migrate, router, watch_rollouts,
 };
+use ring::digest::{SHA256, digest};
 use ring::signature::{Ed25519KeyPair, KeyPair};
 use rustls::pki_types::{CertificateDer, pem::PemObject};
 use sqlx::PgPool;
+use std::collections::BTreeMap;
 use std::fs;
 use std::net::{Shutdown, SocketAddr};
 use std::os::unix::fs::PermissionsExt;
@@ -1187,6 +1189,193 @@ async fn the_routers_own_config_can_be_changed(db: PgPool) {
     let devices = server.wait(|all| all.iter().any(back)).await;
     assert_eq!(devices[0].local_changes, 0);
     agent.stop();
+}
+
+#[derive(Debug)]
+enum Written {
+    Scalar(&'static str),
+}
+
+/// What agents reported before they had a key: a hash that anyone can compute.
+fn plain_hash(kind: &str, options: &[(&'static str, &'static str)]) -> Vec<u8> {
+    let options: BTreeMap<_, _> = (options.iter())
+        .map(|(name, value)| (*name, Written::Scalar(value)))
+        .collect();
+    let text = format!("{kind} {options:?}");
+    assert!(options.values().all(|Written::Scalar(v)| text.contains(v)));
+    digest(&SHA256, text.as_bytes()).as_ref().into()
+}
+
+const PPPOE: [(&str, &str); 3] = [
+    ("proto", "pppoe"),
+    ("username", "me"),
+    ("password", "old secret"),
+];
+
+/// The router gets an agent with a key while the server knows it from before, and later loses
+/// the key.
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn nobody_can_try_passwords_on_a_report(db: PgPool) {
+    let (server, ca) = setup(db.clone()).await;
+    let dir = router_dir(&ca, WIRELESS);
+    let wan = PPPOE.map(|(name, value)| format!("\toption {name} '{value}'\n"));
+    let wan = format!("{NETWORK}\nconfig interface 'wan'\n{}", wan.concat());
+    fs::write(dir.path().join("config/network"), &wan).unwrap();
+    let ping = "config rule\n\toption name 'Ping'\n\toption extra 'x'\n";
+    fs::write(dir.path().join("config/firewall"), ping).unwrap();
+    let (agent, id) = server.enroll(dir).await;
+    let report = async || {
+        let query = "SELECT inventory FROM device WHERE id = $1";
+        let query = sqlx::query_scalar::<_, Option<Vec<u8>>>(query).bind(id);
+        let bytes = query.fetch_one(&db).await.unwrap();
+        Report::decode(&*bytes.unwrap_or_default()).unwrap()
+    };
+    let reported = async || {
+        let said = |all: &[Device]| all.iter().any(|d| d.online && d.summary.is_some());
+        server.wait(said).await;
+        report().await
+    };
+    let old = [
+        plain_hash("interface", &PPPOE),
+        plain_hash("rule", &[("name", "Ping"), ("extra", "x")]),
+    ];
+    let has_old = |report: &Report| {
+        let mut all = report.config.iter().flat_map(|p| &p.sections);
+        all.any(|s| old.contains(&s.fingerprint))
+    };
+    let first = reported().await;
+    assert!(!has_old(&first));
+
+    // As if the agent before had reported it, and the router gets the key with the next one.
+    let go_back_in_time = async || {
+        let mut before = report().await;
+        for section in before.config.iter_mut().flat_map(|p| &mut p.sections) {
+            match (section.r#type.as_str(), section.name.as_str()) {
+                (_, "wan") => section.fingerprint.clone_from(&old[0]),
+                ("rule", _) => section.fingerprint.clone_from(&old[1]),
+                _ => {}
+            }
+        }
+        assert!(has_old(&before));
+        let query = sqlx::query("UPDATE device SET inventory = $1").bind(before.encode_to_vec());
+        query.execute(&db).await.unwrap();
+    };
+    let offline = async || {
+        server.wait(|all| all.iter().all(|d| !d.online)).await;
+    };
+    let dir = agent.stop();
+    offline().await;
+    go_back_in_time().await;
+    fs::remove_file(dir.path().join("state/fingerprint.key")).unwrap();
+    assert!(server.preview().await.changes.is_empty());
+    let detail = server.detail(id).await;
+    let config = detail.report.unwrap().config;
+    let rules = config.iter().find(|p| p.name == "firewall").unwrap();
+    let edit = |package: &str, kind: &str, name: &str, options| Edit {
+        action: Action::Change.into(),
+        package: package.into(),
+        r#type: kind.into(),
+        name: name.into(),
+        options,
+        ..Default::default()
+    };
+    let on_wan = edit(
+        "network",
+        "interface",
+        "wan",
+        vec![option("username", "you")],
+    );
+    let on_rule = Edit {
+        origin: rules.sections[0].fingerprint.clone(),
+        label: "Ping".into(),
+        ..edit("firewall", "rule", "", vec![option("target", "DROP")])
+    };
+    let path = format!("/api/devices/{id}/settings");
+    let settings = |edits: &[&Edit]| DeviceSettings {
+        edits: edits.iter().map(|e| (*e).clone()).collect(),
+        ..Default::default()
+    };
+    server
+        .change(Method::PUT, &path, settings(&[&on_wan, &on_rule]))
+        .await;
+    server.wait_for_config(id, ConfigState::Changed).await;
+    server.apply(false).await;
+    server.wait_for_config(id, ConfigState::Queued).await;
+
+    // What was queued works, the old hashes are gone, and nothing else has changed.
+    let agent = Agent::start(dir, server.port, "");
+    server.wait_for_config(id, ConfigState::Unspecified).await;
+    assert!(agent.config("network").contains("username 'you'"));
+    assert!(agent.config("firewall").contains("target 'DROP'"));
+    assert!(!has_old(&reported().await));
+    assert!(server.preview().await.changes.is_empty());
+    let key = fs::read(agent.dir.path().join("state/fingerprint.key")).unwrap();
+    let detail = server.detail(id).await;
+    assert_eq!(server.overview().await.devices[0].local_changes, 0);
+    let is_in = |bytes: &[u8]| bytes.windows(16).any(|w| w == &key[..16]);
+    assert!(!is_in(&report().await.encode_to_vec()) && !is_in(&detail.encode_to_vec()));
+
+    // Back to before the first change, and forth again.
+    server.go_back(id, 0, false).await;
+    server.wait_for_config(id, ConfigState::Changed).await;
+    let network = agent.config("network");
+    assert!(network.contains("username 'me'") && network.contains("password 'old secret'"));
+    assert!(!agent.config("firewall").contains("DROP"));
+    server.go_back(id, 1, false).await;
+    server.wait_for_config(id, ConfigState::Unspecified).await;
+    assert!(agent.config("network").contains("username 'you'"));
+
+    // With a key cut short, a change of something else is refused once, as it is about what the
+    // router said before.
+    let dir = agent.stop();
+    offline().await;
+    fs::write(dir.path().join("state/fingerprint.key"), &key[..9]).unwrap();
+    let lan = edit("network", "interface", "lan", vec![option("mtu", "1400")]);
+    let on_rule = server.detail(id).await.settings.unwrap().edits.remove(1);
+    let new = settings(&[&on_wan, &on_rule, &lan]);
+    server.change(Method::PUT, &path, new).await;
+    server.wait_for_config(id, ConfigState::Changed).await;
+    server.apply(false).await;
+    let agent = Agent::start(dir, server.port, "");
+    let failed = server.wait_for_config(id, ConfigState::Failed).await;
+    assert!(
+        failed.config_message.contains("'lan' was changed"),
+        "{failed:?}"
+    );
+    reported().await;
+    assert!(!agent.config("network").contains("1400"));
+    assert_eq!(server.overview().await.devices[0].local_changes, 0);
+    server.apply(false).await;
+    server.wait_for_config(id, ConfigState::Unspecified).await;
+    assert!(agent.config("network").contains("mtu '1400'"));
+    assert!(server.preview().await.changes.is_empty());
+
+    // The database comes back from a backup that is older than the key.
+    let dir = agent.stop();
+    offline().await;
+    go_back_in_time().await;
+    let elsewhere = "COMMENT ON TABLE server_run IS '1 00000001 2'";
+    sqlx::query(elsewhere).execute(&db).await.unwrap();
+    let server = server.restart().await;
+    let agent = Agent::start(dir, server.port, "");
+    let said = |all: &[Device]| all.iter().any(|d| d.online && d.summary.is_some());
+    server.wait(said).await;
+    assert!(!has_old(&report().await));
+    assert!(server.preview().await.changes.is_empty());
+    let detail = server.detail(id).await;
+    let config = detail.report.unwrap().config;
+    let mut all = config.iter().flat_map(|p| &p.sections);
+    let bridge = all.find(|s| s.r#type == "device").unwrap();
+    let mut new = detail.settings.unwrap();
+    new.edits.push(Edit {
+        origin: bridge.fingerprint.clone(),
+        ..edit("network", "device", "", vec![option("mtu", "1400")])
+    });
+    server.change(Method::PUT, &path, new).await;
+    server.wait_for_config(id, ConfigState::Changed).await;
+    server.apply(false).await;
+    server.wait_for_config(id, ConfigState::Unspecified).await;
+    assert_eq!(agent.config("network").matches("mtu '1400'").count(), 2);
 }
 
 /// Has one package to offer.

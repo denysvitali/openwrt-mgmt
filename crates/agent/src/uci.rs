@@ -17,15 +17,6 @@ pub struct Section {
     pub options: BTreeMap<String, Value>,
 }
 
-impl Section {
-    pub fn fingerprint(&self) -> Vec<u8> {
-        let text = format!("{} {:?}", self.kind, self.options);
-        ring::digest::digest(&ring::digest::SHA256, text.as_bytes())
-            .as_ref()
-            .into()
-    }
-}
-
 #[derive(Debug)]
 struct Entry {
     name: Option<String>,
@@ -101,17 +92,18 @@ impl Document {
         entries.map(|e| (e.name.as_deref().unwrap_or_default(), &e.section))
     }
 
-    /// Gives a name to the first section of this type without one that has this
-    /// fingerprint. False if there is none.
+    /// Gives a name to the first section of this type without one that `is_it`. False if
+    /// there is none.
     pub fn name_unnamed(
         &mut self,
         kind: &str,
-        fingerprint: &[u8],
+        is_it: impl Fn(&Section) -> bool,
         name: &str,
     ) -> Result<bool, String> {
-        let found = self.entries.iter().find(|e| {
-            e.name.is_none() && e.section.kind == kind && e.section.fingerprint() == fingerprint
-        });
+        let found = self
+            .entries
+            .iter()
+            .find(|e| e.name.is_none() && e.section.kind == kind && is_it(&e.section));
         let Some(entry) = found else {
             return Ok(false);
         };

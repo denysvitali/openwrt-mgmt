@@ -618,6 +618,10 @@ fn apply(revision: u64, cut_wan: bool) -> Apply {
     }
 }
 
+/// What an upgrade of OpenWrt has to keep.
+const REMEMBER: &str = "cat /etc/config/openwrt-mgmt; cd /etc/openwrt-mgmt \
+     && sha256sum device.key fingerprint.key; cd /";
+
 /// A new image of OpenWrt takes the place of everything but the settings. It is the
 /// same version, but the router cannot tell.
 #[test]
@@ -635,8 +639,8 @@ fn survives_an_upgrade_of_openwrt() {
     vm.ok("/etc/init.d/openwrt-mgmt restart");
     server.desire(apply(1, false), true);
     server.wait_for(APPLY, |s| s.applied_revision == 1);
-    let remember = "cat /etc/config/openwrt-mgmt; sha256sum /etc/openwrt-mgmt/device.key";
-    let before = vm.run(remember);
+    vm.ok("[ -s /etc/openwrt-mgmt/fingerprint.key ]");
+    let before = vm.run(REMEMBER);
     let image = fs::read(images.join("combined.img.gz")).unwrap();
     vm.download("/tmp/sysupgrade.img.gz", image);
     vm.ok("sysupgrade -b /tmp/backup.tgz && tar tzf /tmp/backup.tgz | grep etc/mgmt-ca.pem");
@@ -665,7 +669,7 @@ fn survives_an_upgrade_of_openwrt() {
     vm.ok("logread -e openwrt-mgmt | grep 'recovery: RolledBack'");
     vm.ok("ifstatus wan | grep '\"up\": true'");
     assert!(vm.run("uci get network.guest.ipaddr").contains("10.99.0.1"));
-    assert_eq!(vm.run(remember), before);
+    assert_eq!(vm.run(REMEMBER), before);
     vm.ok("[ ! -e /etc/of-the-old-system ] && ! apk info -e openwrt-mgmt-agent");
     vm.ok("ls /etc/rc.d/S11openwrt-mgmt-recover /etc/rc.d/S99openwrt-mgmt");
     vm.eventually("[ ! -e /etc/uci-defaults/00-openwrt-mgmt ] && [ ! -e /sysupgrade.tgz ]");
@@ -679,7 +683,7 @@ fn survives_an_upgrade_of_openwrt() {
     ));
     vm.ok("[ ! -f /etc/openwrt-mgmt/upgrade-failed ]");
     vm.ok("! grep '# old' /etc/init.d/openwrt-mgmt && ! find /etc | grep apk-new");
-    assert_eq!(vm.run(remember), before);
+    assert_eq!(vm.run(REMEMBER), before);
 }
 
 /// As an admin starts it. The build service is a fake, and has the same image once
@@ -708,8 +712,8 @@ fn upgrades_openwrt_when_told() {
     server.desire(apply(1, false), true);
     vm.ok("/etc/init.d/openwrt-mgmt restart");
     server.wait_for(APPLY, |_| true);
-    let remember = "cat /etc/config/openwrt-mgmt; sha256sum /etc/openwrt-mgmt/device.key";
-    let before = vm.run(remember);
+    vm.ok("[ -s /etc/openwrt-mgmt/fingerprint.key ]");
+    let before = vm.run(REMEMBER);
     let step = |step| {
         let report = server.wait_for_report(APPLY, |r| {
             let firmware = r.firmware.clone().unwrap_or_default();
@@ -755,7 +759,7 @@ fn upgrades_openwrt_when_told() {
     assert_eq!((status.applied_revision, status.last_failure), (1, None));
     assert_eq!(status.agent_version, RELEASE);
     vm.ok("[ ! -e /etc/of-the-old-system ] && ! apk info -e openwrt-mgmt-agent");
-    assert_eq!(vm.run(remember), before);
+    assert_eq!(vm.run(REMEMBER), before);
 }
 
 /// OpenWrt's build service, which only has one image: the one that the VM runs already, as if
@@ -852,6 +856,8 @@ fn upgrades_openwrt_with_programs_on_a_disk() {
     let found = step(FirmwareStep::Ready);
     assert!(found.later.contains(&"terminfo".into()), "{found:?}");
     assert!(!found.later.contains(&"block-mount".into()), "{found:?}");
+    vm.ok("[ -s /etc/openwrt-mgmt/fingerprint.key ]");
+    let before = vm.run(REMEMBER);
     server.say(Body::InstallFirmware(InstallFirmware { version, image }));
     vm.wait_for_exit();
 
@@ -867,6 +873,7 @@ fn upgrades_openwrt_with_programs_on_a_disk() {
     let mut vm = boot();
     vm.ok(on_disk);
     vm.eventually("apk info -e terminfo && [ ! -e /etc/openwrt-mgmt/extroot ]");
+    assert_eq!(vm.run(REMEMBER), before);
     vm.ok("! ls /usr/bin/of-the-old-system /etc/of-the-old-system");
     vm.ok("ls /overlay/openwrt-mgmt-before-*/upper/usr/bin/of-the-old-system");
     server.wait_for_report(APPLY, |r| {

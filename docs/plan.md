@@ -205,6 +205,12 @@ review, test and rollback as anything else.
 - An edit that is dropped leaves the value on the router, because someone may count on it by now. Going back does not.
 - Reports contain the config, but options outside the policy, and passwords, only by name. The hash the portal gets leaves them out too, so
   that nobody can use it to guess a password.
+- The server also gets a hash of each whole section, to say which content a change was made for. It is an HMAC with a key that never leaves the router
+  (`fingerprint.rs`), as a compromised server could try passwords on a plain one. Agents up to 0.6.0.32 sent that. So that what was queued before still works,
+  a router takes plain ones too, but only 64 in each of the next 16 revisions after it got its key, which limits how often anyone can guess. The name of
+  the section is part of the HMAC, or the server could create sections with passwords to try, and see which one gets the same.
+- The server only passes these hashes back. With another key, such as a new one for one that is damaged, a change that waits is refused once, as if the section was
+  edited, and nothing else happens. The first report replaces all that the server had, except in the last 50 revisions, which are encrypted, and in backups.
 
 ### Open to the internet
 

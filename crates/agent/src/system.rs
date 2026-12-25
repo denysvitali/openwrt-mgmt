@@ -22,7 +22,7 @@ pub fn collect(store: &Store, report: &mut Report) {
             continue;
         };
         let sections = document.sections().take(MAX_ENTRIES).map(|(id, section)| {
-            let mut section = crate::report::to_pb(id, section);
+            let mut section = crate::report::to_pb(store, id, section);
             policy::redact(name, &mut section);
             section
         });

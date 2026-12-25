@@ -37,7 +37,7 @@ pub fn collect(store: &Store) -> Report {
     if let Ok(wireless) = store.read("wireless") {
         report.radios = (wireless.of_kind("wifi-device"))
             .filter(|(name, _)| !name.is_empty())
-            .map(|(name, section)| to_pb(name, section))
+            .map(|(name, section)| to_pb(store, name, section))
             .collect();
         let radios = wireless.of_kind("wifi-device");
         report.radio_channels = channels::collect(radios.filter(|(name, _)| !name.is_empty()));
@@ -79,7 +79,7 @@ fn other_wifi(store: &Store, wireless: &Document) -> Vec<PbSection> {
     (wireless.of_kind("wifi-iface"))
         .filter(|(name, _)| !store.owns("wireless", name))
         .map(|(name, section)| {
-            let mut section = to_pb(name, section);
+            let mut section = to_pb(store, name, section);
             policy::redact("wireless", &mut section);
             if stations.iter().any(|ifaces| is_for(ifaces, name)) {
                 section.options.push(PbOption {
@@ -104,7 +104,7 @@ pub fn wifi_secrets(store: &Store) -> WifiSecrets {
     let networks = (wireless.of_kind("wifi-iface"))
         .filter(|(name, _)| !store.owns("wireless", name))
         .map(|(name, section)| {
-            let mut section = to_pb(name, section);
+            let mut section = to_pb(store, name, section);
             section.options.retain(|o| o.name == "key");
             section
         });
@@ -149,7 +149,7 @@ fn address(lan: &Section) -> Option<String> {
     Some(format!("{address}/{}", mask.to_bits().count_ones()))
 }
 
-pub fn to_pb(name: &str, section: &Section) -> PbSection {
+pub fn to_pb(store: &Store, name: &str, section: &Section) -> PbSection {
     let value = |value: &Value| match value {
         Value::Scalar(v) => option::Value::Scalar(v.clone()),
         Value::List(values) => option::Value::List(StringList {
@@ -160,7 +160,7 @@ pub fn to_pb(name: &str, section: &Section) -> PbSection {
         r#type: section.kind.clone(),
         name: name.into(),
         adopt: false,
-        fingerprint: section.fingerprint(),
+        fingerprint: store.fingerprints().of(name, section),
         options: (section.options.iter())
             .map(|(name, v)| PbOption {
                 name: name.clone(),

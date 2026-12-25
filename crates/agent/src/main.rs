@@ -3,6 +3,7 @@ mod channels;
 mod clock;
 mod conn;
 mod extroot;
+mod fingerprint;
 mod firmware;
 mod fsops;
 mod identity;
