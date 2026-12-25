@@ -98,6 +98,45 @@ test("a Wi-Fi is changed, applied and removed with the keyboard", async ({
   await hasFocus(page, "main");
 });
 
+test("a busy page takes the focus from nobody in a dialog", async ({
+  page,
+}) => {
+  // Mantine moves the focus into a dialog with timers, which are late then.
+  await page.addInitScript(() => {
+    const { setTimeout } = window;
+    const late = (run: () => void, ms = 0) => setTimeout(run, ms || 500);
+    Object.assign(window, { setTimeout: late });
+  });
+  const wait = () => page.waitForTimeout(700);
+  await page.goto("/#sites/1/wifi");
+  const add = page.getByRole("button", { name: "Add Wi-Fi" });
+  const dialog = page.getByRole("dialog");
+  const name = dialog.getByLabel("Name (SSID)");
+  const keep = dialog.getByRole("button", { name: "Keep editing" });
+
+  await add.press("Enter");
+  await name.focus();
+  await wait();
+  await expect(name).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+
+  await add.press("Enter");
+  await name.focus();
+  await page.keyboard.type("Home");
+  await page.keyboard.press("Escape");
+  await expect(keep).toBeFocused();
+  await wait();
+  await expect(keep).toBeFocused();
+
+  // Without anyone in it, the focus still gets there.
+  await page.keyboard.press("Enter");
+  await dialog.getByRole("button", { name: "Cancel" }).press("Enter");
+  await expect(dialog).toHaveCount(0);
+  await add.press("Enter");
+  await expect(dialog.getByRole("button", { name: "Close" })).toBeFocused();
+});
+
 test("the arrows only move between tabs until one is chosen", async ({
   page,
 }) => {

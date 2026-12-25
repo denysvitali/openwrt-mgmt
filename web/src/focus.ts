@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { type FocusEvent as ReactFocusEvent, useEffect } from "react";
 
 const PLACES = "[role=dialog], [role=tabpanel], main";
 
@@ -52,6 +52,18 @@ export function useKeptFocus() {
       document.removeEventListener("pointerdown", onPointer);
     };
   }, []);
+}
+
+/**
+ * Mantine moves the focus into a dialog with timers. On a busy page, someone is in a
+ * field or at a button by then. As it looks for this mark first, they stay there.
+ */
+export function holdFocus({ currentTarget, target }: ReactFocusEvent) {
+  // What opens above the dialog is only inside of it for React.
+  if (!currentTarget.contains(target)) return;
+  for (const marked of currentTarget.querySelectorAll("[data-autofocus]"))
+    marked.removeAttribute("data-autofocus");
+  target.setAttribute("data-autofocus", "true");
 }
 
 /** What gets the focus once a dialog closes. */

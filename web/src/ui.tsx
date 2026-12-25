@@ -49,7 +49,7 @@ import type { Device, Site } from "../gen/openwrt_mgmt/portal/v1/portal_pb";
 import type { Act } from "./App";
 import { announce } from "./announce";
 import { useBackButton } from "./back";
-import { openerOf } from "./focus";
+import { holdFocus, openerOf } from "./focus";
 import { type Sortable, sorted } from "./sort";
 import { setParams, useView } from "./view";
 
@@ -96,7 +96,7 @@ export function Dialog({
     <>
       {/* What is behind it can still be read. */}
       <Parts.Overlay backgroundOpacity={0.35} />
-      <Parts.Content>
+      <Parts.Content onFocusCapture={holdFocus}>
         <Parts.Header>
           <Parts.Title>
             <Text span fw={600} size="lg">
