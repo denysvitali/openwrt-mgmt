@@ -7,7 +7,7 @@
 
 use crate::metrics::connections;
 use crate::webhook::{self, Message};
-use crate::{App, awaited, cables, firmware, glance, rollout, updates};
+use crate::{App, awaited, backup, cables, firmware, glance, rollout, updates};
 use openwrt_mgmt_proto::portal::AgentUpdate;
 use openwrt_mgmt_proto::settings::Webhook;
 use serde_json::json;
@@ -34,6 +34,7 @@ const LOSS_MINUTES: usize = 15;
 enum Kind {
     Offline,
     ConfigFailed,
+    Restored,
     RolloutWaits,
     ClientsMissing,
     UpdateFailed,
@@ -49,9 +50,10 @@ enum Kind {
 }
 
 impl Kind {
-    const ALL: [Self; 14] = [
+    const ALL: [Self; 15] = [
         Self::Offline,
         Self::ConfigFailed,
+        Self::Restored,
         Self::RolloutWaits,
         Self::ClientsMissing,
         Self::UpdateFailed,
@@ -70,6 +72,7 @@ impl Kind {
         match self {
             Self::Offline => "offline",
             Self::ConfigFailed => "config_failed",
+            Self::Restored => "database_restored",
             Self::RolloutWaits => "rollout_waits",
             Self::ClientsMissing => "clients_missing",
             Self::UpdateFailed => "agent_update_failed",
@@ -90,8 +93,8 @@ impl Kind {
     fn patience(self) -> f64 {
         let minutes = match self {
             Self::ConfigFailed => 0,
-            // After a restart of the server, routers have to say who is there.
-            Self::RolloutWaits | Self::ClientsMissing => 2,
+            // After a restart of the server, routers have to say who is there, and what they have.
+            Self::RolloutWaits | Self::ClientsMissing | Self::Restored => 2,
             // These have waited long before that.
             Self::WifiSilent => 2,
             Self::PacketLoss | Self::UpgradeSilent | Self::ConnectionsFull => 5,
@@ -121,6 +124,18 @@ impl Kind {
             (Self::ConfigFailed, true) => (
                 "Failed change settled",
                 format!("{{}} {have} got another change since the one that failed."),
+            ),
+            (Self::Restored, false) => (
+                "Changes stopped",
+                "The database of the server was restored or replaced. A change of {} that waited \
+                 was cancelled, or one on trial was kept. Look at it, and apply it again if needed."
+                    .into(),
+            ),
+            (Self::Restored, true) => (
+                "Stopped changes settled",
+                format!(
+                    "{{}} {have} got another change since the database was restored or replaced."
+                ),
             ),
             (Self::RolloutWaits, false) => (
                 "Decision needed",
@@ -407,6 +422,8 @@ struct Router {
     /// For how many seconds problems are looked for.
     watched: Option<f64>,
     config_failed: bool,
+    /// The server stopped its last change, see `backup.rs`.
+    restored: bool,
     /// For how many seconds it is gone.
     offline: Option<f64>,
 }
@@ -428,10 +445,13 @@ async fn observe(app: &App, losses: &mut Losses, busy: &HashSet<i64>) -> sqlx::R
          extract(epoch FROM now() - watched_since)::float8 AS watched,
          coalesce((SELECT state = 'failed' FROM revision WHERE device_id = device.id
              ORDER BY number DESC LIMIT 1), false) AS config_failed,
+         coalesce((SELECT reason = ANY($1) FROM revision WHERE device_id = device.id
+             ORDER BY number DESC LIMIT 1), false) AS restored,
          (SELECT extract(epoch FROM now() - started_at)::float8 FROM outage
              WHERE device_id = device.id AND ended_at IS NULL) AS offline
          FROM device JOIN webhook USING (org_id) WHERE approved",
     )
+    .bind(backup::REASONS)
     .fetch_all(db)
     .await?;
     let ids: HashSet<i64> = routers.iter().map(|r| r.id).collect();
@@ -479,6 +499,7 @@ async fn observe(app: &App, losses: &mut Losses, busy: &HashSet<i64>) -> sqlx::R
                 let now = match kind {
                     Kind::Offline => router.offline.map_or(Now::Fine, Now::Lasts),
                     Kind::ConfigFailed => Now::is(router.config_failed),
+                    Kind::Restored => Now::is(router.restored),
                     Kind::RolloutWaits => Now::is(rollout::needs_decision(rollouts.get(&id), id)),
                     Kind::ClientsMissing => Now::is(awaited::gone(returned.get(&id)) > 0),
                     Kind::UpdateFailed => (update.map(|u| u.failing_secs))
@@ -1049,5 +1070,14 @@ mod tests {
         let said = minutes(&app, org, 5, true).await;
         assert_eq!(said.len(), 1);
         assert!(said[0].starts_with("router in Home has got another change"));
+
+        revision(5, "planned").await;
+        run(&db, "COMMENT ON TABLE server_run IS '1 00000001 2'".into()).await;
+        backup::check(&app).await.unwrap();
+        let said = minutes(&app, org, 8, true).await;
+        assert_eq!(said.len(), 1);
+        assert!(said[0].starts_with("The database of the server was restored or replaced."));
+        revision(6, "applied").await;
+        assert_eq!(minutes(&app, org, 5, true).await.len(), 1);
     }
 }

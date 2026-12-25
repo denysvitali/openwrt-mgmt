@@ -20,7 +20,7 @@ import {
   IconPencil,
   IconTopologyStar3,
 } from "@tabler/icons-react";
-import { useState } from "react";
+import { useContext, useState } from "react";
 import {
   TailscaleSchema,
   type TailscaleStatus,
@@ -29,6 +29,7 @@ import {
 } from "../../gen/openwrt_mgmt/agent/v1/agent_pb";
 import { News } from "../announce";
 import {
+  Access,
   ErrorNotice,
   Facts,
   FormDialog,
@@ -49,13 +50,24 @@ const STATES: Record<string, [string, string]> = {
   Stopped: ["gray", "Turned off"],
 };
 
+const NOT_THEIRS =
+  "Only people with access to the whole organization can change this.";
 const NO_ROOM = "No room for Tailscale";
+
+/** Only who sees all sites decides what they share, see `connections::check_own`. */
+function useMayShare() {
+  return useContext(Access).whole;
+}
+
+const shares = (t?: Wanted) =>
+  !!t && (t.advertiseRoutes.length > 0 || t.acceptRoutes);
 
 export function Tailscale({ device, detail, act }: TabProps) {
   const [editing, setEditing] = useState(false);
   const wanted = detail.settings?.tailscale;
   const status = detail.report?.tailscale ?? create(TailscaleStatusSchema);
   const noRoom = detail.tailscaleProblem;
+  const mayRemove = useMayShare() || !shares(wanted);
   const isForbidden = !!detail.report?.limits?.noTailscale;
   const { busy, error, run } = useAction();
   const set = (change: (old: Wanted) => Wanted | undefined) =>
@@ -91,14 +103,16 @@ export function Tailscale({ device, detail, act }: TabProps) {
         >
           <Stack gap="sm" align="flex-start">
             {noRoom}
-            <Button
-              className="edits"
-              size="xs"
-              loading={busy}
-              onClick={() => set(() => undefined)}
-            >
-              Remove its settings
-            </Button>
+            {mayRemove && (
+              <Button
+                className="edits"
+                size="xs"
+                loading={busy}
+                onClick={() => set(() => undefined)}
+              >
+                Remove its settings
+              </Button>
+            )}
           </Stack>
         </Alert>
       )}
@@ -324,8 +338,12 @@ function TailscaleForm(props: TabProps & { onClose: () => void }) {
   const { device, detail, act, onClose } = props;
   const old = detail.settings?.tailscale;
   const lan = lanNetwork(props);
+  const mayShare = useMayShare();
   const [draft, setDraft] = useState<Wanted>(
-    old ?? create(TailscaleSchema, { advertiseRoutes: lan ? [lan] : [] }),
+    old ??
+      create(TailscaleSchema, {
+        advertiseRoutes: lan && mayShare ? [lan] : [],
+      }),
   );
   const set = (change: Partial<Wanted>) => setDraft({ ...draft, ...change });
   const server = (
@@ -346,11 +364,13 @@ function TailscaleForm(props: TabProps & { onClose: () => void }) {
       onClose={onClose}
       onSaved={onClose}
       remove={
-        old && {
-          label: "Leave the tailnet",
-          action: () =>
-            save(device.id, (s) => ({ ...s, tailscale: undefined })),
-        }
+        old && (mayShare || !shares(old))
+          ? {
+              label: "Leave the tailnet",
+              action: () =>
+                save(device.id, (s) => ({ ...s, tailscale: undefined })),
+            }
+          : undefined
       }
     >
       <PasswordInput
@@ -375,10 +395,13 @@ function TailscaleForm(props: TabProps & { onClose: () => void }) {
       <FieldGroup title="Sharing">
         <TagsInput
           label="Networks to offer"
+          disabled={!mayShare}
           description={
-            lan
-              ? `Others in the tailnet reach devices in them. Your LAN is ${lan}.`
-              : "Others in the tailnet reach devices in them."
+            !mayShare
+              ? NOT_THEIRS
+              : lan
+                ? `Others in the tailnet reach devices in them. Your LAN is ${lan}.`
+                : "Others in the tailnet reach devices in them."
           }
           data={lan ? [lan] : []}
           splitChars={[",", " "]}
@@ -395,7 +418,10 @@ function TailscaleForm(props: TabProps & { onClose: () => void }) {
         <Switch
           labelPosition="left"
           label="Reach networks that others offer"
-          description="Devices in your LAN can use them too."
+          disabled={!mayShare}
+          description={
+            mayShare ? "Devices in your LAN can use them too." : NOT_THEIRS
+          }
           checked={draft.acceptRoutes}
           onChange={(e) => set({ acceptRoutes: e.target.checked })}
         />

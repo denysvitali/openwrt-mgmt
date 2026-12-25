@@ -11,7 +11,7 @@ use crate::fleet::{self, Change};
 use crate::http::{Body, Error, Proto, Result, missing, refuse};
 use crate::render::{original, scalar};
 use crate::review::{describe, review};
-use crate::{App, render, rollout};
+use crate::{App, connections, render, rollout};
 use axum::Extension;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
@@ -129,27 +129,35 @@ pub async fn restore(
     check_known(&app, &access, id, number).await?;
     rollout::check_decided(&app, access.org, &[id]).await?;
     rollout::check_own(&app, &access, &[id]).await?;
-    let change = change_to(&app, id, number, request.overwrite).await?;
+    let (change, current) = change_to(&app, id, number, request.overwrite).await?;
+    let [old, new] = [&current, &change.config].map(|c| c.tailscale.as_ref());
+    connections::check_own(&access, old, new)?;
     fleet::roll_out(&app, vec![change], &access.actor.name, None, Start::Now)
         .await
         .map_err(Error::Internal)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Brings a router back to a revision. 0 is before the first one.
-pub async fn change_to(app: &App, id: i64, number: i64, overwrite: bool) -> Result<Change> {
+/// Brings a router back to a revision. 0 is before the first one. Also returns what it has.
+pub async fn change_to(
+    app: &App,
+    id: i64,
+    number: i64,
+    overwrite: bool,
+) -> Result<(Change, Apply)> {
     let device = load_device(app, id).await?;
     fleet::check_control(&device.report).map_err(refuse)?;
     if device.applied_revision == fleet::NOT_HEARD {
         return Err(refuse(fleet::NOT_HEARD_YET));
     }
     let step = step(app, id, number, &device.report).await?;
-    Ok(Change {
+    let change = Change {
         device: id,
         replaced: render::replaced(&step.current, &step.config, &device.report),
         config: step.config,
         overwrite,
-    })
+    };
+    Ok((change, step.current))
 }
 
 /// Adds what the router had itself to the config of a revision. `replaced` is

@@ -82,6 +82,7 @@ export const WHAT: Record<EventKind, string> = {
   [EventKind.KEY_REMOVED]: "API key removed",
   [EventKind.WEBHOOK_SAVED]: "Notifications set up",
   [EventKind.WEBHOOK_REMOVED]: "Notifications turned off",
+  [EventKind.DATABASE_RESTORED]: "Database restored or replaced",
 };
 
 const ICONS: Partial<Record<EventKind, typeof IconCheck>> = {

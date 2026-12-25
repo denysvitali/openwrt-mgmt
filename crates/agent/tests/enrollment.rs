@@ -1913,8 +1913,19 @@ async fn a_lost_database_comes_back_from_a_backup(db: PgPool) {
     let (db, tls, port) = server.stop().await;
     let mut server = Server::start_with(db, tls, port, Some("a5"), None).await;
 
-    // Whoever was logged in still is, and so are programs from before the backup.
-    server.cookie = cookie;
+    // Everyone has to log in again, but programs from before the backup still work.
+    let valid = std::mem::replace(&mut server.cookie, cookie);
+    let ended = server.send(Method::GET, "/api/overview", ()).await;
+    assert_eq!(ended.status(), StatusCode::UNAUTHORIZED);
+    server.cookie = valid;
+    let events: Events = decode(server.send(Method::GET, "/api/events", ()).await).await;
+    let restored = events.events.iter();
+    let restored = restored.filter(|e| e.kind() == EventKind::DatabaseRestored);
+    let restored: Vec<&str> = restored.map(|e| &*e.detail).collect();
+    assert_eq!(
+        restored,
+        ["Changes that waited: 1 cancelled. Changes on trial: 1 kept"]
+    );
     assert_eq!(server.overview().await.devices.len(), 2);
     assert!(server.overview_with(&known_key).await.is_some());
     assert!(server.overview_with(&lost_key).await.is_none());

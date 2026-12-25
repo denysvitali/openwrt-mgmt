@@ -601,6 +601,8 @@ async fn save_device(
     let device = load_device(&app, id).await?;
     let site = open_site(&app, device.site).await?;
     render::check_device(&mut settings, &device.settings, &site).map_err(refuse)?;
+    let [old, new] = [&device.settings, &settings].map(|s| s.tailscale.as_ref());
+    connections::check_own(&access, old, new)?;
     let old = &device.settings.radios;
     channels::check(&device.report, &site, old, &settings.radios).map_err(refuse)?;
     ports::check(&mut settings, &device.settings.ports, &site, &device.report).map_err(refuse)?;

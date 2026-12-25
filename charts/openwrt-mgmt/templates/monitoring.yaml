@@ -51,6 +51,14 @@ spec:
           annotations:
             summary: {{ `A change did not work on {{ $labels.router }} in {{ $labels.site }}` | quote }}
             description: {{ printf "The router kept its old config, or went back to it. The reason is on its page. %s%s" $page $org | quote }}
+        - alert: OpenWrtDatabaseRestored
+          expr: max by (id, org, site, router) (openwrt_mgmt_router_database_restored{job="{{ $job }}"}) == 1
+          for: 2m
+          labels:
+            severity: warning
+          annotations:
+            summary: {{ `The last change of {{ $labels.router }} in {{ $labels.site }} was stopped` | quote }}
+            description: {{ printf "The database of the server was restored or replaced. A change that waited was cancelled, or one on trial was kept. Look at it, and apply it again if needed. %s/history%s" $page $org | quote }}
         # After a restart of the server, routers need a moment to say who is there.
         - alert: OpenWrtRolloutWaits
           expr: max by (id, org, site, router) (openwrt_mgmt_router_rollout_waits{job="{{ $job }}"}) == 1

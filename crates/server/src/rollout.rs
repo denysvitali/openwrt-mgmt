@@ -556,7 +556,7 @@ async fn go_back(app: &App, device: i64, number: i64, author: &str) -> Result<()
     if applied != number {
         return Err(refuse("The router has another config by now"));
     }
-    let change = history::change_to(app, device, before, false).await?;
+    let (change, _) = history::change_to(app, device, before, false).await?;
     fleet::roll_out(app, vec![change], author, None, Start::Now)
         .await
         .map_err(Error::Internal)

@@ -410,11 +410,14 @@ on this table, which `pg_dump` and copies of the whole server both keep. If it i
 gets or loses anything until an admin applies something.
 
 - Nothing can be applied to a router until it has connected again, because its revision, and the numbers it has used, are not known before.
+- **It is said:** each org with such a change gets an event, and an alert for each router until it gets another change. The changes themselves say why they ended.
+- Everyone has to log in again, or sessions that someone had ended would work again. API keys stay, as programs depend on them.
 - A major upgrade of Postgres and a failover look the same as a restore, as the last changes may be missing there too. A copy of the disk does not look like one. Then at
   least, a router with another revision than the one to undo does not go back.
+- Nothing in the database can prove that nothing was lost: a restore to a point in time also has the same system and a new timeline. So there is no exception for a failover.
 - It only looks when it starts. After a failover that it lived through, the next start ends what is open then, maybe days later, and a change on trial stays.
 - Backups from before this was there have no such comment, so they are not noticed.
-- Nobody can tell which access was taken away after the backup, so all of it is back, also sessions that someone had ended. The README says what to look at.
+- Nobody can tell which access was taken away after the backup, so memberships, invitations and keys are back. The README says what to look at.
 - A wrong `ENCRYPTION_KEY` does not stop the server, or all routers would be offline. It says so in the log and the portal, and refuses to save over what it cannot open.
 
 ### Agent updates
@@ -616,6 +619,8 @@ says that there is more. Members with a role for the org are not affected.
   notes the time in `device.came_at`, so it also counts if an older server moves the router. Until someone applies the settings of the new site, the config that the
   router reports is still that of the old one, without passwords.
 - **The window of a site** cannot be changed by them while the first router of a change is there and routers elsewhere wait for it.
+- **Which networks a router shares with the tailnet**, and whether it uses those of others, is not theirs either, as with connections. That also goes for going back to a
+  revision with others, but not for a change on trial. The rest of Tailscale is theirs, as is being an exit node, which is about their own line.
 - What the tailnet has is hidden, as it is mostly routers of other sites. An overlap with one is still a warning, without a name.
 - Whoever loses the last of their sites loses access, and is not left with all or with nothing. The same goes for invitations.
 - **API keys stay for the whole org.** Programs mostly look at all of it, and only admins make keys. Whoever gets less access may still know a key they made, so the portal

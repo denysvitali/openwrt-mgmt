@@ -12,7 +12,7 @@ use crate::config::{preview_of, store_device};
 use crate::edits::{addresses, check_tailscale};
 use crate::events::{self, About};
 use crate::fleet::{self, Known, is_access_point, open_device};
-use crate::http::{Body, Proto, Result, missing, refuse};
+use crate::http::{Body, Proto, Result, forbid, missing, refuse};
 use crate::own::{Own, is_from_site};
 use crate::render::{Subnet, scalar, values};
 use crate::review::room_for_tailscale;
@@ -395,6 +395,27 @@ fn check(router: &Router) -> Text<Vec<(String, String)>> {
         }
     }
     lan_networks(&Own::new(&router.known.settings, &router.report))
+}
+
+/// Which networks the tailnet gets from a router, and whether it uses those of others, is
+/// about several sites. The rest of these settings is about the router.
+pub fn check_own(access: &Access, old: Option<&Tailscale>, new: Option<&Tailscale>) -> Result<()> {
+    let shared = |t: Option<&Tailscale>| -> (BTreeSet<String>, bool) {
+        let shared = t.map(|t| {
+            (
+                t.advertise_routes.iter().cloned().collect(),
+                t.accept_routes,
+            )
+        });
+        shared.unwrap_or_default()
+    };
+    if access.sites().is_some() && shared(old) != shared(new) {
+        return Err(forbid(
+            "Only people with access to the whole organization can change which networks this \
+             router shares with the tailnet",
+        ));
+    }
+    Ok(())
 }
 
 /// What the review says about overlaps that came later, by router.

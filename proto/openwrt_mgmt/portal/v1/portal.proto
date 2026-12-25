@@ -1116,6 +1116,10 @@ enum EventKind {
   // About where notifications go.
   EVENT_KIND_WEBHOOK_SAVED = 80;
   EVENT_KIND_WEBHOOK_REMOVED = 81;
+
+  // It is from a backup, or another copy took over. The detail says how many changes were
+  // cancelled, and how many on trial stay.
+  EVENT_KIND_DATABASE_RESTORED = 82;
 }
 
 // Named as in OpenTelemetry. Counters are rates per second.

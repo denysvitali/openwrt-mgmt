@@ -383,3 +383,31 @@ test("someone with some sites only sees what they can use", async ({
   await expect(page.getByRole("dialog")).toContainText("02:00:00:aa:bb:02");
   await expect(visible("Pause or block")).toHaveCount(0);
 });
+
+test("only who sees all sites shares networks with the tailnet", async ({
+  page,
+  server,
+}) => {
+  const labels = ["Networks to offer", "Reach networks that others offer"];
+  const site = server.devices[0]?.siteId ?? 0n;
+  for (const whole of [true, false]) {
+    server.role = whole ? Role.EDITOR : Role.UNSPECIFIED;
+    server.roles = whole ? [] : [{ siteId: site, role: Role.EDITOR }];
+    server.detail.settings = {
+      tailscale: { advertiseRoutes: ["192.168.1.0/24"], acceptRoutes: true },
+    };
+    await page.goto("/#routers");
+    await page.reload();
+    await page.goto(`/#routers/${server.devices[0]?.id}/tailscale`);
+    await page.getByRole("button", { name: "Edit", exact: true }).click();
+    const dialog = page.getByRole("dialog");
+    await expect(dialog.getByLabel("Name in the tailnet")).toBeEnabled();
+    for (const label of labels)
+      await expect(dialog.getByLabel(label).first()).toBeEnabled({
+        enabled: whole,
+      });
+    await expect(
+      dialog.getByRole("button", { name: "Leave the tailnet" }),
+    ).toHaveCount(whole ? 1 : 0);
+  }
+});

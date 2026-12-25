@@ -3,7 +3,7 @@
 
 use crate::auth::Access;
 use crate::exposure::Firewall;
-use crate::{App, awaited, cables, firmware, fleet, glance, rollout, updates};
+use crate::{App, awaited, backup, cables, firmware, fleet, glance, rollout, updates};
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::get;
@@ -69,6 +69,15 @@ async fn metrics(app: &App, org: Option<i64>) -> Result<String, StatusCode> {
         "openwrt_mgmt_router_config_failed",
         "The last config was refused or reverted.",
         &|p| yes(p.device.last_state.as_deref() == Some("failed")),
+    );
+    gauge(
+        "openwrt_mgmt_router_database_restored",
+        "Its last change was cancelled, or kept without a decision, as the database was restored or \
+         replaced.",
+        &|p| {
+            let reason = p.device.last_reason.as_deref();
+            yes(reason.is_some_and(|r| backup::REASONS.contains(&r)))
+        },
     );
     gauge(
         "openwrt_mgmt_router_local_changes",

@@ -191,8 +191,8 @@ leads to has to be a private network.
 
 Under Settings, an admin of an organization can choose where to send messages: a topic of ntfy, a channel in Slack or Discord, or any program that
 takes JSON. There is one when a router is offline for 10 minutes, hot or losing packets, when its memory, storage or
-table of connections is almost full, when its cable to the internet got slower, or when a change or an agent update failed or needs
-a decision, and another one when that is over. If several routers of a site have the same problem, it is one message.
+table of connections is almost full, when its cable to the internet got slower, or when a change or an agent update failed, needs
+a decision or was stopped because the database was restored, and another one when that is over. If several routers of a site have the same problem, it is one message.
 Nobody can tell you like this that the server itself is down.
 
 - The address has to be on the internet and use `https://`. The server connects to it directly, not through a proxy, and refuses private addresses.
@@ -271,11 +271,12 @@ instead: the server cannot tell that from an ordinary restart, and would go on w
 ### After restoring
 
 - **Routers** connect again by themselves and keep their config, also a newer one than the backup knows. "Review changes" says so then, and nothing
-  changes until you apply it. Changes that were planned, waiting or on trial when the backup was made are cancelled. If one was on trial, it stays.
+  changes until you apply it. Changes that were planned or waiting when the backup was made are cancelled. If one was on trial, it stays. The events and
+  the notifications say so. A failover or major upgrade of Postgres looks the same to the server.
 - **Routers added after the backup** keep working too, but the server does not know them. Its log names them ("a router that is not in the database"). Choose
   "Add router", run the `uci` commands shown there on the router, and approve it.
 - **People, API keys, tokens and routers** that you removed after the backup are back, and so is an address for notifications that you changed. Remove them again
-  first. Logins from the week before the backup work again too, also those that were ended. `DELETE FROM session;` ends all of them.
+  first. Everyone has to log in again.
 - **If the log says that `ENCRYPTION_KEY` does not fit**, it was changed after the backup. Set the key from back then as `ENCRYPTION_KEY_OLD`, as when
   [changing it](#configuring-routers). Until then, routers stay as they are, and what is stored is not touched.
 

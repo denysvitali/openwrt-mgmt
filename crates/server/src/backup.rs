@@ -5,12 +5,19 @@
 //! made may be long done, or someone decided against it. So nothing of that goes
 //! on by itself, and a router first has to say what it has before it gets anything.
 
+use crate::events::{self, About};
 use crate::fleet::NOT_HEARD;
 use crate::rekey::SEALED;
 use crate::{App, vault};
+use openwrt_mgmt_proto::portal::EventKind;
 use sqlx::{AssertSqlSafe, PgPool};
+use std::collections::BTreeSet;
 
-const RESTORED: &str = "The database was restored from a backup";
+/// Why the last revision of a router ended. Someone has to look at it, see `alerts.rs`.
+const CANCELLED: &str = "The database was restored or replaced, so this was cancelled";
+const KEPT: &str =
+    "The database was restored or replaced, so this does not go back by itself anymore";
+pub const REASONS: [&str; 2] = [CANCELLED, KEPT];
 /// How many of each kind to try the key on.
 const SAMPLE: i64 = 100;
 /// Where the database is. A restored dump has a new table, and a server that was
@@ -53,24 +60,45 @@ async fn stop_if_restored(
     let mut tx = db.begin().await?;
     if before.is_some() {
         // A router that got one of these meanwhile says so, and then it counts as applied.
-        let open = sqlx::query(
+        let cancelled: Vec<i64> = sqlx::query_scalar(
             "UPDATE revision SET state = 'cancelled', reason = $1
-             WHERE state IN ('planned', 'queued', 'sent')",
+             WHERE state IN ('planned', 'queued', 'sent') RETURNING org_id",
         )
-        .bind(RESTORED)
-        .execute(&mut *tx)
-        .await?
-        .rows_affected();
+        .bind(CANCELLED)
+        .fetch_all(&mut *tx)
+        .await?;
+        let kept: Vec<i64> = sqlx::query_scalar(
+            "UPDATE revision SET reason = $1 FROM rollout WHERE rollout.id = rollout
+             AND state = 'applied' AND (undo_minutes IS NOT NULL OR undone_by IS NOT NULL)
+             RETURNING revision.org_id",
+        )
+        .bind(KEPT)
+        .fetch_all(&mut *tx)
+        .await?;
+        let orgs: BTreeSet<i64> = cancelled.iter().chain(&kept).copied().collect();
+        for org in orgs {
+            let count = |all: &[i64]| all.iter().filter(|o| **o == org).count();
+            let what = format!(
+                "Changes that waited: {} cancelled. Changes on trial: {} kept",
+                count(&cancelled),
+                count(&kept)
+            );
+            let kind = EventKind::DatabaseRestored;
+            events::record(&mut tx, About::Org(org), kind, "", &what).await?;
+        }
         // Without them, nothing goes on or back.
         sqlx::query("DELETE FROM rollout").execute(&mut *tx).await?;
+        // Someone may have ended them since.
+        sqlx::query("DELETE FROM session").execute(&mut *tx).await?;
         sqlx::query("UPDATE device SET applied_revision = $1")
             .bind(NOT_HEARD)
             .execute(&mut *tx)
             .await?;
         tracing::warn!(
-            cancelled = open,
+            cancelled = cancelled.len(),
+            kept = kept.len(),
             "the database was restored from a backup, so routers keep what they have until \
-             someone applies a change"
+             someone applies a change, and everyone has to log in again"
         );
     }
     // There are only digits and spaces in it, and no parameters for this.
@@ -140,6 +168,47 @@ mod tests {
         assert!(start(&db).await);
         assert_eq!(open().await, ("cancelled".into(), 0, NOT_HEARD));
         assert!(!start(&db).await);
+    }
+
+    #[sqlx::test]
+    async fn says_what_it_stopped(db: PgPool) {
+        crate::samples::app_with_router(&db).await;
+        start(&db).await;
+        // The second org has a change on trial, the third one that was kept.
+        sqlx::raw_sql(
+            "INSERT INTO org (id, name) OVERRIDING SYSTEM VALUE VALUES (72, 'b'), (73, 'c');
+             INSERT INTO site (org_id, name) VALUES (72, 'b'), (73, 'c');
+             INSERT INTO device (org_id, site_id, public_key, approved)
+                 SELECT org_id, id, name::bytea, true FROM site WHERE org_id > 71;
+             INSERT INTO rollout (id, org_id, held, undo_minutes)
+                 SELECT org_id, org_id, false, CASE org_id WHEN 72 THEN 15 END FROM device;
+             INSERT INTO revision (org_id, device_id, number, rollout, first, overwrite, config, state)
+                 SELECT org_id, id, 1, org_id, true, false, '',
+                     CASE WHEN org_id > 71 THEN 'applied' ELSE 'queued' END FROM device;
+             INSERT INTO session (sha256, expires_at) VALUES ('x', now() + interval '1 day');
+             COMMENT ON TABLE server_run IS '1 00000001 2'",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        assert!(start(&db).await);
+        let events = "SELECT kind, detail FROM event ORDER BY org_id";
+        let events: Vec<(String, String)> = sqlx::query_as(events).fetch_all(&db).await.unwrap();
+        let said = |cancelled, kept| {
+            (
+                "EVENT_KIND_DATABASE_RESTORED".to_string(),
+                format!(
+                    "Changes that waited: {cancelled} cancelled. Changes on trial: {kept} kept"
+                ),
+            )
+        };
+        assert_eq!(events, [said(1, 0), said(0, 1)]);
+        let reasons = "SELECT reason FROM revision ORDER BY org_id";
+        let reasons: Vec<String> = sqlx::query_scalar(reasons).fetch_all(&db).await.unwrap();
+        assert_eq!(reasons, [CANCELLED, KEPT, ""]);
+        let sessions = "SELECT count(*) FROM session";
+        let sessions: i64 = sqlx::query_scalar(sessions).fetch_one(&db).await.unwrap();
+        assert_eq!(sessions, 0);
     }
 
     #[sqlx::test]

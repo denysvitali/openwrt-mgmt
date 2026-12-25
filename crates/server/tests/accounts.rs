@@ -2534,3 +2534,109 @@ async fn a_window_does_not_hold_up_other_sites(db: PgPool) {
     sqlx::query(done).execute(&db).await.unwrap();
     assert_eq!(save(&ann).await, StatusCode::NO_CONTENT);
 }
+
+/// That is what connecting sites does, which is about several of them.
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn people_with_some_sites_do_not_share_networks(db: PgPool) {
+    use openwrt_mgmt_proto::portal::{DeviceDetail, RestoreRequest};
+    use openwrt_mgmt_proto::settings::DeviceSettings;
+    use openwrt_mgmt_proto::v1::Tailscale;
+
+    let server = Server::start(db.clone(), false).await;
+    let boss = server.log_in_as(BOSS, "1").await.unwrap();
+    let org = server.add_org("Ours").await;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "INSERT INTO site (org_id, name) VALUES ({org}, 'A');
+         INSERT INTO device (org_id, site_id, public_key, approved, hostname, protocol_version)
+             SELECT org_id, id, 'key', true, name, 10 FROM site"
+    )))
+    .execute(&db)
+    .await
+    .unwrap();
+    let (site, device): (i64, i64) = sqlx::query_as("SELECT site_id, id FROM device")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    let limited = SaveMemberRequest {
+        email: "ann@example.com".into(),
+        sites: at(&[(site, Role::Editor)]),
+        ..Default::default()
+    };
+    server
+        .send(Method::PUT, "/api/members", &boss, org, limited)
+        .await;
+    let ann = server.log_in_as("ann@example.com", "2").await.unwrap();
+    let path = format!("/api/devices/{device}");
+    let save = async |who: &str, tailscale: Option<Tailscale>| {
+        let settings = DeviceSettings {
+            tailscale,
+            ..Default::default()
+        };
+        let path = format!("{path}/settings");
+        let saved = server.send(Method::PUT, &path, who, org, settings).await;
+        saved.status()
+    };
+    let (ok, forbidden) = (StatusCode::NO_CONTENT, StatusCode::FORBIDDEN);
+    let alone = Tailscale::default();
+    let offers = Tailscale {
+        advertise_routes: vec!["192.168.1.0/24".into(), "192.168.2.0/24".into()],
+        ..alone.clone()
+    };
+    let accepts = Tailscale {
+        accept_routes: true,
+        ..alone.clone()
+    };
+    // Tailscale itself is theirs.
+    assert_eq!(save(&ann, Some(offers.clone())).await, forbidden);
+    assert_eq!(save(&ann, Some(accepts.clone())).await, forbidden);
+    assert_eq!(save(&ann, Some(alone.clone())).await, ok);
+    assert_eq!(save(&ann, None).await, ok);
+
+    let both = Tailscale {
+        accept_routes: true,
+        ..offers.clone()
+    };
+    assert_eq!(save(&boss, Some(both.clone())).await, ok);
+    for change in [None, Some(alone), Some(offers), Some(accepts)] {
+        assert_eq!(save(&ann, change).await, forbidden);
+    }
+    // What they see can be saved with other changes, in any order.
+    let detail: DeviceDetail = decode(server.send(Method::GET, &path, &ann, org, ()).await).await;
+    let mut seen = detail.settings.unwrap().tailscale.unwrap();
+    seen.hostname = "another".into();
+    seen.advertise_routes.reverse();
+    assert_eq!(save(&ann, Some(seen)).await, ok);
+
+    // Nor do they get there with an older config.
+    let vault = ring::aead::LessSafeKey::new(
+        ring::aead::UnboundKey::new(&ring::aead::CHACHA20_POLY1305, &[0x5a; 32]).unwrap(),
+    );
+    for (number, tailscale) in [(1, Some(both)), (2, None)] {
+        let config = openwrt_mgmt_proto::v1::Apply {
+            tailscale,
+            ..Default::default()
+        };
+        let mut sealed = config.encode_to_vec();
+        let nonce = ring::aead::Nonce::assume_unique_for_key([number; 12]);
+        let place = format!("revision {device} {number}");
+        vault
+            .seal_in_place_append_tag(nonce, ring::aead::Aad::from(place), &mut sealed)
+            .unwrap();
+        let sealed = [vec![number; 12], sealed].concat();
+        let add = "INSERT INTO revision
+             (org_id, device_id, number, rollout, first, overwrite, config, state)
+             VALUES ($1, $2, $3, $3, true, false, $4, 'applied')";
+        let add = sqlx::query(add).bind(org).bind(device);
+        let add = add.bind(i64::from(number)).bind(sealed);
+        add.execute(&db).await.unwrap();
+    }
+    let restore = async |who: &str, number: i64| {
+        let path = format!("{path}/revisions/{number}/restore");
+        let request = RestoreRequest::default();
+        let restored = server.send(Method::POST, &path, who, org, request).await;
+        restored.status()
+    };
+    assert_eq!(restore(&ann, 1).await, forbidden);
+    assert_eq!(restore(&ann, 2).await, ok);
+    assert_eq!(restore(&boss, 1).await, ok);
+}
