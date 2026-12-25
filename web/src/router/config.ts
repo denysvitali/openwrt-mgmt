@@ -56,7 +56,8 @@ const equal = (a: Uint8Array, b: Uint8Array) =>
   a.length > 0 && a.length === b.length && a.every((byte, i) => byte === b[i]);
 
 /** What the server calls the sections it creates. `mgmt` is not one of them. */
-const FROM_SITE = /^mg([bzflrdehianosp]?\d+|w\d+_\w+|t[ziow]|v[zlior]?|vp\d+)$/;
+const FROM_SITE =
+  /^mg([bzflrdehianosp]?\d+|[wky]\d+_\w+|t[ziow]|v[zlior]?|vp\d+)$/;
 
 const isAbout = (edit: Edit, section: Section) =>
   section.name

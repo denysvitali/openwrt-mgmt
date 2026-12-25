@@ -10,7 +10,7 @@ use crate::render::{
     HTTPS_ONLY, HTTPS_PORT, LOOPBACK, UNSET, band_names, band_of, is_off, is_on, is_set,
     lacks_https, original, scalar, texts, values,
 };
-use openwrt_mgmt_proto::settings::{Band, DeviceSettings, SiteSettings};
+use openwrt_mgmt_proto::settings::{Band, DeviceSettings, SiteSettings, Wifi};
 use openwrt_mgmt_proto::v1::{Apply, Https, Report, Section, Tailscale};
 use openwrt_mgmt_proto::{
     STORAGE_FOR_UPDATES, TAILSCALE_IMAGE, TAILSCALE_MEMORY, TAILSCALE_STORAGE, policy,
@@ -225,7 +225,8 @@ impl<'a> Reviewer<'a> {
             if let Some((old, new)) = both.first() {
                 self.compare(old, new);
             }
-            parts.retain(|p| !["macfilter", "maclist"].contains(p));
+            // Others say what is behind these.
+            parts.retain(|p| !["macfilter", "maclist", "nasid"].contains(p));
             let mut parts: Vec<_> = parts.into_iter().map(wifi_option).collect();
             // Some stand for several options.
             let mut said = BTreeSet::new();
@@ -257,6 +258,7 @@ impl<'a> Reviewer<'a> {
                 let mut sections = sections.keys();
                 sections.any(|(_, name)| from_site(name) == Some((kind, wifi.id)))
             };
+            self.password_networks(wifi);
             // Otherwise, the rest says it all.
             if !ours(&self.new, "w") || !ours(&self.old, "w") {
                 continue;
@@ -308,6 +310,73 @@ impl<'a> Reviewer<'a> {
                     "Devices that joined {ssid} with a password that is taken away are disconnected."
                 ));
             }
+        }
+    }
+
+    /// Which passwords of a Wi-Fi lead to another network than before.
+    fn password_networks(&mut self, wifi: &Wifi) {
+        let all = |sections: &Sections<'a>, kind| -> Vec<(&'a str, &'a Section)> {
+            let ours =
+                (sections.iter()).filter(|((_, name), _)| from_site(name) == Some((kind, wifi.id)));
+            ours.map(|((_, name), section)| (*name, *section)).collect()
+        };
+        // By the section of the password. Nothing for that of the Wi-Fi.
+        let of = |sections: &Sections<'a>| -> BTreeMap<&'a str, Option<&'a str>> {
+            let networks = all(sections, "y");
+            let network = |vid: &str| {
+                let mut networks = networks.iter().map(|(_, s)| *s);
+                Some(scalar(
+                    networks.find(|s| scalar(s, "vid") == vid)?,
+                    "network",
+                ))
+            };
+            let passwords = all(sections, "k").into_iter();
+            passwords
+                .map(|(name, s)| (name, network(scalar(s, "vid"))))
+                .collect()
+        };
+        let (old, new) = (of(&self.old), of(&self.new));
+        let mut moved: BTreeMap<Option<&str>, Vec<&str>> = BTreeMap::new();
+        for (section, network) in &new {
+            if old.get(section).copied().flatten() == *network {
+                continue;
+            }
+            let id = section.rsplit('_').next().and_then(|id| id.parse().ok());
+            let known = wifi.passwords.iter().find(|p| Some(p.id) == id);
+            let name = known.map_or("someone", |p| p.name.as_str());
+            moved.entry(*network).or_default().push(name);
+        }
+        for (network, names) in moved {
+            let who = match names.len() {
+                ..=4 => and(&names),
+                n => format!("{n} people or devices"),
+            };
+            let network = match network {
+                Some(network) => self.network_name(network),
+                None => format!("the network of {}", wifi.ssid),
+            };
+            self.say(format!(
+                "Puts devices with the password of {who} for the Wi-Fi {} in {network}",
+                wifi.ssid
+            ));
+        }
+        // See `render::add_passwords`.
+        let digests = |sections| -> BTreeMap<&str, &str> {
+            let networks = all(sections, "w").into_iter();
+            networks
+                .map(|(name, s)| (name, scalar(s, "nasid")))
+                .collect()
+        };
+        let (old, new) = (digests(&self.old), digests(&self.new));
+        if new
+            .iter()
+            .any(|(name, now)| old.get(name).is_some_and(|was| was != now))
+        {
+            self.warn(format!(
+                "Everyone on {} is disconnected for a few seconds, so that all devices end up in \
+                 the right network.",
+                wifi.ssid
+            ));
         }
     }
 
@@ -1275,7 +1344,7 @@ mod tests {
     use crate::{history, render};
     use openwrt_mgmt_proto::settings::{
         Action, BlockedDevice, Edit, Hours, Network, OwnNetwork, Port, Radio, Reservation,
-        Security, Wifi, WifiPassword, WireGuard, WireGuardPeer,
+        Security, WifiPassword, WireGuard, WireGuardPeer,
     };
     use openwrt_mgmt_proto::v1::{
         InstalledPackage, Option as UciOption, Package, RadioChannels, System, TailscaleStatus,
@@ -1457,6 +1526,48 @@ mod tests {
             ]
         );
         assert_eq!(review.warnings.len(), before + 2, "{:?}", review.warnings);
+    }
+
+    #[test]
+    fn says_where_a_password_leads() {
+        let (mut site, router) = (site(), access_point());
+        let device = DeviceSettings {
+            access_point: true,
+            ..Default::default()
+        };
+        site.wifi[0].security = Security::Wpa2.into();
+        let password = |id, name: &str, network| WifiPassword {
+            id,
+            name: name.into(),
+            password: format!("the one of {name}"),
+            network,
+            ..Default::default()
+        };
+        site.wifi[0].passwords = vec![password(1, "Anna", None), password(2, "Ben", None)];
+        let old = wanted(&site, &device, &router, &NEW);
+        let (id, name) = (site.networks[0].id, site.networks[0].name.clone());
+        site.wifi[0].passwords[1].network = Some(id);
+        let review = of(&site, &device, &router, &old);
+        assert_eq!(
+            review.summary,
+            [format!(
+                "Puts devices with the password of Ben for the Wi-Fi Home in {name}"
+            )]
+        );
+        let line = "Everyone on Home is disconnected for a few seconds";
+        assert!(
+            review.warnings.iter().any(|w| w.starts_with(line)),
+            "{:?}",
+            review.warnings
+        );
+
+        let now = wanted(&site, &device, &router, &old);
+        site.wifi[0].passwords[1].network = None;
+        let review = of(&site, &device, &router, &now);
+        assert_eq!(
+            review.summary,
+            ["Puts devices with the password of Ben for the Wi-Fi Home in the network of Home"]
+        );
     }
 
     #[test]
@@ -2199,6 +2310,7 @@ mod tests {
             country: "CH".into(),
             channels: (36..=64).step_by(4).chain((100..=140).step_by(4)).collect(),
             radar: (52..=64).step_by(4).chain((100..=140).step_by(4)).collect(),
+            ..Default::default()
         }];
         let warnings = |router: &Report, channel: &str, disabled| {
             let radio = Radio {

@@ -559,7 +559,11 @@ export function NetworkItems({ detail, ofBlueprint, edit }: ItemsProps) {
           title: "Wi-Fi",
           cell: (n) =>
             settings.wifi
-              .filter((w) => w.network === n.id)
+              .filter(
+                (w) =>
+                  w.network === n.id ||
+                  w.passwords.some((p) => p.network === n.id),
+              )
               .map((w) => w.ssid)
               .join(", "),
         },
@@ -929,21 +933,34 @@ function SiteForm({ id, ...props }: FormProps & { id: bigint }) {
 /** As many as the server takes. */
 const MAX_PASSWORDS = 32;
 
+const networkOptions = (networks: Network[]) => [
+  { value: "0", label: "LAN" },
+  ...networks.map((n) => ({ value: String(n.id), label: n.name })),
+];
+
 /** So that one can be taken away without a new one for everyone else. */
 function OtherPasswords({
-  passwords,
+  wifi,
+  networks,
   onChange,
 }: {
-  passwords: WifiPassword[];
+  wifi: Wifi;
+  networks: Network[];
   onChange: (passwords: WifiPassword[]) => void;
 }) {
+  const { passwords } = wifi;
+  const options = networkOptions(networks);
+  const own = options.find((o) => o.value === String(wifi.network))?.label;
+  const cannot = wifi.fastRoaming || wifi.isolate;
+  const isElsewhere = (p: WifiPassword) =>
+    p.network !== undefined && p.network !== wifi.network;
   const set = (index: number, change: Partial<WifiPassword>) =>
     onChange(passwords.map((p, i) => (i === index ? { ...p, ...change } : p)));
   return (
     <Input.Wrapper
       labelElement="div"
       label="Other passwords"
-      description="One for each person, for example. Taking it away only disconnects those who use it. They need WPA2."
+      description="One for each person, for example. Taking it away only locks out those who use it. They need WPA2."
     >
       <Stack gap="lg" mt="xs">
         {passwords.map((p, i) => (
@@ -980,6 +997,31 @@ function OtherPasswords({
               value={p.mac}
               onChange={(e) => set(i, { mac: e.target.value })}
             />
+            {(networks.length > 0 || p.network !== undefined) && (
+              <NativeSelect
+                label={`Network for ${p.name || "this person"}`}
+                description={
+                  cannot
+                    ? "Another one does not work with fast roaming or separated devices."
+                    : isElsewhere(p) &&
+                      "So far only tested with simulated radios. Join with this password once and see under Clients where the device ends up."
+                }
+                disabled={cannot && !isElsewhere(p)}
+                value={p.network ?? ""}
+                onChange={(e) =>
+                  set(i, {
+                    network:
+                      e.target.value === ""
+                        ? undefined
+                        : Number(e.target.value),
+                  })
+                }
+                data={[
+                  { value: "", label: `That of the Wi-Fi (${own ?? "none"})` },
+                  ...options,
+                ]}
+              />
+            )}
             <Button
               variant="default"
               onClick={() => onChange(passwords.filter((o) => o !== p))}
@@ -1052,7 +1094,8 @@ function WifiForm({ item, ...props }: FormProps & { item: Wifi }) {
       )}
       {(wifi.security === Security.WPA2 || wifi.passwords.length > 0) && (
         <OtherPasswords
-          passwords={wifi.passwords}
+          wifi={wifi}
+          networks={settings.networks}
           onChange={(passwords) => set({ passwords })}
         />
       )}
@@ -1071,13 +1114,7 @@ function WifiForm({ item, ...props }: FormProps & { item: Wifi }) {
         label="Network"
         value={wifi.network}
         onChange={(e) => set({ network: Number(e.target.value) })}
-        data={[
-          { value: "0", label: "LAN" },
-          ...settings.networks.map((n) => ({
-            value: String(n.id),
-            label: n.name,
-          })),
-        ]}
+        data={networkOptions(settings.networks)}
       />
       {wifi.security !== Security.OPEN && (
         <Switch

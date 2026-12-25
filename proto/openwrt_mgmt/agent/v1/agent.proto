@@ -188,6 +188,9 @@ message RadioChannels {
   repeated uint32 channels = 3;
   // Those of them where it has to listen for radar first, for one to ten minutes.
   repeated uint32 radar = 4;
+  // Whether devices on one Wi-Fi can be in different networks, which some drivers do
+  // not know. Since protocol version 11.
+  bool several_networks = 5;
 }
 
 enum Https {
@@ -511,6 +514,8 @@ message Station {
   // Speeds they talk to each other with, in bit/s. 0 if unknown.
   uint64 rx_bitrate = 9;
   uint64 tx_bitrate = 10;
+  // Its own one, if its password leads to another network than the others on this Wi-Fi.
+  string interface = 11;
 }
 
 message Lease {

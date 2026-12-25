@@ -177,6 +177,22 @@ without a new password for all. Each is a `wifi-station` section that lists the 
 - An agent that does not know them gets no config with them, as leaving them out would lock people out.
 - Whoever loses their password counts as someone who did not return, if they were on the first router of a rollout.
 
+**A network for a password:** each can lead to another network of the site, also to the LAN from a Wi-Fi that is not in it. Read in the sources of 25.12.0 to 25.12.7 and tried in the VM:
+
+- The default `wpad` can do it. A `wifi-vlan` for each other network gives the Wi-Fi one more interface, such as `phy0-ap0-mg1`, which `netifd` puts in the bridge of
+  that network. The number that connects it with the passwords is never sent. It starts at 4001, so that a `wifi-vlan` that someone made for all Wi-Fi does not have the same.
+- Everything without a number, such as the main password, stays in the network of the Wi-Fi. If the interface is missing, hostapd turns the device away.
+- **Changes start this Wi-Fi again**, for a few seconds. If only the list changed, hostapd would leave a device where it is as long as its password is good for anything, and
+  `netifd` would leave the interface in its old bridge. So a digest of the list is in `nasid`, which means nothing without fast roaming, and makes hostapd start over. It is
+  hidden like a password, as it would allow to guess them. Without a password for another network, all is as before.
+- **Not with fast roaming:** before 25.12.7, whoever moves to another router ends up in the network of the Wi-Fi. This can change once no router has that anymore.
+- **Not with separated devices:** Linux only separates those on the main interface.
+- **Not on each radio:** some drivers have no such interfaces, such as `ath11k` in Linux and `ath10k` with some firmware, and hostapd would leave the whole Wi-Fi off. The agent reports which can,
+  and a router with another one gets no config until the Wi-Fi is left out there.
+- An agent that does not know this gets no config with it, as its devices would end up in the wrong network. This also counts for rolling versions with protocol version 10.
+- A network cannot be removed while a password leads to it. In a blueprint, a site that left out the network does not get the Wi-Fi either.
+- Real radios have not run this yet. Simulated ones cannot show whether a driver encrypts and forwards for these interfaces as it should, also with hardware offloading.
+
 ### Changing a router's own config
 
 Everything else a router has is changed by an admin, one router at a time. `DeviceSettings.edits` names a section and only the options

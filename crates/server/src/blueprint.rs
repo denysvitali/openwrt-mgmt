@@ -26,7 +26,9 @@ use openwrt_mgmt_proto::portal::{
     AddBlueprintRequest, Blueprint, BlueprintDetail, BlueprintSite, CopySettingsRequest, EventKind,
     FollowRequest, Inherited, JoinBlueprintRequest, Preview, SaveSiteRequest, SiteDetail,
 };
-use openwrt_mgmt_proto::settings::{BlueprintLinks, Network, Security, SiteSettings, Wifi};
+use openwrt_mgmt_proto::settings::{
+    BlueprintLinks, Network, Security, SiteSettings, Wifi, WifiPassword,
+};
 use openwrt_mgmt_proto::v1::Report;
 use sqlx::PgConnection;
 use std::collections::{BTreeSet, HashMap};
@@ -166,16 +168,19 @@ fn follow(
         .collect();
     for now in &new.wifi {
         let network = site_network(site, links, now.network);
+        let passwords = site_passwords(now, |n| site_network(site, links, n));
         if let Some(id) = links.get(&now.id) {
             let mine = site.wifi.iter_mut().find(|w| w.id == *id);
             let was = old.wifi.iter().find(|w| w.id == now.id);
             if let (Some(mine), Some(was)) = (mine, was) {
+                // Where the site had it then.
+                let had = |n| match n {
+                    0 => 0,
+                    n => before.get(&n).copied().unwrap_or(u32::MAX),
+                };
                 let was = Wifi {
-                    // Where the site had it then.
-                    network: match was.network {
-                        0 => 0,
-                        n => before.get(&n).copied().unwrap_or(u32::MAX),
-                    },
+                    network: had(was.network),
+                    passwords: site_passwords(was, |n| Some(had(n))).unwrap_or_default(),
                     ..was.clone()
                 };
                 if network.is_none() && mine.network == was.network {
@@ -184,8 +189,15 @@ fn follow(
                         mine.ssid
                     ));
                 }
+                if passwords.is_none() && mine.passwords == was.passwords {
+                    return Err(format!(
+                        "A password of {} is for a network that this site left out",
+                        mine.ssid
+                    ));
+                }
                 let now = Wifi {
                     network: network.unwrap_or(mine.network),
+                    passwords: passwords.unwrap_or_else(|| mine.passwords.clone()),
                     ..now.clone()
                 };
                 let password = mine.password.clone();
@@ -203,10 +215,13 @@ fn follow(
             Some(same) => same.id,
             None => {
                 let id = next_id(site);
-                if let Some(network) = network.filter(|_| !own.contains(&now.ssid)) {
+                if let (Some(network), Some(passwords)) = (network, passwords)
+                    && !own.contains(&now.ssid)
+                {
                     site.wifi.push(Wifi {
                         id,
                         network,
+                        passwords,
                         ..now.clone()
                     });
                 }
@@ -241,11 +256,12 @@ fn take(
     }
     for now in &blueprint.wifi {
         let Some(id) = chosen(&now.id) else { continue };
-        let network = site_network(site, links, now.network);
+        let left_out = || format!("{} needs a network that this site left out", now.ssid);
+        let network = |n| site_network(site, links, n);
         let now = Wifi {
             id,
-            network: network
-                .ok_or_else(|| format!("{} needs a network that this site left out", now.ssid))?,
+            network: network(now.network).ok_or_else(left_out)?,
+            passwords: site_passwords(now, network).ok_or_else(left_out)?,
             ..now.clone()
         };
         match site.wifi.iter_mut().find(|w| w.id == id) {
@@ -277,8 +293,10 @@ fn compare(site: &SiteSettings, links: &Links, blueprint: &SiteSettings) -> Vec<
         let id = links.get(&now.id);
         let mine = site.wifi.iter().find(|w| Some(&w.id) == id);
         let changed = mine.map(|mine| {
+            let network = |n| site_network(site, links, n).unwrap_or(u32::MAX);
             let now = Wifi {
-                network: site_network(site, links, now.network).unwrap_or(u32::MAX),
+                network: network(now.network),
+                passwords: site_passwords(now, |n| Some(network(n))).unwrap_or_default(),
                 ..now.clone()
             };
             let mut changed = changed_wifi(mine, &now);
@@ -300,6 +318,21 @@ fn site_network(site: &SiteSettings, links: &Links, network: u32) -> Option<u32>
     }
     let id = links.get(&network).copied();
     id.filter(|id| site.networks.iter().any(|n| n.id == *id))
+}
+
+/// The other passwords of a Wi-Fi from elsewhere, for the networks that the site has in place
+/// of theirs. `None` if it left out one of them, as they must not lead to another one.
+fn site_passwords(wifi: &Wifi, network: impl Fn(u32) -> Option<u32>) -> Option<Vec<WifiPassword>> {
+    let own = |password: &WifiPassword| {
+        Some(WifiPassword {
+            network: match password.network {
+                None => None,
+                Some(id) => Some(network(id)?),
+            },
+            ..password.clone()
+        })
+    };
+    wifi.passwords.iter().map(own).collect()
 }
 
 /// Everything has its id already, so there is nothing newer to compare with.
@@ -1023,6 +1056,72 @@ mod tests {
         new.wifi[0].network = 1;
         let refused = follow(&mut site, &mut links, &shared(), &new, &mut taken);
         assert!(refused.unwrap_err().contains("Home moves to a network"));
+    }
+
+    #[test]
+    fn passwords_lead_to_the_networks_of_the_site() {
+        let (none, mut taken) = (SiteSettings::default(), Taken::default());
+        let mut site = SiteSettings {
+            last_id: 9,
+            ..Default::default()
+        };
+        let mut links = Links::new();
+        let mut old = shared();
+        let password = |id, network| WifiPassword {
+            id,
+            name: format!("Person {id}"),
+            password: format!("one of person {id}"),
+            network,
+            ..Default::default()
+        };
+        old.wifi[0].passwords = vec![
+            password(4, None),
+            password(5, Some(0)),
+            password(6, Some(1)),
+        ];
+        follow(&mut site, &mut links, &none, &old, &mut taken).unwrap();
+        let networks = |site: &SiteSettings| -> Vec<_> {
+            site.wifi[0].passwords.iter().map(|p| p.network).collect()
+        };
+        assert_eq!(networks(&site), [None, Some(0), Some(10)]);
+        let is_same = |site: &SiteSettings, links: &Links, blueprint: &SiteSettings| {
+            let all = compare(site, links, blueprint);
+            all.iter().all(|i| i.id != 0 && i.changed.is_empty())
+        };
+        assert!(is_same(&site, &links, &old));
+
+        let mut new = old.clone();
+        new.wifi[0].passwords[0].network = Some(1);
+        follow(&mut site, &mut links, &old, &new, &mut taken).unwrap();
+        assert_eq!(networks(&site), [Some(10), Some(0), Some(10)]);
+        assert!(is_same(&site, &links, &new));
+
+        // A site without that network does not get them for another one.
+        site.networks.clear();
+        site.wifi.truncate(1);
+        site.wifi[0].passwords = vec![password(5, Some(0))];
+        let kept = site.wifi[0].clone();
+        let mut newer = new.clone();
+        newer.wifi[0].passwords[1].network = None;
+        follow(&mut site, &mut links, &new, &newer, &mut taken).unwrap();
+        assert_eq!(site.wifi[0], kept);
+        let refused = take(&mut site.clone(), &links, &newer, &[2], &mut taken);
+        assert!(refused.unwrap_err().contains("left out"));
+        let mut plain = newer.clone();
+        plain.wifi[0].passwords = vec![password(5, Some(0))];
+        let refused = follow(&mut site, &mut links, &plain, &newer, &mut taken);
+        assert!(refused.unwrap_err().contains("A password of Home"));
+
+        site.wifi.clear();
+        follow(
+            &mut site,
+            &mut Links::from([(1, 10)]),
+            &none,
+            &newer,
+            &mut taken,
+        )
+        .unwrap();
+        assert!(site.wifi.is_empty());
     }
 
     #[test]

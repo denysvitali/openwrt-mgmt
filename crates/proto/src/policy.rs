@@ -7,7 +7,8 @@ use std::collections::BTreeSet;
 use std::net::IpAddr;
 
 /// The server may set these, but routers never report their values.
-const SECRETS: &[&str] = &["key", "password"];
+/// `nasid` is made of the passwords of a Wi-Fi.
+const SECRETS: &[&str] = &["key", "password", "nasid"];
 
 /// Package, section type, options.
 const ALLOWED: &[(&str, &str, &[&str])] = &[
@@ -305,10 +306,17 @@ const ALLOWED: &[(&str, &str, &[&str])] = &[
             "bss_transition",
             "macfilter",
             "maclist",
+            "nasid",
         ],
     ),
     // Another password for the Wi-Fi in `iface`.
-    ("wireless", WIFI_PASSWORD, &["iface", "mac", "key"]),
+    ("wireless", WIFI_PASSWORD, &["iface", "mac", "key", "vid"]),
+    // The network for those with the same `vid`.
+    (
+        "wireless",
+        WIFI_NETWORK,
+        &["iface", "name", "vid", "network"],
+    ),
 ];
 
 pub const WIFI_PASSWORD: &str = "wifi-station";
@@ -316,6 +324,37 @@ pub const WIFI_PASSWORD: &str = "wifi-station";
 const PASSWORD_NEEDS: [&str; 3] = ["iface", "mac", "key"];
 /// Agents since this version of the protocol know such passwords.
 pub const PASSWORDS: u32 = 10;
+
+pub const WIFI_NETWORK: &str = "wifi-vlan";
+const NETWORK_NEEDS: [&str; 4] = ["iface", "name", "vid", "network"];
+/// Agents since this version of the protocol know a network for some of the passwords.
+/// With others, devices would end up in the wrong one.
+pub const PASSWORD_NETWORKS: u32 = 11;
+
+pub fn has_password_networks(packages: &[Package]) -> bool {
+    let mut sections = packages.iter().flat_map(|p| &p.sections);
+    sections.any(|s| {
+        let has_one = s.r#type == WIFI_PASSWORD && s.options.iter().any(|o| o.name == "vid");
+        !s.remove && (has_one || s.r#type == WIFI_NETWORK)
+    })
+}
+
+/// They end up in files of hostapd with spaces between the columns, in names of
+/// interfaces, and in what decides about the network of a device.
+fn is_valid_for_wifi(option: &str, value: &str) -> bool {
+    let is_short = |max| (1..=max).contains(&value.len());
+    match option {
+        "vid" => {
+            value.bytes().all(|b| b.is_ascii_digit())
+                && value.parse().is_ok_and(|v: u16| (1..=4094).contains(&v))
+        }
+        // Linux only takes 15 characters, with the name of the Wi-Fi's own interface.
+        "name" => is_short(4) && value.bytes().all(|b| b.is_ascii_alphanumeric()),
+        "nasid" => is_short(48) && value.bytes().all(|b| b.is_ascii_hexdigit()),
+        "network" => is_section_name(value),
+        _ => true,
+    }
+}
 
 pub fn has_passwords(packages: &[Package]) -> bool {
     let mut sections = packages.iter().flat_map(|p| &p.sections);
@@ -567,6 +606,7 @@ pub fn check(apply: &Apply) -> Result<(), String> {
             let needs: &[&str] = match kind.as_str() {
                 "queue" => &QUEUE_NEEDS,
                 WIFI_PASSWORD => &PASSWORD_NEEDS,
+                WIFI_NETWORK => &NETWORK_NEEDS,
                 _ => &[],
             };
             let has = |option: &str| match kind.as_str() {
@@ -604,6 +644,8 @@ pub fn check(apply: &Apply) -> Result<(), String> {
                 let is_valid = match kind.as_str() {
                     "queue" => is_valid_queue,
                     WIREGUARD_PEER => is_valid_peer,
+                    WIFI_PASSWORD | WIFI_NETWORK => is_valid_for_wifi,
+                    "wifi-iface" if option.name == "nasid" => is_valid_for_wifi,
                     _ => continue,
                 };
                 if !values.iter().all(|v| is_valid(&option.name, v)) {
@@ -718,6 +760,55 @@ mod tests {
         }
         assert_eq!(check(&apply), Ok(()));
         assert!(has_passwords(&apply.packages));
+    }
+
+    #[test]
+    fn a_network_for_a_password_is_for_one_wifi() {
+        let with = |option: &str, value: &str| {
+            let mut apply = apply("wireless", WIFI_NETWORK, "mgy1_2", option, value);
+            let options = &mut apply.packages[0].sections[0].options;
+            for (name, value) in [
+                ("iface", "mgw1_radio0"),
+                ("name", "mg1"),
+                ("vid", "4001"),
+                ("network", "mg2"),
+            ] {
+                if name != option {
+                    options.push(Option {
+                        name: name.into(),
+                        value: Some(Value::Scalar(value.into())),
+                        ..Default::default()
+                    });
+                }
+            }
+            apply
+        };
+        let good = with("vid", "4094");
+        assert_eq!(check(&good), Ok(()));
+        assert!(has_password_networks(&good.packages) && !has_passwords(&good.packages));
+        for (option, value) in [
+            ("vid", "0"),
+            ("vid", "4095"),
+            ("vid", "+1"),
+            ("vid", "1 2"),
+            ("vid", "*"),
+            ("name", "mg1 br-lan"),
+            ("name", "../x"),
+            ("name", "muchtoolong"),
+            ("network", "lan wan"),
+            ("vlan_bridge", "br-lan"),
+        ] {
+            assert!(check(&with(option, value)).is_err(), "{option} {value}");
+        }
+        for missing in 0..NETWORK_NEEDS.len() {
+            let mut short = good.clone();
+            short.packages[0].sections[0].options.remove(missing);
+            assert!(check(&short).unwrap_err().contains("is missing"));
+        }
+        let password = |vid| apply("wireless", WIFI_PASSWORD, "mgk1_1", "vid", vid);
+        assert!(has_password_networks(&password("1").packages));
+        assert!(check(&apply("wireless", "wifi-iface", "x", "nasid", "a1")).is_ok());
+        assert!(check(&apply("wireless", "wifi-iface", "x", "nasid", "a b")).is_err());
     }
 
     #[test]

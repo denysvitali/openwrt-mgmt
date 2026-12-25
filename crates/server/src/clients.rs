@@ -169,10 +169,10 @@ impl Seen<'_> {
     }
 
     pub fn is_wifi(&self, port: &str) -> bool {
-        self.report
-            .access_points
-            .iter()
-            .any(|a| a.interface == port)
+        // Those of passwords for another network come after a dash.
+        (self.report.access_points.iter()).any(|a| {
+            (port.strip_prefix(&a.interface)).is_some_and(|n| n.is_empty() || n.starts_with('-'))
+        })
     }
 }
 
@@ -244,7 +244,11 @@ fn join(
                     download_bitrate: station.tx_bitrate,
                     upload_bitrate: station.rx_bitrate,
                 });
-                found.is_in(router.network_at(settings, &ap.interface));
+                let interface = match station.interface.as_str() {
+                    "" => &ap.interface,
+                    interface => interface,
+                };
+                found.is_in(router.network_at(settings, interface));
             }
         }
         for lease in &router.report.leases {
@@ -373,6 +377,45 @@ mod tests {
     }
 
     #[test]
+    fn a_password_for_another_network_counts() {
+        let mut ap = wifi("phy1-ap0", 10, 30);
+        ap.stations[0].interface = "phy1-ap0-mg1".into();
+        let bridge = |name: &str, port| NetworkDevice {
+            name: name.into(),
+            ..bridge(2, &[port])
+        };
+        let report = Report {
+            interfaces: vec![
+                interface("lan", "br-lan", "10.1.30.2/24", "10.1.30.1"),
+                interface("mg4", "br-mg4", "", ""),
+            ],
+            devices: vec![
+                bridge("br-lan", "phy1-ap0"),
+                bridge("br-mg4", "phy1-ap0-mg1"),
+            ],
+            access_points: vec![ap],
+            ..access_point()
+        };
+        let plain = DeviceSettings::default();
+        let router = Seen {
+            id: 5,
+            own: Own::new(&plain, &report),
+            report: report.clone(),
+            access_point: true,
+        };
+        let settings = SiteSettings {
+            networks: vec![openwrt_mgmt_proto::settings::Network {
+                id: 4,
+                name: "Cameras".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let found = join(3, &settings, &[router], Vec::new());
+        assert_eq!((found.len(), &*found[0].network), (1, "Cameras"));
+    }
+
+    #[test]
     fn puts_together_what_routers_know() {
         const GATEWAY: u8 = 1;
         const AP: u8 = 2;
@@ -423,7 +466,7 @@ mod tests {
                 neighbor(LAPTOP, "", "", "eth1"),
                 neighbor(TV, "", "", "eth0"),
                 // It was on this Wi-Fi a minute ago.
-                neighbor(TABLET, "", "", "phy1-ap0"),
+                neighbor(TABLET, "", "", "phy1-ap0-mg1"),
                 // Nobody knows anything else about this one.
                 neighbor(97, "", "", "eth1"),
             ],

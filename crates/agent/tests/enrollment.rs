@@ -15,7 +15,7 @@ use openwrt_mgmt_proto::portal::{
     SaveWebhookRequest, Series, SiteDetail, Traffic, Webhook,
 };
 use openwrt_mgmt_proto::settings::{
-    Action, Band, BlockedDevice, DeviceSettings, Edit, Hours, OwnNetwork, Radio, Security,
+    Action, Band, BlockedDevice, DeviceSettings, Edit, Hours, Network, OwnNetwork, Radio, Security,
     SiteSettings, WebhookFormat, Wifi, WifiPassword,
 };
 use openwrt_mgmt_proto::v1::{
@@ -1000,7 +1000,7 @@ async fn old_agents_do_not_pause_for_good(db: PgPool) {
 
 #[sqlx::test(migrator = "MIGRATOR")]
 async fn one_wifi_has_several_passwords(db: PgPool) {
-    let (server, ca) = setup(db).await;
+    let (server, ca) = setup(db.clone()).await;
     let (agent, id) = server.enroll(router_dir(&ca, WIRELESS)).await;
     server.save_wifi("Home", "first password").await;
     server
@@ -1029,11 +1029,54 @@ async fn one_wifi_has_several_passwords(db: PgPool) {
         .await;
     assert!(server.preview().await.changes.is_empty());
 
+    // Hers leads to another network now, which older agents would get wrong.
+    server
+        .change_site(|s| {
+            s.networks = vec![Network {
+                name: "Cameras".into(),
+                vlan: 30,
+                address: "10.0.30.1/24".into(),
+                ..Default::default()
+            }];
+        })
+        .await;
+    server
+        .change_site(|s| s.wifi[0].passwords[0].network = Some(s.networks[0].id))
+        .await;
+    let change = |to: i32| {
+        let query = format!("UPDATE device SET protocol_version = {to}");
+        sqlx::query(sqlx::AssertSqlSafe(query)).execute(&db)
+    };
+    change(10).await.unwrap();
+    let blocked = server.wait_for_config(id, ConfigState::Blocked).await;
+    let problem = blocked.config_message;
+    assert!(
+        problem.contains("networks for single passwords"),
+        "{problem}"
+    );
+    change(11).await.unwrap();
+    server.wait_for_config(id, ConfigState::Changed).await;
+    // Nobody can guess a password with it.
+    let changes = server.preview().await.changes;
+    let mut lines = changes[0].diff.iter().map(|line| &line.text);
+    let digest = lines.find(|line| line.contains(".nasid=")).unwrap();
+    assert!(digest.ends_with("'(hidden)'"), "{digest}");
+    server.apply(false).await;
+    server.wait_for_config(id, ConfigState::Unspecified).await;
+    let wireless = agent.config("wireless");
+    assert!(wireless.contains("config wifi-vlan 'mgy"), "{wireless}");
+    assert_eq!(wireless.matches("option vid '4001'").count(), 2);
+
     server.change_wifi(|w| w.passwords.clear()).await;
     server.wait_for_config(id, ConfigState::Changed).await;
     server.apply(false).await;
     server.wait_for_config(id, ConfigState::Unspecified).await;
-    assert!(!agent.config("wireless").contains("wifi-station"));
+    let wireless = agent.config("wireless");
+    assert!(
+        !["wifi-station", "wifi-vlan", "nasid"]
+            .iter()
+            .any(|o| wireless.contains(o))
+    );
 }
 
 const FIREWALL: &str = "config defaults\n\toption input 'REJECT'\n\nconfig rule\n\toption name 'Allow-Ping'\n\toption src 'wan'\n\toption target 'ACCEPT'\n\toption extra 'x'\n";

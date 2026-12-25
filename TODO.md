@@ -15,7 +15,7 @@ What would make people choose this, in the order to build it.
 
 ## Wi-Fi
 
-- [ ] **A network for each password** (L, agent). Several passwords on one Wi-Fi are there, but all lead to the same network. Try them on real hardware first, so far only simulated radios have them.
+- [ ] **Try passwords on real radios** (S). Several on one Wi-Fi, and those that lead to another network, have only run on simulated ones. Best on one from MediaTek and one from Qualcomm, whose drivers differ most.
 
 ## The portal
 

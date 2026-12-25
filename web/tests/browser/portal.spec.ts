@@ -1,4 +1,6 @@
+import { create } from "@bufbuild/protobuf";
 import { Role } from "../../gen/openwrt_mgmt/portal/v1/portal_pb";
+import { NetworkSchema } from "../../gen/openwrt_mgmt/settings/v1/settings_pb";
 import { expect, test } from "./fixture";
 
 const PAGES = [
@@ -271,6 +273,9 @@ test("a device is paused at night", async ({ page, server }) => {
 });
 
 test("a person gets a password of their own", async ({ page, server }) => {
+  server.settings.networks = [
+    create(NetworkSchema, { id: 7, name: "Cameras", vlan: 30 }),
+  ];
   await page.goto("/#sites/1/wifi");
   await page.getByRole("button", { name: "Add Wi-Fi" }).first().click();
   const dialog = page.getByRole("dialog");
@@ -284,10 +289,16 @@ test("a person gets a password of their own", async ({ page, server }) => {
   await dialog
     .getByRole("textbox", { name: "Password of Anna" })
     .fill("battery staple");
+  const network = dialog.getByLabel("Network for Anna");
+  await expect(network.locator("option:checked")).toHaveText(
+    "That of the Wi-Fi (LAN)",
+  );
+  await network.selectOption("Cameras");
+  await expect(dialog.getByText("simulated radios")).toBeVisible();
   await dialog.getByRole("button", { name: "Save" }).click();
   await expect(dialog).toHaveCount(0);
   expect(server.settings.wifi[0]?.passwords).toMatchObject([
-    { name: "Anna", password: "battery staple", mac: "" },
+    { name: "Anna", password: "battery staple", mac: "", network: 7 },
   ]);
   await expect(page.getByText("2 passwords").first()).toBeVisible();
 });

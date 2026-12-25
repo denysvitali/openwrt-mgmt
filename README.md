@@ -151,6 +151,11 @@ Its own Wi-Fi and fixed addresses are replaced in one step once you apply it. It
 To keep a device off the Wi-Fi of a site, or only from the internet, find it under "Clients" and choose "Pause or block". A pause can also be for certain times, by the clock of the router. Like any change, this counts once you apply it. It goes by the MAC address,
 which phones can change, so it is no protection: for that, change the password. "Disconnect" only takes a device off for a moment.
 
+A Wi-Fi with WPA2 can have more passwords, for example one for each person. Each can lead to another network of the site, so that cameras and phones share one Wi-Fi
+but not a network. That needs a radio whose driver supports it, and does not work together with fast roaming or separated devices. So far it was only tested with
+simulated radios: join with each password once, and see under "Clients" where the device ends up. Use OpenWrt 25.12.7 or newer, as before that, what is sent to all devices
+of such a network, such as IPv6 announcements, can stop reaching some of them after a day.
+
 "Copy from a site" on the page of a site adds the Wi-Fi, networks and country of another one, with the passwords. What a site has already stays as it is.
 A blueprint, on the page "Sites", does the same and goes on: its sites follow every change, except for what you change or leave out in one of them.
 "Review changes" on its page is about all routers of all these sites. Each network gets a subnet of its own in each site, so that sites can be connected.

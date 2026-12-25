@@ -8,8 +8,8 @@ use openwrt_mgmt_proto::settings::{
 };
 use openwrt_mgmt_proto::v1::{
     Apply, DisconnectClient, FailureKind, FindFirmware, FirmwareStep, Https, InstallFirmware,
-    Option as UciOption, Package, Report, Section, StringList, Tailscale, TailscaleStatus,
-    UpgradeStep, option::Value, server_message::Body,
+    Option as UciOption, Package, RadioChannels, Report, Section, StringList, Tailscale,
+    TailscaleStatus, UpgradeStep, option::Value, server_message::Body,
 };
 use openwrt_mgmt_server::render;
 use std::collections::HashMap;
@@ -1035,6 +1035,7 @@ fn measures_wifi() {
     needs_little_memory(&mut vm);
     keeps_a_device_off_the_wifi(&mut vm, &server, &report);
     takes_a_password_from_one_person(&mut vm, &server, &report);
+    puts_a_password_in_another_network(&mut vm, &server, &report);
 }
 
 /// What the real server makes of a Wi-Fi with several passwords, on the first radio. The
@@ -1099,6 +1100,128 @@ fn takes_a_password_from_one_person(vm: &mut Vm, server: &FakeServer, report: &R
     vm.ok(&format!("! {joined}"));
     join(vm, "the one of all");
     vm.eventually(&joined);
+}
+
+/// A client and a device on the LAN, each with a network stack of its own, or the router would
+/// answer itself.
+fn puts_a_password_in_another_network(vm: &mut Vm, server: &FakeServer, report: &Report) {
+    let can = |c: &RadioChannels| c.radio == "radio0" && c.several_networks;
+    assert!(report.radio_channels.iter().any(can));
+    let mut router = report.clone();
+    router.radios.retain(|r| r.name == "radio0");
+    let cameras = Network {
+        name: "Cameras".into(),
+        vlan: 30,
+        address: "10.0.30.1/24".into(),
+        ..Default::default()
+    };
+    let site = SiteSettings {
+        networks: vec![cameras],
+        ..Default::default()
+    };
+    let site = render::check_site(site, &Default::default()).unwrap();
+    let cameras = site.networks[0].id;
+    let password = |name: &str, network| WifiPassword {
+        name: name.into(),
+        password: format!("the one of {name}"),
+        network,
+        ..Default::default()
+    };
+    let mut new = site.clone();
+    new.wifi = vec![Wifi {
+        ssid: "Split".into(),
+        security: Security::Wpa2.into(),
+        password: "the one of all".into(),
+        bands: vec![Band::Band2g.into()],
+        passwords: vec![password("Anna", None), password("Camera", Some(cameras))],
+        ..Default::default()
+    }];
+    let mut site = render::check_site(new, &site).unwrap();
+    let apply = |revision, site: &SiteSettings| Apply {
+        revision,
+        packages: render::render(site, &Default::default(), &router, &[], 1).unwrap(),
+        ..Default::default()
+    };
+    server.desire(apply(5, &site), true);
+    server.wait_for(APPLY, |s| s.applied_revision == 5);
+    let split = |r: &Report| r.access_points.iter().find(|a| a.ssid == "Split").cloned();
+    let ap = split(&server.wait_for_report(APPLY, |r| split(r).is_some())).unwrap();
+    let main = ap.interface;
+    let other = format!("{main}-mg1");
+    let members = "ls /sys/class/net/*/brif/";
+    vm.eventually(&format!(
+        "ls /sys/class/net/br-mg{cameras}/brif | grep -x {other}"
+    ));
+    vm.ok(&format!("ls /sys/class/net/br-lan/brif | grep -x {main}"));
+
+    vm.eventually("apk add ip-full kmod-veth");
+    vm.ok("ip netns add tv && ip link add tv0 type veth peer name tv1");
+    vm.ok("ip link set tv1 netns tv && ip link set tv0 master br-lan up");
+    vm.ok("ip -n tv addr add 192.168.1.50/24 dev tv1 && ip -n tv link set tv1 up");
+    vm.ok("ip -n tv route add default via 192.168.1.1");
+    vm.ok("uci set wireless.radio2.disabled=1 && uci commit wireless && wifi down radio2");
+    vm.ok("ip netns add phone");
+    vm.eventually("iw phy phy2 set netns name phone");
+    vm.ok("ip netns exec phone iw phy phy2 interface add phone type managed");
+    let script = "[ \"$1\" = bound ] && ip addr add $ip/24 dev phone \
+                  && ip route add default via $router\n";
+    vm.download("/tmp/lease", format!("#!/bin/sh\n{script}").into_bytes());
+    vm.ok("chmod +x /tmp/lease");
+    let inside = |command: &str| format!("ip netns exec phone {command}");
+    let join = |vm: &mut Vm, password: &str| {
+        let network = format!("network={{\nssid=\"Split\"\npsk=\"{password}\"\n}}\n");
+        vm.download("/tmp/phone.conf", network.into_bytes());
+        vm.run("kill $(cat /tmp/phone.pid)");
+        vm.eventually("! ls /tmp/phone.pid");
+        vm.ok("ip -n phone addr flush dev phone");
+        vm.ok(&inside(
+            "wpa_supplicant -B -P /tmp/phone.pid -i phone -c /tmp/phone.conf",
+        ));
+    };
+    let is_on =
+        |interface: &str| format!("iw dev {interface} station dump | grep 'authorized:.*yes'");
+    // Only to find out that it does not answer.
+    let reach = |address: &str| inside(&format!("ping -c 3 -w 10 {address}"));
+    let address = inside("ip addr show phone");
+    let lease = inside("udhcpc -i phone -n -q -s /tmp/lease");
+
+    join(vm, "the one of Camera");
+    vm.eventually(&is_on(&other));
+    vm.eventually(&format!("{lease}; {address} | grep 10.0.30."));
+    vm.ok(&reach("10.0.2.2"));
+    for lan in ["192.168.1.1", "192.168.1.50"] {
+        vm.ok(&format!("! {}", reach(lan)));
+    }
+    // Also not without the router in between.
+    vm.ok(&inside("ip addr add 192.168.1.77/24 dev phone"));
+    vm.ok(&format!("! {}", reach("192.168.1.50")));
+    // The portal knows that it is on this Wi-Fi, and where.
+    let report = server.wait_for_report(APPLY, |r| {
+        split(r).is_some_and(|a| a.stations.iter().any(|s| s.interface == other))
+    });
+    assert_eq!(split(&report).unwrap().stations.len(), 1);
+
+    // The others are where they were.
+    join(vm, "the one of Anna");
+    vm.eventually(&is_on(&main));
+    vm.ok(&inside("ip addr add 192.168.1.77/24 dev phone"));
+    vm.eventually(&reach("192.168.1.50"));
+    // Until that changes, without anyone joining again.
+    site.wifi[0].passwords[0].network = Some(cameras);
+    server.desire(apply(6, &site), true);
+    server.wait_for(APPLY, |s| s.applied_revision == 6);
+    vm.eventually(&is_on(&other));
+    vm.ok(&format!("! {}", is_on(&main)));
+    vm.ok(&format!("! {}", reach("192.168.1.50")));
+
+    // And back.
+    site.wifi[0].passwords[0].network = None;
+    site.wifi[0].passwords.pop();
+    server.desire(apply(7, &site), true);
+    server.wait_for(APPLY, |s| s.applied_revision == 7);
+    vm.eventually(&is_on(&main));
+    vm.eventually(&reach("192.168.1.50"));
+    vm.ok(&format!("! {members} | grep {other}"));
 }
 
 fn keeps_a_device_off_the_wifi(vm: &mut Vm, server: &FakeServer, report: &Report) {

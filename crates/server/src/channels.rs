@@ -139,6 +139,7 @@ mod tests {
                 country: country.into(),
                 channels: (36..=64).step_by(4).chain((100..=140).step_by(4)).collect(),
                 radar: (52..=64).step_by(4).chain((100..=140).step_by(4)).collect(),
+                ..Default::default()
             }],
             ..Default::default()
         }

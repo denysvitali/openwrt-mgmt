@@ -188,7 +188,8 @@ fn leases(text: &str) -> Vec<Lease> {
 }
 
 fn access_points() -> Vec<AccessPoint> {
-    let mut found = parse_interfaces(&run("iw", &["dev"]));
+    let text = run("iw", &["dev"]);
+    let mut found = parse_interfaces(&text);
     let mut left = MAX_ENTRIES;
     // Networks on the same radio share its channel.
     let mut surveys: BTreeMap<(u32, u32), Option<Survey>> = BTreeMap::new();
@@ -200,11 +201,29 @@ fn access_points() -> Vec<AccessPoint> {
                 parse_survey(&text, ap.frequency_mhz)
             });
         ap.survey = *survey;
-        ap.stations = parse_stations(&run("iw", &["dev", &ap.interface, "station", "dump"]));
+        ap.stations = stations(&ap.interface);
+        // Those with a password for another network have an interface of their own.
+        for interface in vlans_of(&text, &ap.interface) {
+            ap.stations
+                .extend(stations(interface).into_iter().map(|s| Station {
+                    interface: interface.into(),
+                    ..s
+                }));
+        }
         ap.stations.truncate(left);
         left -= ap.stations.len();
     }
     found
+}
+
+fn stations(interface: &str) -> Vec<Station> {
+    parse_stations(&run("iw", &["dev", interface, "station", "dump"]))
+}
+
+/// Such as phy0-ap0-mg1 for phy0-ap0. Those of repeaters have a dot instead.
+fn vlans_of<'a>(text: &'a str, ap: &str) -> impl Iterator<Item = &'a str> {
+    let names = (text.lines()).filter_map(|l| l.trim().strip_prefix("Interface "));
+    names.filter(move |name| name.strip_prefix(ap).is_some_and(|n| n.starts_with('-')))
 }
 
 /// Takes a device off the Wi-Fi. Without a ban, so it may come back at once.
@@ -460,8 +479,17 @@ mod tests {
                 tx_failed: 2,
                 rx_bitrate: 6_000_000,
                 tx_bitrate: 866_700_000,
+                interface: String::new(),
             }]
         );
+    }
+
+    #[test]
+    fn finds_the_interfaces_of_other_passwords() {
+        let text = "phy#0\n\tInterface phy0-ap1-mg2\n\t\ttype AP/VLAN\n\tInterface phy0-ap1-mg1\n\t\ttype AP/VLAN\n\tInterface phy0-ap1.sta1\n\t\ttype AP/VLAN\n\tInterface phy0-ap1\n\t\tssid A\n\t\ttype AP\n\tInterface phy0-ap10-mg1\n\t\ttype AP/VLAN\n";
+        assert_eq!(parse_interfaces(text).len(), 1);
+        let found: Vec<_> = vlans_of(text, "phy0-ap1").collect();
+        assert_eq!(found, ["phy0-ap1-mg2", "phy0-ap1-mg1"]);
     }
 
     #[test]

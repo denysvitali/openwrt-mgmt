@@ -23,6 +23,7 @@ pub fn collect<'a>(radios: impl Iterator<Item = (&'a str, &'a Section)>) -> Vec<
             country: country(countries, index),
             channels,
             radar,
+            several_networks: has_vlans(&run("iw", &["phy", &phy, "info"])),
         })
     };
     radios.filter_map(&mut channels).collect()
@@ -88,6 +89,12 @@ fn parse(text: &str, band: &str) -> (Vec<u32>, Vec<u32>) {
     (channels, radar)
 }
 
+/// Whether it can have another interface for some devices of a Wi-Fi. Some drivers cannot,
+/// and hostapd would leave the whole Wi-Fi off.
+fn has_vlans(info: &str) -> bool {
+    info.lines().any(|l| l.trim() == "* AP/VLAN")
+}
+
 /// Some radios have one of their own.
 fn country(text: &str, index: u32) -> String {
     let of = |start: &str| {
@@ -113,6 +120,14 @@ mod tests {
         assert_eq!(parse(text, "2g"), (vec![1], vec![]));
         assert_eq!(parse(text, "5g"), (vec![36, 52], vec![52]));
         assert_eq!(parse(text, "6g"), (vec![], vec![]));
+    }
+
+    #[test]
+    fn knows_who_can_have_several_networks() {
+        let can = "\tSupported interface modes:\n\t\t * AP\n\t\t * AP/VLAN\n";
+        // Only what it would combine.
+        let cannot = "\tSupported interface modes:\n\t\t * AP\n\tvalid interface combinations:\n\t\t * #{ AP, AP/VLAN } <= 8\n";
+        assert!(has_vlans(can) && !has_vlans(cannot) && !has_vlans(""));
     }
 
     #[test]

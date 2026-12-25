@@ -630,6 +630,7 @@ mod tests {
                     country: "CH".into(),
                     channels: (1..=13).collect(),
                     radar: vec![],
+                    ..Default::default()
                 }],
                 access_points: vec![AccessPoint {
                     interface: "phy0-ap0".into(),

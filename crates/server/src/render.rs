@@ -7,7 +7,7 @@
 //! change through `edits`, except for radios and the web interface.
 
 use crate::own::{Own, PAUSES, from_site, is_from_site};
-use crate::{edits, ports, wireguard};
+use crate::{auth, edits, hex, ports, wireguard};
 use openwrt_mgmt_proto::policy;
 use openwrt_mgmt_proto::settings::{
     Band, DeviceSettings, Hours, Network, Radio, Security, SiteSettings, Wifi,
@@ -28,6 +28,9 @@ pub const LOOPBACK: &str = "loopback";
 const MAX_PASSWORDS: usize = 32;
 /// In place of the address of a device: all of them.
 const ANYONE: &str = "00:00:00:00:00:00";
+/// How hostapd tells the networks of a Wi-Fi apart. Nothing with these numbers is ever sent,
+/// so they are some that nobody uses for something else on the router.
+const FIRST_VID: usize = 4001;
 /// Each can go over midnight, and takes two rules then.
 const MAX_HOURS: usize = PAUSES.len() / 2;
 /// In minutes.
@@ -168,7 +171,8 @@ pub fn check_site(mut new: SiteSettings, old: &SiteSettings) -> Result<SiteSetti
     }
 
     for w in &mut new.wifi {
-        check_passwords(w, old.wifi.iter().find(|o| o.id == w.id), &mut new.last_id)
+        let known = old.wifi.iter().find(|o| o.id == w.id);
+        check_passwords(w, known, &new.networks, &mut new.last_id)
             .map_err(|problem| format!("{}: {problem}", w.ssid))?;
     }
 
@@ -227,7 +231,12 @@ fn is_wifi_password(text: &str) -> bool {
 
 /// The passwords of a Wi-Fi next to its own one. None gets the id of one that is gone, as
 /// a router may still have that.
-fn check_passwords(wifi: &mut Wifi, old: Option<&Wifi>, last_id: &mut u32) -> Result<()> {
+fn check_passwords(
+    wifi: &mut Wifi,
+    old: Option<&Wifi>,
+    networks: &[Network],
+    last_id: &mut u32,
+) -> Result<()> {
     if wifi.passwords.is_empty() {
         return Ok(());
     }
@@ -279,8 +288,34 @@ fn check_passwords(wifi: &mut Wifi, old: Option<&Wifi>, last_id: &mut u32) -> Re
         } else {
             other.mac.clear();
         }
+        let exists = |id| id == 0 || networks.iter().any(|n| n.id == id);
+        if other.network.is_some_and(|id| !exists(id)) {
+            return Err(format!(
+                "the network for the password of {name} does not exist"
+            ));
+        }
+    }
+    if password_networks(wifi).is_empty() {
+        return Ok(());
+    }
+    // OpenWrt before 25.12.7 puts whoever moves to another router in the network of the Wi-Fi.
+    if wifi.fast_roaming {
+        return Err("a password for another network does not work with fast roaming".into());
+    }
+    // Linux only does this among those in the network of the Wi-Fi.
+    if wifi.isolate {
+        return Err(
+            "devices with a password for another network cannot be separated from each other"
+                .into(),
+        );
     }
     Ok(())
+}
+
+/// Those that some of its passwords lead to, except for its own one.
+fn password_networks(wifi: &Wifi) -> BTreeSet<u32> {
+    let networks = wifi.passwords.iter().filter_map(|p| p.network);
+    networks.filter(|id| *id != wifi.network).collect()
 }
 
 fn check_hours(hours: &mut [Hours]) -> Result<()> {
@@ -509,7 +544,7 @@ pub fn render(
     for radio in &router.radios {
         add_radio(&mut out, radio, site, owned, &own)?;
     }
-    add_passwords(&mut out, site);
+    add_passwords(&mut out, site, &own)?;
     add_https(&mut out, site, owned, &own);
     let packages = out.0.into_iter();
     Ok(packages
@@ -1127,11 +1162,7 @@ fn add_radio(
     }
 
     for w in wifi {
-        let label = site.networks.iter().find(|n| n.id == w.network);
-        let network = match own.find_for_wifi(w.network, label.map_or("", |n| &n.name))? {
-            Some(name) => name.into(),
-            None => format!("mg{}", w.network),
-        };
+        let network = network_for_wifi(site, own, w.network)?;
         let encryption = match w.security() {
             Security::Open | Security::Unspecified => "none",
             _ if band == Band::Band6g => "sae",
@@ -1174,8 +1205,19 @@ fn add_radio(
     Ok(())
 }
 
-/// The other passwords of each Wi-Fi that this router has.
-fn add_passwords(out: &mut Output, site: &SiteSettings) {
+/// What the router calls a network of the site that Wi-Fi leads to.
+fn network_for_wifi(site: &SiteSettings, own: &Own, id: u32) -> Result<String> {
+    let label = site.networks.iter().find(|n| n.id == id);
+    Ok(
+        match own.find_for_wifi(id, label.map_or("", |n| &n.name))? {
+            Some(name) => name.into(),
+            None => format!("mg{id}"),
+        },
+    )
+}
+
+/// The other passwords of each Wi-Fi that this router has, and the networks they lead to.
+fn add_passwords(out: &mut Output, site: &SiteSettings, own: &Own) -> Result<()> {
     for wifi in site.wifi.iter().filter(|w| !w.passwords.is_empty()) {
         let wireless = out.0.get("wireless").into_iter().flatten();
         let names = wireless.filter(|s| {
@@ -1187,19 +1229,74 @@ fn add_passwords(out: &mut Output, site: &SiteSettings) {
         if names.is_empty() {
             continue;
         }
+        let mut vids = BTreeMap::new();
+        let mut all = String::new();
+        for (i, id) in password_networks(wifi).into_iter().enumerate() {
+            let (vid, network) = (FIRST_VID + i, network_for_wifi(site, own, id)?);
+            all += &format!("{vid} {network}\n");
+            vids.insert(id, vid);
+            let options = [
+                ("iface", list(&names)),
+                ("name", one(format!("mg{}", i + 1))),
+                ("vid", one(vid)),
+                ("network", one(network)),
+            ];
+            let name = format!("mgy{}_{id}", wifi.id);
+            out.add("wireless", policy::WIFI_NETWORK, name, options);
+        }
         for other in &wifi.passwords {
             let mac = match other.mac.as_str() {
                 "" => ANYONE,
                 mac => mac,
             };
-            let options = [
+            let mut options = vec![
                 ("iface", list(&names)),
                 ("mac", list([mac])),
                 ("key", one(&other.password)),
             ];
+            let vid = other.network.and_then(|id| vids.get(&id));
+            options.extend(vid.map(|vid| ("vid", one(vid))));
+            let vid = vid.copied().unwrap_or_default();
+            all += &format!("{} {vid} {mac} {}\n", other.id, other.password);
             let name = format!("mgk{}_{}", wifi.id, other.id);
             out.add("wireless", policy::WIFI_PASSWORD, name, options);
         }
+        if vids.is_empty() {
+            continue;
+        }
+        // When only the list changes, hostapd leaves devices where they are, as long as their
+        // password is still good for something. So this makes it start the Wi-Fi again, and
+        // has no other meaning.
+        let digest = hex(&auth::hash(&all)[..16]);
+        let sections = out.0.get_mut("wireless").into_iter().flatten();
+        for section in sections.filter(|s| names.contains(&s.name)) {
+            section.options.push(UciOption {
+                name: "nasid".into(),
+                value: Some(one(&digest)),
+                ..Default::default()
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Whether the radios of a router can have devices of one Wi-Fi in several networks. If one
+/// cannot, the whole Wi-Fi would stay off the air.
+pub fn check_password_networks(packages: &[Package], router: &Report) -> Result<()> {
+    let sections = packages.iter().flat_map(|p| &p.sections);
+    let used: BTreeSet<_> = (sections.filter(|s| s.r#type == policy::WIFI_NETWORK))
+        .flat_map(|s| values(s, "iface"))
+        .filter_map(|name| name.split_once('_'))
+        .map(|(_, radio)| radio)
+        .collect();
+    let mut radios = router.radio_channels.iter();
+    match radios.find(|r| used.contains(&*r.radio) && !r.several_networks) {
+        None => Ok(()),
+        Some(radio) => Err(format!(
+            "The driver of {} does not support a password for another network. Leave out this \
+             Wi-Fi on this router, or let all of its passwords lead to the same network.",
+            radio.radio
+        )),
     }
 }
 
@@ -1393,6 +1490,7 @@ mod tests {
     use openwrt_mgmt_proto::settings::{
         Action, BlockedDevice, Edit, OwnNetwork, Reservation, WifiPassword,
     };
+    use openwrt_mgmt_proto::v1::RadioChannels;
 
     fn section(kind: &str, name: &str, options: &[(&str, &str)]) -> Section {
         Section {
@@ -1629,6 +1727,150 @@ mod tests {
             ..Default::default()
         };
         assert!(!policy::has_passwords(&render(&new, &device)));
+    }
+
+    /// Guests as an extra network, and a Wi-Fi whose passwords lead to each network.
+    fn with_password_networks() -> SiteSettings {
+        let old = site();
+        let mut new = old.clone();
+        let guests = new.networks[0].id;
+        new.wifi[0].security = Security::Wpa2.into();
+        new.wifi[0].bands = vec![Band::Band2g.into(), Band::Band5g.into()];
+        let other = |name: &str, network| WifiPassword {
+            name: name.into(),
+            password: format!("one of {name}"),
+            network,
+            ..Default::default()
+        };
+        new.wifi[0].passwords = vec![
+            other("Anna", None),
+            other("Visitors", Some(guests)),
+            other("Ben", Some(0)),
+        ];
+        check_site(new, &old).unwrap()
+    }
+
+    #[test]
+    fn a_password_leads_to_another_network() {
+        let site = with_password_networks();
+        let [ap, own] = [true, false].map(|access_point| DeviceSettings {
+            access_point,
+            // Has it under a name of its own.
+            own_networks: match access_point {
+                true => Vec::new(),
+                false => vec![OwnNetwork {
+                    network: site.networks[0].id,
+                    interface: "visitors".into(),
+                }],
+            },
+            ..Default::default()
+        });
+        let packages = render(&site, &ap, &router(), &[], 1).unwrap();
+        policy::check(&config(&packages)).unwrap();
+        assert_eq!(
+            text(&packages),
+            include_str!("golden/password_networks.txt")
+        );
+
+        let mut router = router();
+        let interface =
+            |name, device| section("interface", name, &[("device", device), ("proto", "none")]);
+        router.config = vec![Package {
+            name: "network".into(),
+            sections: vec![
+                section("device", "", &[("name", "br-visitors"), ("type", "bridge")]),
+                section("device", "", &[("name", "br-lan"), ("type", "bridge")]),
+                interface("lan", "br-lan"),
+                interface("visitors", "br-visitors"),
+            ],
+        }];
+        let packages = render(&site, &own, &router, &[], 1).unwrap();
+        assert!(text(&packages).contains("network='visitors'\nwireless.mgy2_1.vid='4001'"));
+        // Not on the air without a bridge, as it would lead nowhere.
+        router.config[0].sections.remove(0);
+        assert!(render(&site, &own, &router, &[], 1).is_err());
+    }
+
+    #[test]
+    fn a_wifi_starts_again_when_a_password_leads_elsewhere() {
+        let old = with_password_networks();
+        let digest = |site: &SiteSettings| {
+            let device = DeviceSettings {
+                access_point: true,
+                ..Default::default()
+            };
+            let packages = render(site, &device, &router(), &[], 1).unwrap();
+            let sections = packages.iter().flat_map(|p| &p.sections);
+            let ours = sections.filter(|s| s.name.starts_with("mgw2_"));
+            let all: BTreeSet<_> = ours.map(|s| scalar(s, "nasid").to_string()).collect();
+            assert_eq!(all.len(), 1);
+            all.into_iter().next().unwrap()
+        };
+        let guests = old.networks[0].id;
+        assert_eq!(digest(&old), digest(&old));
+        let changes: [&dyn Fn(&mut Wifi); 4] = [
+            &|w| w.passwords[0].network = Some(guests),
+            // The same passwords for other people.
+            &|w| {
+                let first = w.passwords[0].password.clone();
+                w.passwords[0].password = w.passwords[1].password.clone();
+                w.passwords[1].password = first;
+            },
+            &|w| w.passwords[1].mac = "02:00:00:00:00:0a".into(),
+            &|w| drop(w.passwords.pop()),
+        ];
+        for (i, change) in changes.into_iter().enumerate() {
+            let mut new = old.clone();
+            change(&mut new.wifi[0]);
+            let new = check_site(new, &old).unwrap();
+            assert_ne!(digest(&old), digest(&new), "{i}");
+        }
+        // As before this was a choice.
+        let mut new = old.clone();
+        new.wifi[0].passwords.retain(|p| p.network != Some(guests));
+        assert_eq!(digest(&check_site(new, &old).unwrap()), "");
+    }
+
+    #[test]
+    fn a_password_never_leads_to_the_wrong_network() {
+        let old = with_password_networks();
+        type Change = fn(&mut SiteSettings);
+        let bad: [(Change, &str); 4] = [
+            (|s| s.wifi[0].passwords[1].network = Some(99), "Visitors"),
+            (
+                |s| {
+                    s.networks.clear();
+                    s.wifi.truncate(1);
+                },
+                "the network for the password of Visitors does not exist",
+            ),
+            (|s| s.wifi[0].fast_roaming = true, "fast roaming"),
+            (|s| s.wifi[0].isolate = true, "separated"),
+        ];
+        for (change, problem) in bad {
+            let mut new = old.clone();
+            change(&mut new);
+            let error = check_site(new, &old).unwrap_err();
+            assert!(error.contains(problem), "{error}");
+        }
+        // Both are fine if all are in one network.
+        let mut new = old.clone();
+        new.wifi[0].passwords.remove(1);
+        (new.wifi[0].fast_roaming, new.wifi[0].isolate) = (true, true);
+        check_site(new, &old).unwrap();
+
+        let packages = render(&old, &Default::default(), &router(), &[], 1).unwrap();
+        let mut router = router();
+        let radio = |radio: &str, several_networks| RadioChannels {
+            radio: radio.into(),
+            several_networks,
+            ..Default::default()
+        };
+        router.radio_channels = vec![radio("radio0", true), radio("radio1", true)];
+        assert_eq!(check_password_networks(&packages, &router), Ok(()));
+        router.radio_channels[1].several_networks = false;
+        let error = check_password_networks(&packages, &router).unwrap_err();
+        assert!(error.contains("radio1"), "{error}");
     }
 
     #[test]

@@ -478,7 +478,10 @@ fn sanitize(mut report: Report) -> Report {
         ap.interface = clean(&ap.interface);
         ap.ssid = clean(&ap.ssid);
         ap.stations.truncate(500);
-        ap.stations.iter_mut().for_each(|s| s.mac = clean(&s.mac));
+        for station in &mut ap.stations {
+            station.mac = clean(&station.mac);
+            station.interface = clean(&station.interface);
+        }
     }
     report.leases.truncate(500);
     for lease in &mut report.leases {

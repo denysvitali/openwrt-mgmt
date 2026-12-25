@@ -81,6 +81,9 @@ message WifiPassword {
   string password = 3;
   // The only device that can use it. Empty for any.
   string mac = 4;
+  // Where its devices end up: the id of a network below, or 0 for the router's own LAN.
+  // Unset for the network of the Wi-Fi.
+  optional uint32 network = 5;
 }
 
 enum Security {

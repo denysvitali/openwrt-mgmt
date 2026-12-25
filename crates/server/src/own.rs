@@ -39,7 +39,7 @@ pub fn from_site(name: &str) -> Option<(&str, u32)> {
     let id = rest.trim_start_matches(|c: char| c.is_ascii_lowercase());
     let kind = &rest[..rest.len() - id.len()];
     let id = match kind {
-        "w" | "k" => id.split('_').next()?,
+        "w" | "k" | "y" => id.split('_').next()?,
         "" | "vp" => id,
         _ if KINDS.contains(&kind) || PAUSES.contains(&kind) => id,
         _ => return None,
@@ -432,6 +432,7 @@ mod tests {
         assert_eq!(from_site("mgph7"), Some(("ph", 7)));
         assert_eq!(from_site("mgpx7"), None);
         assert_eq!(from_site("mgk7_2"), Some(("k", 7)));
+        assert_eq!(from_site("mgy7_0"), Some(("y", 7)));
         for name in [
             "mg",
             "mgmt",
