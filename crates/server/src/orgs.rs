@@ -565,6 +565,15 @@ async fn remove_member(
         .await?;
     if let Some(who) = removed {
         take_access(&mut tx, access.org, id).await?;
+        // Or the next login would use it.
+        sqlx::query(
+            "DELETE FROM invitation USING account WHERE account.id = $2
+             AND invitation.org_id = $1 AND invitation.email = account.email",
+        )
+        .bind(access.org)
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
         let (about, kind) = (About::Org(access.org), EventKind::MemberRemoved);
         events::record(&mut tx, about, kind, &access.actor.name, &who).await?;
         if request.remove_keys {

@@ -610,10 +610,15 @@ fn sanitize_state(report: &mut Report) {
         firmware.failure = shorten(&firmware.failure, 400);
         all(&mut firmware.missing, 500);
         all(&mut firmware.without, 500);
+        all(&mut firmware.later, 500);
     }
     if let Some(software) = &mut report.software {
         fix(&mut software.progress);
         fix(&mut software.problem);
+    }
+    if let Some(failure) = &mut report.upgrade_failure {
+        fix(&mut failure.version);
+        fix(&mut failure.reason);
     }
     if let Some(tunnel) = &mut report.wireguard {
         let is_key = policy::is_wireguard_key;
@@ -940,6 +945,65 @@ mod tests {
     use std::net::{SocketAddr, TcpStream};
     use std::sync::Arc;
     use tokio::task::spawn_blocking;
+
+    /// Whatever text a report can have, also in fields that are new.
+    #[test]
+    fn no_text_of_a_report_stays_as_it_was() {
+        use openwrt_mgmt_proto::{DESCRIPTORS, Name};
+        use prost_reflect::{DescriptorPool, DynamicMessage, Kind, MapKey, ReflectMessage, Value};
+
+        const BAD: &str = "bad\n\u{1b}[31m";
+        fn fill(message: &mut DynamicMessage, depth: usize) {
+            for field in message.descriptor().fields() {
+                let value = match field.kind() {
+                    Kind::String => Value::String(BAD.repeat(200)),
+                    Kind::Message(kind) if depth < 6 => {
+                        let mut inner = DynamicMessage::new(kind);
+                        fill(&mut inner, depth + 1);
+                        Value::Message(inner)
+                    }
+                    _ => continue,
+                };
+                let value = match field.is_list() {
+                    true => Value::List(vec![value; 2]),
+                    false => value,
+                };
+                message.set_field(&field, value);
+            }
+        }
+        fn check(value: &Value, path: &str) {
+            match value {
+                Value::String(text) => {
+                    assert!(!text.contains(char::is_control), "{path}");
+                    assert!(text.chars().count() <= 512, "{path}");
+                }
+                Value::Message(message) => {
+                    for (field, value) in message.fields() {
+                        check(value, &format!("{path}.{}", field.name()));
+                    }
+                }
+                Value::List(all) => all.iter().for_each(|value| check(value, path)),
+                Value::Map(all) => {
+                    for (key, value) in all {
+                        if let MapKey::String(key) = key {
+                            check(&Value::String(key.clone()), path);
+                        }
+                        check(value, path);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let pool = DescriptorPool::decode(DESCRIPTORS).unwrap();
+        let kind = pool.get_message_by_name(&Report::full_name()).unwrap();
+        let mut report = DynamicMessage::new(kind.clone());
+        fill(&mut report, 0);
+        let report = sanitize(report.transcode_to().unwrap());
+        let mut clean = DynamicMessage::new(kind);
+        clean.transcode_from(&report).unwrap();
+        check(&Value::Message(clean), "report");
+    }
 
     #[sqlx::test]
     async fn archived_routers_stay_out(db: sqlx::PgPool) {

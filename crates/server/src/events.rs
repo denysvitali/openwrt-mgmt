@@ -44,10 +44,6 @@ const ELSEWHERE: [EventKind; 5] = [
     EventKind::BlueprintFollowed,
 ];
 
-/// When a `device` was last heard of in another site than now. NULL if it never was.
-pub const CAME: &str = "(SELECT max(event.at) FROM event
-    WHERE event.device_id = device.id AND event.site_id <> device.site_id)";
-
 pub enum About {
     Org(i64),
     Site(i64),

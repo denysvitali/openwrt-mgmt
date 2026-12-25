@@ -2,7 +2,6 @@
 
 use crate::auth::Access;
 use crate::device::clean;
-use crate::events::CAME;
 use crate::{App, daily, events};
 use openwrt_mgmt_proto::Message;
 use openwrt_mgmt_proto::otel::{
@@ -427,10 +426,10 @@ pub async fn visible(
         Subject::Router(id) => (None, Some(id)),
         Subject::Client(id, _) => (Some(id), None),
     };
-    let since: Option<i64> = sqlx::query_scalar(AssertSqlSafe(format!(
-        "SELECT floor(extract(epoch FROM now() - max({CAME})) / 3600)::bigint
-         FROM device WHERE site_id = $1 OR id = $2"
-    )))
+    let since: Option<i64> = sqlx::query_scalar(
+        "SELECT floor(extract(epoch FROM now() - max(came_at)) / 3600)::bigint
+         FROM device WHERE site_id = $1 OR id = $2",
+    )
     .bind(site)
     .bind(device)
     .fetch_one(&app.0.db)

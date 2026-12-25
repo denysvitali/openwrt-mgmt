@@ -116,7 +116,7 @@ async fn of_site(
     Extension(access): Extension<Access>,
     SiteId(id): SiteId,
 ) -> Result<Proto<Daily>> {
-    list(&app, access.org, |device| device.site_id == id).await
+    list(&app, &access, |device| device.site_id == id).await
 }
 
 async fn of_device(
@@ -124,11 +124,15 @@ async fn of_device(
     Extension(access): Extension<Access>,
     DeviceId(id): DeviceId,
 ) -> Result<Proto<Daily>> {
-    list(&app, access.org, |device| device.id == id).await
+    list(&app, &access, |device| device.id == id).await
 }
 
-async fn list(app: &App, org: i64, wanted: impl Fn(&fleet::Row) -> bool) -> Result<Proto<Daily>> {
-    let mut routers = fleet::known(app, Some(org)).await?;
+async fn list(
+    app: &App,
+    access: &Access,
+    wanted: impl Fn(&fleet::Row) -> bool,
+) -> Result<Proto<Daily>> {
+    let mut routers = fleet::known(app, Some(access.org)).await?;
     routers.retain(|r| wanted(&r.device));
     let all: Vec<i64> = routers.iter().map(|r| r.device.id).collect();
     // What goes over the line of the others is counted by these already.
@@ -138,10 +142,14 @@ async fn list(app: &App, org: i64, wanted: impl Fn(&fleet::Row) -> bool) -> Resu
         "SELECT day::text, coalesce(sum(received) FILTER (WHERE device_id = ANY($2)), 0),
              coalesce(sum(sent) FILTER (WHERE device_id = ANY($2)), 0),
              sum(known_secs), sum(away_secs)
-         FROM daily WHERE device_id = ANY($1) GROUP BY day ORDER BY day",
+         FROM daily JOIN device ON device.id = device_id WHERE device_id = ANY($1)
+         -- Until the end of the day it came, a router was also in another site.
+         AND NOT ($3 AND coalesce(day <= (came_at AT TIME ZONE 'UTC')::date, false))
+         GROUP BY day ORDER BY day",
     )
     .bind(all)
     .bind(&gateways)
+    .bind(access.sites().is_some())
     .fetch_all(&app.0.db)
     .await?;
     let day = |(day, received, sent, known_secs, away_secs): (String, f64, f64, i64, i64)| {
@@ -230,7 +238,7 @@ mod tests {
             recorded.unwrap();
         };
         let totals = async || {
-            let list = list(&app, org, |_| true).await;
+            let list = list(&app, &Access::for_tests(org), |_| true).await;
             let days = list.unwrap_or_else(|_| panic!("no list")).0.days;
             let sum = |of: fn(&DailyTotal) -> Option<u64>| days.iter().filter_map(of).sum::<u64>();
             (sum(|d| d.received_bytes), sum(|d| d.sent_bytes))

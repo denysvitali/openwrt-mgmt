@@ -412,7 +412,9 @@ gets or loses anything until an admin applies something.
 - Nothing can be applied to a router until it has connected again, because its revision, and the numbers it has used, are not known before.
 - A major upgrade of Postgres and a failover look the same as a restore, as the last changes may be missing there too. A copy of the disk does not look like one. Then at
   least, a router with another revision than the one to undo does not go back.
+- It only looks when it starts. After a failover that it lived through, the next start ends what is open then, maybe days later, and a change on trial stays.
 - Backups from before this was there have no such comment, so they are not noticed.
+- Nobody can tell which access was taken away after the backup, so all of it is back, also sessions that someone had ended. The README says what to look at.
 - A wrong `ENCRYPTION_KEY` does not stop the server, or all routers would be offline. It says so in the log and the portal, and refuses to save over what it cannot open.
 
 ### Agent updates
@@ -596,7 +598,9 @@ server, an open page says that it is old, by the `portal-build` header.
 - There is one provider at a time (`oidc.rs`), as each decides who owns an address. Sessions from the one before end. An address counts if the provider
   says that it was checked, or if the server's settings say that nobody can choose their own.
 - API keys belong to an org, not a person, and can never decide who has access. Only their hash is stored. Whoever removes a person sees which keys they created, and can remove these too.
-- Sessions are in the database, so removing someone works at once, and so does logging out everywhere.
+- Sessions are in the database, so removing someone works at once, and so does logging out everywhere. The server only looks at who is asking once it has all of a
+  request. Otherwise, someone could begin one, such as an invitation for themselves, and finish it after they were removed.
+- Removing someone also removes an open invitation of theirs to the org, or the next login would bring them back.
 
 **Some sites only** (`site_member`): an admin can make someone viewer or editor of single sites. Everything else does not exist for them, and no answer
 says that there is more. Members with a role for the org are not affected.
@@ -608,8 +612,10 @@ says that there is more. Members with a role for the org are not affected.
   notifications, people and keys. The portal does not show these, nor that a site has a blueprint.
 - **A change that also goes to other sites** is not theirs to decide about, nor can they stop it by changing its first router (`rollout::check_own`). They do see that
   their router waits or was cancelled because of another one, but not of which.
-- **A router that comes from another site** brings its history along. They only get its events, revisions and charts since then, as the events tell it. How long
-  it was online and its daily totals are about the router itself, and stay.
+- **A router that comes from another site** brings its history along. They only get what is from since then: revisions, charts, outages and daily totals. A trigger
+  notes the time in `device.came_at`, so it also counts if an older server moves the router. Until someone applies the settings of the new site, the config that the
+  router reports is still that of the old one, without passwords.
+- **The window of a site** cannot be changed by them while the first router of a change is there and routers elsewhere wait for it.
 - What the tailnet has is hidden, as it is mostly routers of other sites. An overlap with one is still a warning, without a name.
 - Whoever loses the last of their sites loses access, and is not left with all or with nothing. The same goes for invitations.
 - **API keys stay for the whole org.** Programs mostly look at all of it, and only admins make keys. Whoever gets less access may still know a key they made, so the portal

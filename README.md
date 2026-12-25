@@ -274,7 +274,8 @@ instead: the server cannot tell that from an ordinary restart, and would go on w
   changes until you apply it. Changes that were planned, waiting or on trial when the backup was made are cancelled. If one was on trial, it stays.
 - **Routers added after the backup** keep working too, but the server does not know them. Its log names them ("a router that is not in the database"). Choose
   "Add router", run the `uci` commands shown there on the router, and approve it.
-- **People, API keys and routers** that you removed after the backup are back. Remove them again first.
+- **People, API keys, tokens and routers** that you removed after the backup are back, and so is an address for notifications that you changed. Remove them again
+  first. Logins from the week before the backup work again too, also those that were ended. `DELETE FROM session;` ends all of them.
 - **If the log says that `ENCRYPTION_KEY` does not fit**, it was changed after the backup. Set the key from back then as `ENCRYPTION_KEY_OLD`, as when
   [changing it](#configuring-routers). Until then, routers stay as they are, and what is stored is not touched.
 

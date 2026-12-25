@@ -2314,3 +2314,223 @@ async fn addresses_count_unchecked_if_the_settings_say_so(db: PgPool) {
     });
     assert!(logged_in.await.is_ok());
 }
+
+/// Someone could open requests before their access is taken away, and only finish them later.
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn a_slow_request_does_not_keep_access(db: PgPool) {
+    use std::io::{Read, Write};
+
+    let server = Server::start(db.clone(), false).await;
+    let boss = server.log_in_as(BOSS, "1").await.unwrap();
+    let org = server.add_org("Ours").await;
+    server
+        .invite(&boss, org, "eve@example.com", Role::Admin)
+        .await;
+    let eve = server.log_in_as("eve@example.com", "2").await.unwrap();
+    // Another one, as the last admin cannot do it anyway.
+    server
+        .invite(&boss, org, "ann@example.com", Role::Admin)
+        .await;
+    server.log_in_as("ann@example.com", "3").await.unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let router = server.router.clone();
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+
+    let request = SaveMemberRequest {
+        email: "eve.again@example.com".into(),
+        role: Role::Admin.into(),
+        ..Default::default()
+    };
+    let body = request.encode_to_vec();
+    let head = format!(
+        "PUT /api/members HTTP/1.1\r\nHost: portal.example\r\nOrigin: {ORIGIN}\r\nCookie: {eve}\r\n\
+         Org: {org}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
+        body.len()
+    );
+    let mut slow = std::net::TcpStream::connect(address).unwrap();
+    slow.write_all(head.as_bytes()).unwrap();
+    slow.write_all(&body[..1]).unwrap();
+    // The server has looked at who that is by now.
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+
+    let query = "SELECT id FROM account WHERE email = 'eve@example.com'";
+    let id: i64 = sqlx::query_scalar(query).fetch_one(&db).await.unwrap();
+    let path = format!("/api/members/{id}");
+    let removed = server.send(Method::DELETE, &path, &boss, org, ()).await;
+    assert_eq!(removed.status(), StatusCode::NO_CONTENT);
+    slow.write_all(&body[1..]).unwrap();
+    let answer = tokio::task::spawn_blocking(move || {
+        let mut answer = String::new();
+        slow.read_to_string(&mut answer).map(|_| answer)
+    });
+    let answer = answer.await.unwrap().unwrap();
+    assert!(answer.starts_with("HTTP/1.1 401"), "{answer}");
+    let invited = "SELECT count(*) FROM invitation";
+    let invited: i64 = sqlx::query_scalar(invited).fetch_one(&db).await.unwrap();
+    assert_eq!(invited, 0);
+}
+
+/// The last release does not show people with access to single sites, so an admin may have
+/// invited one of them again there.
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn removed_people_do_not_come_back_with_an_invitation(db: PgPool) {
+    let server = Server::start(db.clone(), false).await;
+    let boss = server.log_in_as(BOSS, "1").await.unwrap();
+    let org = server.add_org("Ours").await;
+    let site: i64 =
+        sqlx::query_scalar("INSERT INTO site (org_id, name) VALUES ($1, 'A') RETURNING id")
+            .bind(org)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    let limited = SaveMemberRequest {
+        email: "ann@example.com".into(),
+        sites: at(&[(site, Role::Viewer)]),
+        ..Default::default()
+    };
+    server
+        .send(Method::PUT, "/api/members", &boss, org, limited)
+        .await;
+    server.log_in_as("ann@example.com", "2").await.unwrap();
+    let older =
+        "INSERT INTO invitation (org_id, email, role) VALUES ($1, 'ann@example.com', 'editor')";
+    sqlx::query(older).bind(org).execute(&db).await.unwrap();
+
+    let query = "SELECT id FROM account WHERE email = 'ann@example.com'";
+    let id: i64 = sqlx::query_scalar(query).fetch_one(&db).await.unwrap();
+    let path = format!("/api/members/{id}");
+    let removed = server.send(Method::DELETE, &path, &boss, org, ()).await;
+    assert_eq!(removed.status(), StatusCode::NO_CONTENT);
+    let again = server.log_in_as("ann@example.com", "2").await;
+    assert_eq!(again, Err("refused".into()));
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn a_router_does_not_bring_its_past_along(db: PgPool) {
+    use openwrt_mgmt_proto::portal::{Daily, Metrics, Outages};
+
+    let server = Server::start(db.clone(), false).await;
+    let boss = server.log_in_as(BOSS, "1").await.unwrap();
+    let org = server.add_org("Ours").await;
+    // Nothing happened for a long time before it moves.
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "INSERT INTO site (org_id, name) VALUES ({org}, 'A'), ({org}, 'B');
+         INSERT INTO device (org_id, site_id, public_key, approved, hostname, enrolled_at)
+             SELECT org_id, id, 'key', true, 'router', now() - interval '25 days' FROM site WHERE name = 'A';
+         INSERT INTO event (org_id, site_id, device_id, name, kind, actor, detail, at)
+             SELECT org_id, site_id, id, hostname, 'EVENT_KIND_APPROVED', 'ann', '', enrolled_at FROM device;
+         INSERT INTO server_run (started_at) VALUES (now() - interval '25 days');
+         INSERT INTO series (device_id, name, attributes, counter) SELECT id, name, attributes, false
+             FROM device, (VALUES ('system.uptime', ''),
+                 ('wifi.client.signal', 'wifi.client.mac=02:00:00:00:00:01')) s (name, attributes);
+         INSERT INTO sample (device_id, at, series, value)
+             SELECT device_id, now() - interval '3 days', ARRAY[id], ARRAY[1] FROM series
+             WHERE name = 'system.uptime';
+         INSERT INTO client_sample (device_id, at, series, value)
+             SELECT device_id, now() - interval '3 days', ARRAY[id], ARRAY[1] FROM series
+             WHERE name <> 'system.uptime';
+         INSERT INTO outage (org_id, device_id, started_at, ended_at, cause)
+             SELECT org_id, id, now() - interval '3 days', now() - interval '2 days', 'line' FROM device;
+         INSERT INTO daily (device_id, day, received, known_secs, away_secs)
+             SELECT id, current_date - 3, 1000, 86400, 3600 FROM device"
+    )))
+    .execute(&db)
+    .await
+    .unwrap();
+    let (device, site): (i64, i64) =
+        sqlx::query_as("SELECT device.id, site.id FROM device, site WHERE site.name = 'B'")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    let limited = SaveMemberRequest {
+        email: "ann@example.com".into(),
+        sites: at(&[(site, Role::Viewer)]),
+        ..Default::default()
+    };
+    server
+        .send(Method::PUT, "/api/members", &boss, org, limited)
+        .await;
+    let ann = server.log_in_as("ann@example.com", "2").await.unwrap();
+    let path = format!("/api/devices/{device}/move/{site}");
+    let moved = server.send(Method::POST, &path, &boss, org, ()).await;
+    assert_eq!(moved.status(), StatusCode::NO_CONTENT);
+
+    let get = async |who: &str, path: String| server.send(Method::GET, &path, who, org, ()).await;
+    for (who, count) in [(&boss, 1), (&ann, 0)] {
+        for path in [
+            format!("/api/devices/{device}/metrics/720"),
+            format!("/api/sites/{site}/clients/02:00:00:00:00:01/metrics/720"),
+        ] {
+            let metrics: Metrics = decode(get(who, path.clone()).await).await;
+            assert_eq!(metrics.series.len(), count, "{path}");
+        }
+        for path in [
+            "/api/outages/720".to_string(),
+            format!("/api/sites/{site}/outages/720"),
+            format!("/api/devices/{device}/outages/720"),
+        ] {
+            let outages: Outages = decode(get(who, path.clone()).await).await;
+            assert_eq!(outages.outages.len(), count, "{path}");
+            assert_eq!(outages.availability[0].share < 1.0, count == 1, "{path}");
+        }
+        for path in [
+            format!("/api/sites/{site}/daily"),
+            format!("/api/devices/{device}/daily"),
+        ] {
+            let daily: Daily = decode(get(who, path.clone()).await).await;
+            assert_eq!(daily.days.len(), count, "{path}");
+        }
+    }
+}
+
+/// Routers of other sites would wait for as long.
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn a_window_does_not_hold_up_other_sites(db: PgPool) {
+    use openwrt_mgmt_proto::portal::Window;
+
+    let server = Server::start(db.clone(), false).await;
+    let boss = server.log_in_as(BOSS, "1").await.unwrap();
+    let org = server.add_org("Ours").await;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "INSERT INTO site (org_id, name, window_days, window_start, window_minutes, window_zone)
+             VALUES ({org}, 'A', 127, 0, 60, 'UTC'), ({org}, 'B', 127, 0, 60, 'UTC');
+         INSERT INTO device (org_id, site_id, public_key, approved, hostname)
+             SELECT org_id, id, sha256(id::text::bytea), true, name FROM site WHERE org_id = {org};
+         INSERT INTO rollout (id, org_id, held, in_window) VALUES (1, {org}, true, true);
+         INSERT INTO revision (org_id, device_id, number, rollout, first, overwrite, config, state)
+             SELECT org_id, id, 1, 1, hostname = 'A', false, '', 'planned' FROM device"
+    )))
+    .execute(&db)
+    .await
+    .unwrap();
+    let site: i64 = sqlx::query_scalar("SELECT id FROM site WHERE name = 'A'")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    let limited = SaveMemberRequest {
+        email: "ann@example.com".into(),
+        sites: at(&[(site, Role::Editor)]),
+        ..Default::default()
+    };
+    server
+        .send(Method::PUT, "/api/members", &boss, org, limited)
+        .await;
+    let ann = server.log_in_as("ann@example.com", "2").await.unwrap();
+    let path = format!("/api/sites/{site}/window");
+    let save = async |who: &str| {
+        let window = Window {
+            days: vec![1],
+            start: 0,
+            minutes: 30,
+            zone: "UTC".into(),
+        };
+        let saved = server.send(Method::PUT, &path, who, org, window).await;
+        saved.status()
+    };
+    assert_eq!(save(&ann).await, StatusCode::FORBIDDEN);
+    assert_eq!(save(&boss).await, StatusCode::NO_CONTENT);
+    let done = "UPDATE revision SET state = 'applied'";
+    sqlx::query(done).execute(&db).await.unwrap();
+    assert_eq!(save(&ann).await, StatusCode::NO_CONTENT);
+}

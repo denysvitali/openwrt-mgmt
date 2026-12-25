@@ -12,7 +12,8 @@
 use crate::http::{Body, Error, Proto, Result, forbid, missing, refuse};
 use crate::{App, hex, random};
 use axum::Extension;
-use axum::extract::{FromRequestParts, MatchedPath, RawPathParams, Request, State};
+use axum::body::Bytes;
+use axum::extract::{FromRequest, FromRequestParts, MatchedPath, RawPathParams, Request, State};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::middleware::Next;
@@ -339,14 +340,22 @@ async fn memberships(app: &App, actor: &Actor) -> Result<Vec<(i64, String, Scope
 
 pub async fn require_login(
     State(app): State<App>,
-    mut request: Request,
+    request: Request,
     next: Next,
-) -> Result<Response> {
-    let actor = identify(&app, request.headers()).await?;
-    let actor =
-        actor.ok_or_else(|| Error::Refused(StatusCode::UNAUTHORIZED, "Log in first".into()))?;
-    request.extensions_mut().insert(actor);
-    Ok(next.run(request).await)
+) -> std::result::Result<Response, Response> {
+    // All of it comes first. Whoever sends it slowly would otherwise keep the access they
+    // had when they began, for as long as they like.
+    let (mut parts, body) = request.into_parts();
+    let body = Request::from_parts(parts.clone(), body);
+    let body = Bytes::from_request(body, &app).await;
+    let body = body.map_err(IntoResponse::into_response)?;
+    let actor = identify(&app, &parts.headers).await;
+    let actor = actor.and_then(|actor| {
+        actor.ok_or_else(|| Error::Refused(StatusCode::UNAUTHORIZED, "Log in first".into()))
+    });
+    let actor = actor.map_err(IntoResponse::into_response)?;
+    parts.extensions.insert(actor);
+    Ok(next.run(Request::from_parts(parts, body.into())).await)
 }
 
 /// Finds out which org this is about, from the header `Org` or because there is

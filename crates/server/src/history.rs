@@ -6,7 +6,6 @@
 
 use crate::auth::{Access, DeviceId};
 use crate::config::{diff, load_device, open_site};
-use crate::events::CAME;
 use crate::fleet::Start;
 use crate::fleet::{self, Change};
 use crate::http::{Body, Error, Proto, Result, missing, refuse};
@@ -19,7 +18,6 @@ use axum::http::StatusCode;
 use openwrt_mgmt_proto::policy;
 use openwrt_mgmt_proto::portal::{RestoreRequest, RevisionDetail};
 use openwrt_mgmt_proto::v1::{Apply, Option as UciOption, Package, Report, Section};
-use sqlx::AssertSqlSafe;
 use std::collections::BTreeMap;
 
 /// Its number, state and config, and what it replaced.
@@ -78,10 +76,10 @@ pub async fn first_known(app: &App, access: &Access, id: i64) -> Result<i64> {
     if access.sites().is_none() {
         return Ok(0);
     }
-    let last: Option<i64> = sqlx::query_scalar(AssertSqlSafe(format!(
+    let last: Option<i64> = sqlx::query_scalar(
         "SELECT max(number) FROM revision JOIN device ON device.id = device_id
-         WHERE device_id = $1 AND created_at <= {CAME}"
-    )))
+         WHERE device_id = $1 AND created_at <= came_at",
+    )
     .bind(id)
     .fetch_one(&app.0.db)
     .await?;

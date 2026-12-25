@@ -7,12 +7,13 @@ use crate::device::Event;
 use crate::events::{self, About};
 use crate::fleet::Change;
 use crate::http::{Body, Result, refuse};
+use crate::rollout;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::put;
 use axum::{Extension, Router};
 use openwrt_mgmt_proto::portal::{EventKind, Window};
-use sqlx::{AssertSqlSafe, PgPool};
+use sqlx::{AssertSqlSafe, PgExecutor, PgPool};
 use std::collections::HashMap;
 use std::ops::RangeInclusive;
 
@@ -84,6 +85,18 @@ pub async fn check(app: &App, devices: &[i64]) -> Result<()> {
     }
 }
 
+/// The routers of a site with a change that starts in its window.
+async fn waiting(db: impl PgExecutor<'_>, site: i64) -> sqlx::Result<Vec<i64>> {
+    sqlx::query_scalar(
+        "SELECT device_id FROM revision r JOIN rollout o ON o.id = r.rollout AND in_window
+         JOIN device ON device.id = r.device_id
+         WHERE site_id = $1 AND r.state IN ('planned', 'queued')",
+    )
+    .bind(site)
+    .fetch_all(db)
+    .await
+}
+
 async fn save(
     State(app): State<App>,
     Extension(access): Extension<Access>,
@@ -108,6 +121,9 @@ async fn save(
     if !known {
         return Err(refuse("The server does not know this time zone"));
     }
+    // Those of other sites would wait until it opens.
+    let waiting = waiting(&app.0.db, id).await?;
+    rollout::check_own(&app, &access, &waiting).await?;
     let days = window.days.iter().fold(0, |all, day| all | 1 << (day - 1));
     let mut tx = app.0.db.begin().await?;
     sqlx::query(
@@ -133,15 +149,7 @@ async fn remove(
     SiteId(id): SiteId,
 ) -> Result<StatusCode> {
     let mut tx = app.0.db.begin().await?;
-    let waiting: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT FROM revision r JOIN rollout o ON o.id = r.rollout AND in_window
-             JOIN device ON device.id = r.device_id
-             WHERE site_id = $1 AND r.state IN ('planned', 'queued'))",
-    )
-    .bind(id)
-    .fetch_one(&mut *tx)
-    .await?;
-    if waiting {
+    if !waiting(&mut *tx, id).await?.is_empty() {
         return Err(refuse(
             "Changes wait for this window. Start or cancel them first.",
         ));

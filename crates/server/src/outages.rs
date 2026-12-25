@@ -139,7 +139,7 @@ async fn of_org(
     Extension(access): Extension<Access>,
     Path(hours): Path<i64>,
 ) -> Result<Proto<Outages>> {
-    list(&app, access.org, access.sites(), None, hours).await
+    list(&app, &access, access.sites(), None, hours).await
 }
 
 async fn of_site(
@@ -148,7 +148,7 @@ async fn of_site(
     SiteId(id): SiteId,
     Path((_, hours)): Path<(i64, i64)>,
 ) -> Result<Proto<Outages>> {
-    list(&app, access.org, Some(vec![id]), None, hours).await
+    list(&app, &access, Some(vec![id]), None, hours).await
 }
 
 async fn of_device(
@@ -157,51 +157,58 @@ async fn of_device(
     DeviceId(id): DeviceId,
     Path((_, hours)): Path<(i64, i64)>,
 ) -> Result<Proto<Outages>> {
-    list(&app, access.org, None, Some(id), hours).await
+    list(&app, &access, None, Some(id), hours).await
 }
 
 async fn list(
     app: &App,
-    org: i64,
+    access: &Access,
     sites: Option<Vec<i64>>,
     device: Option<i64>,
     hours: i64,
 ) -> Result<Proto<Outages>> {
     let hours = hours.clamp(1, i64::from(KEEP_DAYS) * 24);
+    // What was before a router came from another site is about that one.
+    let limited = access.sites().is_some();
     let rows: Vec<(i64, i64, Option<i64>, String)> = sqlx::query_as(
-        "SELECT device_id, extract(epoch FROM started_at)::bigint,
+        "SELECT device_id,
+             extract(epoch FROM greatest(started_at, CASE WHEN $6 THEN came_at END))::bigint,
              extract(epoch FROM ended_at)::bigint, cause
          FROM outage JOIN device ON device.id = device_id
          WHERE outage.org_id = $1 AND ($2::bigint[] IS NULL OR site_id = ANY ($2))
          AND ($3::bigint IS NULL OR device_id = $3)
-         AND coalesce(ended_at, now()) > now() - make_interval(hours => $4::int)
+         AND coalesce(ended_at, now()) > greatest(now() - make_interval(hours => $4::int),
+             CASE WHEN $6 THEN came_at END)
          ORDER BY started_at DESC, outage.id DESC LIMIT $5",
     )
-    .bind(org)
+    .bind(access.org)
     .bind(&sites)
     .bind(device)
     .bind(hours)
     .bind(MAX_LISTED)
+    .bind(limited)
     .fetch_all(&app.0.db)
     .await?;
     // Since the router is there, and since outages are noticed at all.
     let availability: Vec<(i64, f64)> = sqlx::query_as(
         "SELECT device.id, 1 - coalesce(sum(extract(epoch FROM
-                 coalesce(ended_at, now()) - greatest(started_at, since))), 0)::float8
+                 coalesce(ended_at, now()) - greatest(started_at, since)))
+                 FILTER (WHERE outage.id IS NOT NULL), 0)::float8
              / greatest(extract(epoch FROM now() - since), 1)::float8
          FROM device
          CROSS JOIN LATERAL (SELECT greatest(enrolled_at, now() - make_interval(hours => $4::int),
-             (SELECT min(started_at) FROM server_run)) AS since) start
+             (SELECT min(started_at) FROM server_run), CASE WHEN $5 THEN came_at END) AS since) start
          LEFT JOIN outage ON device_id = device.id AND cause <> 'server'
              AND coalesce(ended_at, now()) > since
          WHERE approved AND device.org_id = $1 AND ($2::bigint[] IS NULL OR site_id = ANY ($2))
          AND ($3::bigint IS NULL OR device.id = $3)
          GROUP BY device.id, since ORDER BY device.id",
     )
-    .bind(org)
+    .bind(access.org)
     .bind(&sites)
     .bind(device)
     .bind(hours)
+    .bind(limited)
     .fetch_all(&app.0.db)
     .await?;
     let outage = |(device_id, started_at, ended_at, cause): (i64, i64, Option<i64>, String)| {
@@ -270,8 +277,18 @@ mod tests {
     async fn all(app: &App, device: i64) -> Outages {
         let org = "SELECT org_id FROM device";
         let org = sqlx::query_scalar(org).fetch_one(&app.0.db).await.unwrap();
-        let list = list(app, org, None, Some(device), 24).await;
+        let access = Access::for_tests(org);
+        let list = list(app, &access, None, Some(device), 24).await;
         list.unwrap_or_else(|_| panic!("no list")).0
+    }
+
+    #[sqlx::test]
+    async fn without_outages_a_router_was_always_there(db: PgPool) {
+        let (app, device) = app_with_router(&db).await;
+        let run = "INSERT INTO server_run DEFAULT VALUES";
+        sqlx::query(run).execute(&db).await.unwrap();
+        pass(&db, 60).await;
+        assert_eq!(all(&app, device).await.availability[0].share, 1.0);
     }
 
     #[sqlx::test]
