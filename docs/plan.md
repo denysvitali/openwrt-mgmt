@@ -103,6 +103,11 @@ OpenWrt's `reload_config` cannot be relied on after it was interrupted: it annou
 So the agent remembers in `/tmp` which files it changed until the revision is settled. If a reload did not finish, it announces them itself,
 the old files too, and retries until that worked, less and less often. The time to confirm starts after the reload.
 
+`dnsmasq` can also miss a change, seen in 25.12.7. OpenWrt runs it in `ujail`, which ignores a request to stop for some milliseconds after a start, and `procd` never sends a second one. From then
+on, all changes are ignored until the router restarts, so a new network has no DHCP. It takes two changes in a row, as when the LAN and then the internet come up at boot.
+So the agent looks every few seconds whether `dnsmasq` is older than the content of its file (`dnsmasq.rs`). If so for 10 seconds, it stops it, and `procd` starts it again at once. After a
+revision this comes before the test of the connection. What was missed before the agent started, it cannot know.
+
 A failed revision is refused if sent again; retrying takes a new revision. If the agent hangs, a watchdog restarts it, and it reverts on start.
 
 The agent edits UCI files itself instead of calling `uci`. This keeps comments and foreign sections byte for byte, ignores uncommitted `uci` changes,

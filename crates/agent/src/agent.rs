@@ -28,6 +28,8 @@ const WELCOME_TIMEOUT: Duration = Duration::from_secs(10);
 /// What the last attempt to confirm may take after its deadline.
 const CONFIRM_SLACK: Duration = Duration::from_secs(30);
 const MAX_BACKOFF: Duration = Duration::from_secs(60);
+/// How long services may take to start again if they missed the new config.
+const SERVICES_TIMEOUT: Duration = Duration::from_secs(20);
 /// Between releases, `mise run agent` gives it a version that Cargo has no room for.
 pub const VERSION: &str = match option_env!("AGENT_VERSION") {
     Some(version) => version,
@@ -460,6 +462,8 @@ impl Agent {
         let deadline = Instant::now() + timeout;
         if reloaded {
             sleep(self.settle.min(timeout / 2));
+            // While this can still go back.
+            self.reload.settle(SERVICES_TIMEOUT.min(timeout / 4));
         }
         while let Some(left) = left(deadline).filter(|_| reloaded) {
             match self.await_confirm(apply.revision, left.min(CONNECT_TIMEOUT), deadline) {

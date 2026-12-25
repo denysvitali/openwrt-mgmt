@@ -11,12 +11,14 @@
 //! The file for that survives the agent, but not a reboot, which reloads
 //! everything anyway. It has the number of attempts and then the packages.
 
+use crate::dnsmasq::Dnsmasq;
 use crate::fsops;
 use crate::upgrade::run;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 /// Of the config that `reload_config` has seen.
@@ -41,6 +43,7 @@ pub struct Reload {
     in_doubt: bool,
     attempts: u32,
     retry: Option<Instant>,
+    dnsmasq: Dnsmasq,
 }
 
 impl Reload {
@@ -59,6 +62,7 @@ impl Reload {
             attempts,
             // Also if it is the reload that keeps stopping the agent.
             retry: left.map(|_| Instant::now() + delay(attempts)),
+            dnsmasq: Dnsmasq::default(),
             file,
         }
     }
@@ -75,6 +79,8 @@ impl Reload {
     pub fn run(&mut self) -> bool {
         self.attempts = self.attempts.saturating_add(1);
         self.save();
+        // To know later whether it is from before.
+        self.dnsmasq.look();
         let owed: Vec<_> = self.owed.iter().map(String::as_str).collect();
         // First, as this is the one that works.
         let mut told = self.in_doubt && self.announce(&owed);
@@ -108,8 +114,17 @@ impl Reload {
         }
     }
 
+    /// Waits for services that may miss what they were told, but not for longer than this.
+    pub fn settle(&mut self, limit: Duration) {
+        let deadline = Instant::now() + limit;
+        while !self.dnsmasq.look() && Instant::now() < deadline {
+            sleep(Duration::from_secs(1));
+        }
+    }
+
     /// Tries again if it is time to.
     pub fn retry(&mut self) {
+        self.dnsmasq.follow();
         if self.retry.is_some_and(|t| Instant::now() >= t) && self.run() {
             self.finish();
         }

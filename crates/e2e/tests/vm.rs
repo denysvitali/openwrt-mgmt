@@ -1109,6 +1109,47 @@ fn takes_a_password_from_one_person(vm: &mut Vm, server: &FakeServer, report: &R
     vm.eventually(&joined);
 }
 
+/// Changes the config of dnsmasq twice within a moment, which also happens when a router
+/// starts, until OpenWrt ignores all further changes. Tries another moment each time.
+const MISS_CHANGES: &str = r##"#!/bin/sh
+cd /tmp && mkdir -p bin
+if [ ! -f set.json ]; then
+	printf '#!/bin/sh\n[ "$3" = set ] && echo "$4" >/tmp/set.json || exec /bin/ubus "$@"\n' >bin/ubus
+	chmod +x bin/ubus
+	PATH=/tmp/bin:$PATH /etc/init.d/dnsmasq reload
+fi
+cat >miss.uc <<'EOF'
+import { connect } from "ubus";
+import { glob, readfile, rename, writefile } from "fs";
+const ubus = connect(), set = json(readfile("/tmp/set.json"));
+const file = glob("/var/etc/dnsmasq.conf.*")[0], config = readfile(file);
+const wait = (+readfile("/tmp/wait") || 10) % 150 + 5;
+writefile("/tmp/wait", "" + wait);
+function pid() {
+	const all = ubus.call("service", "list", { name: "dnsmasq" });
+	return values(all.dnsmasq.instances)[0].pid;
+}
+function change(text) {
+	writefile("/tmp/config", config + text);
+	system(`cp /tmp/config ${file}.1 && mv ${file}.1 ${file}`);
+	ubus.call("service", "set", set);
+}
+change("# 1\n");
+sleep(wait);
+change("# 2\n");
+sleep(1500);
+const before = pid();
+change("");
+// At another moment, it is only late: `ujail` kills it after 5 seconds.
+for (let i = 0; i < 7; i++) {
+	sleep(1000);
+	if (!before || before != pid())
+		exit(1);
+}
+EOF
+ucode miss.uc
+"##;
+
 /// A client and a device on the LAN, each with a network stack of its own, or the router would
 /// answer itself.
 fn puts_a_password_in_another_network(vm: &mut Vm, server: &FakeServer, report: &Report) {
@@ -1149,6 +1190,8 @@ fn puts_a_password_in_another_network(vm: &mut Vm, server: &FakeServer, report: 
         packages: render::render(site, &Default::default(), &router, &[], 1).unwrap(),
         ..Default::default()
     };
+    vm.download("/tmp/miss", MISS_CHANGES.into());
+    vm.eventually("sh /tmp/miss");
     server.desire(apply(5, &site), true);
     server.wait_for(APPLY, |s| s.applied_revision == 5);
     let split = |r: &Report| r.access_points.iter().find(|a| a.ssid == "Split").cloned();
@@ -1194,6 +1237,7 @@ fn puts_a_password_in_another_network(vm: &mut Vm, server: &FakeServer, report: 
 
     join(vm, "the one of Camera");
     vm.eventually(&is_on(&other));
+    vm.ok("logread | grep 'dnsmasq missed a change'");
     vm.eventually(&format!("{lease}; {address} | grep 10.0.30."));
     vm.ok(&reach("10.0.2.2"));
     for lan in ["192.168.1.1", "192.168.1.50"] {
