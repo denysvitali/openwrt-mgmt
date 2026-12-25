@@ -186,7 +186,7 @@ without a new password for all. Each is a `wifi-station` section that lists the 
 **A network for a password:** each can lead to another network of the site, also to the LAN from a Wi-Fi that is not in it. Read in the sources of 25.12.0 to 25.12.7 and tried in the VM:
 
 - The default `wpad` can do it. A `wifi-vlan` for each other network gives the Wi-Fi one more interface, such as `phy0-ap0-mg1`, which `netifd` puts in the bridge of
-  that network. The number that connects it with the passwords is never sent. It starts at 4001, so that a `wifi-vlan` that someone made for all Wi-Fi does not have the same.
+  that network. The number that connects it with the passwords is never sent. It starts at 4001, so that a `wifi-vlan` that someone made for all Wi-Fi does not have the same. The full `wpad` cannot yet: see `TODO.md`.
 - Everything without a number, such as the main password, stays in the network of the Wi-Fi. If the interface is missing, hostapd turns the device away.
 - **Changes start this Wi-Fi again**, for a few seconds. If only the list changed, hostapd would leave a device where it is as long as its password is good for anything, and
   `netifd` would leave the interface in its old bridge. So a digest of the list is in `nasid`, which means nothing without fast roaming, and makes hostapd start over. It is
