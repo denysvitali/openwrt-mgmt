@@ -145,7 +145,7 @@ fn start() -> Result<(), Box<dyn Error>> {
                 tailscale,
                 packages: Default::default(),
                 firmware,
-                installing: None,
+                upgrading: None,
             }
             .run()
         }

@@ -423,3 +423,50 @@ fn times_in_the_firewall_follow_the_clock() {
     let zone = fs::read_to_string(agent.dir.path().join("zone")).unwrap();
     assert_eq!(zone, "-u --systz\n");
 }
+
+/// How often the agent looked whether a package is there, which it does for each config.
+fn attempts(agent: &Agent) -> usize {
+    let asked = fs::read_to_string(agent.dir.path().join("asked")).unwrap_or_default();
+    asked.matches("info -e sqm-scripts").count()
+}
+
+/// After an upgrade of OpenWrt on a router with its programs on a disk. The server thinks
+/// that it is over, as the router runs the new version.
+#[test]
+fn a_config_waits_calmly_until_openwrt_is_upgraded() {
+    let mut agent = Agent::new();
+    agent.server.wait_for(WAIT, |_| true);
+    agent.kill();
+    let plan = r#"{"moved":false,"from":"25.12.6","section":"fstab.disk","packages":[]}"#;
+    fs::write(agent.dir.path().join("state/extroot"), plan).unwrap();
+    agent.touch("go");
+    agent.start();
+    agent.server.desire(shaping(1), true);
+    agent.wait_until(|a| attempts(a) > 0);
+    sleep(Duration::from_secs(3));
+    assert!(attempts(&agent) < 5, "{}", attempts(&agent));
+    assert!(!agent.has("installed") && agent.dhcp() == DHCP);
+    // It does not keep others waiting.
+    agent.kill();
+    agent.start();
+    agent.server.desire(host(2, "10.0.0.2"), true);
+    agent.server.wait_for(WAIT, |s| s.applied_revision == 2);
+}
+
+/// Both use the package manager, and the update restarts the agent in the middle.
+#[test]
+fn nothing_is_installed_while_the_agent_is_updated() {
+    let agent = Agent::new();
+    agent.server.wait_for(WAIT, |_| true);
+    agent.touch("go");
+    let step = agent.dir.path().join("run/step");
+    fs::create_dir_all(step.parent().unwrap()).unwrap();
+    fs::write(&step, (UpgradeStep::Downloading as i32).to_string()).unwrap();
+    agent.server.desire(shaping(1), true);
+    agent.wait_until(|a| attempts(a) > 0);
+    sleep(Duration::from_secs(3));
+    assert!(!agent.has("installed"));
+    assert!(attempts(&agent) < 5, "{}", attempts(&agent));
+    fs::remove_file(step).unwrap();
+    agent.server.wait_for(WAIT, |s| s.applied_revision == 1);
+}

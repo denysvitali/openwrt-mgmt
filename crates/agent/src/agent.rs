@@ -47,6 +47,9 @@ const TAILSCALE_SETTLE: Duration = Duration::from_secs(5);
 const MIN_UPTIME: u64 = 5 * 60;
 /// Until then, the router has restarted.
 const RESTART_TIMEOUT: Duration = Duration::from_secs(120);
+/// When the server is asked again for a config that had to wait, if what it waits for goes on.
+/// The answer may be another one, which does not have to.
+const ASK_AGAIN: Duration = Duration::from_secs(60);
 /// How long the server is gone before Tailscale becomes a suspect.
 const SUSPECT_AFTER: Duration = Duration::from_secs(600);
 
@@ -65,8 +68,8 @@ pub struct Agent {
     pub tailscale: tailscale::Manager,
     pub packages: packages::Manager,
     pub firmware: firmware::Manager,
-    /// Since when this agent is about to be replaced.
-    pub installing: Option<Instant>,
+    /// How far the update of this agent is, and since when.
+    pub upgrading: Option<(UpgradeStep, Instant)>,
 }
 
 impl Agent {
@@ -129,7 +132,7 @@ impl Agent {
         let mut reported: Option<Instant> = None;
         let mut works = false;
         let mut shown = UpgradeStep::Unspecified;
-        let mut held_back = false;
+        let mut held_back: Option<Instant> = None;
         loop {
             if connection.approved
                 && let Some(done) = self.packages.finish()
@@ -137,14 +140,15 @@ impl Agent {
                 if let Some((revision, reason)) = done {
                     self.store.reject(revision, reason);
                 }
-                held_back = true;
+                held_back = Some(Instant::now());
                 reported = None;
             }
-            if !self.is_installing()
+            if let Some(since) = held_back
+                && !self.is_installing()
                 && !self.packages.is_busy()
-                && !self.tailscale.is_busy()
-                && std::mem::take(&mut held_back)
+                && (self.is_free() || since.elapsed() > ASK_AGAIN)
             {
+                held_back = None;
                 // The server answers with what the router should have.
                 connection.send(self.status(None))?;
             }
@@ -163,7 +167,7 @@ impl Agent {
             if connection.approved {
                 let step = match limits::known(&self.store) {
                     // One after the other, as they share the package manager.
-                    Some(limits) if !self.packages.is_busy() => {
+                    Some(limits) if !self.packages.is_busy() && !self.is_upgrading() => {
                         let wanted = self.store.tailscale().filter(|_| !limits.no_tailscale);
                         self.tailscale.tick(wanted)
                     }
@@ -180,8 +184,7 @@ impl Agent {
                 }
             }
             if connection.approved {
-                let is_free =
-                    !self.tailscale.is_busy() && self.upgrades.step() == UpgradeStep::Unspecified;
+                let is_free = !self.tailscale.is_busy() && !self.is_upgrading();
                 if self.firmware.tick(is_free && !self.packages.is_busy()) {
                     reported = None;
                 }
@@ -314,12 +317,12 @@ impl Agent {
             if self.is_installing() {
                 eprintln!("revision {} waits for the upgrade", apply.revision);
                 settled(self.store.recover());
-                held_back = true;
+                held_back = Some(Instant::now());
                 continue;
             }
             // What it needs comes first, as that may take minutes. Then the server
             // sends it again, unless an admin has something else in mind by then.
-            let is_free = !self.tailscale.is_busy() && !self.firmware.is_busy();
+            let is_free = self.is_free();
             let is_good = self.store.accepts(&apply);
             let needs_restart = is_good && packages::needs_restart(&apply);
             if self.packages.is_busy()
@@ -328,7 +331,7 @@ impl Agent {
             {
                 eprintln!("revision {} waits for software", apply.revision);
                 settled(self.store.recover());
-                held_back = true;
+                held_back = Some(Instant::now());
                 reported = None;
                 continue;
             }
@@ -346,7 +349,7 @@ impl Agent {
                 eprintln!("{reason}");
                 settled(self.store.recover());
                 self.store.reject(apply.revision, reason);
-                held_back = true;
+                held_back = Some(Instant::now());
                 continue;
             }
             eprintln!("applying revision {}", apply.revision);
@@ -397,13 +400,26 @@ impl Agent {
         reboot.map(drop).map_err(|e| format!("It cannot: {e}"))
     }
 
+    /// Whether nothing else changes the router, so that something can be installed.
+    fn is_free(&mut self) -> bool {
+        !self.tailscale.is_busy() && !self.firmware.is_busy() && !self.is_upgrading()
+    }
+
     /// Whether the package manager may restart this agent at any moment.
     fn is_installing(&mut self) -> bool {
-        if self.upgrades.step() != UpgradeStep::Installing {
-            self.installing = None;
+        self.is_upgrading() && self.upgrades.step() == UpgradeStep::Installing
+    }
+
+    /// Whether another process is about to replace this agent.
+    fn is_upgrading(&mut self) -> bool {
+        let step = self.upgrades.step();
+        if step == UpgradeStep::Unspecified {
+            self.upgrading = None;
             return false;
         }
-        let since = *self.installing.get_or_insert_with(Instant::now);
+        let known = self.upgrading.filter(|(known, _)| *known == step);
+        let since = known.map_or_else(Instant::now, |(_, since)| since);
+        self.upgrading = Some((step, since));
         if since.elapsed() > upgrade::HOLD_TIMEOUT {
             eprintln!("the upgrade is gone");
             self.upgrades.set_step(UpgradeStep::Unspecified);
