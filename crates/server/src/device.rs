@@ -564,12 +564,14 @@ fn sanitize_state(report: &mut Report) {
     }
     let fix = |text: &mut String| *text = clean(text);
 
+    // Unlike names, they can have a dash, such as bridge-vlan.
+    let is_type = |kind: &str| policy::is_section_name(&kind.replace('-', "_"));
     let mut left = 1500;
     report.config.truncate(8);
     for package in &mut report.config {
         fix(&mut package.name);
         package.sections.retain(|s| {
-            policy::is_section_name(&s.r#type)
+            is_type(&s.r#type)
                 && (s.name.is_empty() || policy::is_section_name(&s.name))
                 && s.name.len().max(s.r#type.len()) <= 64
                 && s.fingerprint.len() <= 32
@@ -997,6 +999,23 @@ mod tests {
     use std::net::{SocketAddr, TcpStream};
     use std::sync::Arc;
     use tokio::task::spawn_blocking;
+
+    /// Without the list of VLANs of a bridge, a network would be offered that cannot work.
+    #[test]
+    fn keeps_all_kinds_of_sections() {
+        let router = crate::samples::gateway();
+        let kinds = |report: &Report| -> Vec<String> {
+            let sections = report.config.iter().flat_map(|p| &p.sections);
+            sections.map(|s| s.r#type.clone()).collect()
+        };
+        assert!(kinds(&router).contains(&"bridge-vlan".to_string()));
+        let mut odd = router.clone();
+        for kind in ["", "a b", "a\nb", "a'b"] {
+            let section = crate::samples::section(kind, "x", &[]);
+            odd.config[0].sections.push(section);
+        }
+        assert_eq!(kinds(&sanitize(odd)), kinds(&router));
+    }
 
     /// Whatever text a report can have, also in fields that are new.
     #[test]
