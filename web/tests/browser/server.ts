@@ -90,6 +90,7 @@ const start = () => ({
   channels: {} as MessageInitShape<typeof P.ChannelPlanSchema>,
   metrics: {} as MessageInitShape<typeof P.MetricsSchema>,
   outages: {} as MessageInitShape<typeof P.OutagesSchema>,
+  switchMetrics: {} as MessageInitShape<typeof P.MetricsSchema>,
   switches: {} as MessageInitShape<typeof P.SwitchesSchema>,
   events: {} as MessageInitShape<typeof P.EventsSchema>,
   settings: create(S.SiteSettingsSchema, { country: "CH" }),
@@ -320,6 +321,8 @@ export async function serve(page: Page): Promise<State> {
       };
       return done();
     }
+    if (on("GET", /\/switches\/\d+\/metrics\/\d+$/))
+      return answer(P.MetricsSchema, state.switchMetrics);
     if (on("GET", /\/switches\/\d+\/changes$/))
       return answer(P.SwitchChangesSchema, {
         changes: [

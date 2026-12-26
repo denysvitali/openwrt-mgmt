@@ -2,6 +2,7 @@
 
 use crate::auth::Access;
 use crate::device::clean;
+use crate::swos::Counters;
 use crate::{App, daily, events};
 use openwrt_mgmt_proto::Message;
 use openwrt_mgmt_proto::otel::{
@@ -471,7 +472,7 @@ pub async fn query(
         .execute(&mut *tx)
         .await?;
     let hours = hours.clamp(1, i64::from(KEEP_DAYS) * 24);
-    let step = (hours * 3600 / MAX_POINTS / 60).max(1) * 60;
+    let step = step_of(hours);
     let points: Vec<Point> = sqlx::query_as(AssertSqlSafe(format!(
         "WITH wanted AS MATERIALIZED (
              SELECT id, device_id, name, attributes, counter FROM series WHERE {wanted}),
@@ -502,6 +503,109 @@ pub async fn query(
         step: step as u32,
         series: into_series(points, step),
     })
+}
+
+/// Remembers what a switch counts, unless it is too early for another one. Not along with
+/// those of the router that reads it, as they come at another time.
+pub async fn store_switch(
+    app: &App,
+    switch: i64,
+    counters: &Counters,
+    errors: Vec<Option<f64>>,
+    temperature: Option<i32>,
+) -> Result<(), sqlx::Error> {
+    let (received, sent) = counters.bytes();
+    let mut tx = begin_unhurried(app).await?;
+    sqlx::query(
+        "INSERT INTO switch_sample (switch_id, received, sent, errors, temperature)
+         SELECT id, $2, $3, $4, $5 FROM switch WHERE id = $1 AND NOT EXISTS (
+             SELECT FROM switch_sample WHERE switch_id = $1 AND at > now() - interval '20 seconds')
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(switch)
+    .bind(received)
+    .bind(sent)
+    .bind(errors)
+    .bind(temperature.map(|t| t as f32))
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await
+}
+
+/// The same for a switch as [`query`] for a router. Ports are interfaces, called by their
+/// number. Those that never had anything on them are left out.
+pub async fn of_switch(app: &App, org: i64, switch: i64, hours: i64) -> Result<Metrics, Error> {
+    let own = app.0.charts.of(org);
+    let _own = own.acquire().await?;
+    let _any = app.0.charts.all.acquire().await?;
+    let mut tx = app.0.db.begin().await?;
+    sqlx::query("SET LOCAL statement_timeout = '15s'")
+        .execute(&mut *tx)
+        .await?;
+    let hours = hours.clamp(1, i64::from(KEEP_DAYS) * 24);
+    let step = step_of(hours);
+    let ports: Vec<(i64, i64, f64, f64, f64)> = sqlx::query_as(
+        "SELECT port, floor(extract(epoch FROM at) / $3)::bigint * $3 AS step,
+             max(r), max(s), coalesce(max(e), 0)
+         FROM switch_sample
+         CROSS JOIN unnest(received, sent, errors) WITH ORDINALITY AS u (r, s, e, port)
+         WHERE switch_id = $1 AND at > now() - make_interval(hours => $2::int)
+             AND r IS NOT NULL AND s IS NOT NULL AND r + s > 0
+         GROUP BY 1, 2 ORDER BY 1, 2",
+    )
+    .bind(switch)
+    .bind(hours)
+    .bind(step)
+    .fetch_all(&mut *tx)
+    .await?;
+    let heat: Vec<(i64, f64, f64)> = sqlx::query_as(
+        "SELECT floor(extract(epoch FROM at) / $3)::bigint * $3 AS step,
+             avg(temperature)::float8, max(temperature)::float8
+         FROM switch_sample WHERE switch_id = $1 AND temperature IS NOT NULL
+             AND at > now() - make_interval(hours => $2::int)
+         GROUP BY 1 ORDER BY 1",
+    )
+    .bind(switch)
+    .bind(hours)
+    .bind(step)
+    .fetch_all(&mut *tx)
+    .await?;
+    let point = |id: i64, name: &str, attributes: String, at, value, highest| Point {
+        id: id as i32,
+        device_id: 0,
+        name: name.into(),
+        attributes,
+        counter: name != HEAT,
+        at,
+        value,
+        highest,
+    };
+    const HEAT: &str = "hw.temperature";
+    let mut points = Vec::new();
+    for port in ports.chunk_by(|a, b| a.0 == b.0) {
+        let number = port[0].0;
+        let own = format!("network.interface.name={number}");
+        let way = |way| format!("{own}\nnetwork.io.direction={way}");
+        let io = "system.network.io";
+        let bytes = port.iter();
+        points.extend(bytes.map(|p| point(number * 3, io, way("receive"), p.1, p.2, p.2)));
+        let bytes = port.iter();
+        points.extend(bytes.map(|p| point(number * 3 + 1, io, way("transmit"), p.1, p.3, p.3)));
+        let broken = "system.network.errors";
+        let errors = port.iter();
+        points.extend(errors.map(|p| point(number * 3 + 2, broken, way("receive"), p.1, p.4, p.4)));
+    }
+    let heat = heat.into_iter();
+    points.extend(heat.map(|(at, average, most)| point(0, HEAT, String::new(), at, average, most)));
+    Ok(Metrics {
+        step: step as u32,
+        series: into_series(points, step),
+    })
+}
+
+/// How many seconds there are between two values of a chart.
+fn step_of(hours: i64) -> i64 {
+    (hours * 3600 / MAX_POINTS / 60).max(1) * 60
 }
 
 /// How many clients to list by what they use.
@@ -599,6 +703,7 @@ pub async fn clean_up(app: App) {
         for query in [
             "DELETE FROM sample WHERE at < now() - make_interval(days => $1)",
             "DELETE FROM client_sample WHERE at < now() - make_interval(days => $1)",
+            "DELETE FROM switch_sample WHERE at < now() - make_interval(days => $1)",
             "DELETE FROM series WHERE last_used < current_date - $1 - 1",
             // One longer than needed, so that it is clear since when it is known.
             "DELETE FROM server_run WHERE alive_at < now() - make_interval(days => $1 + 1)",

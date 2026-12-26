@@ -368,6 +368,7 @@ fn things(site: &str, device: &str) -> Vec<(Method, String)> {
         (Method::PUT, format!("{device}/switches/1")),
         (Method::DELETE, format!("{device}/switches/1")),
         (Method::GET, format!("{device}/switches/1/changes")),
+        (Method::GET, format!("{device}/switches/1/metrics/24")),
         (Method::POST, format!("{device}/openwrt/install")),
         (Method::POST, format!("{device}/revisions/1/start")),
         (Method::POST, format!("{device}/revisions/1/continue")),
@@ -1177,10 +1178,12 @@ async fn orgs_cannot_reach_each_other(db: PgPool) {
         password: "x".into(),
     };
     let changes = format!("{own}/changes");
+    let metrics = format!("{own}/metrics/24");
     for (method, path) in [
         (Method::PUT, &own),
         (Method::DELETE, &own),
         (Method::GET, &changes),
+        (Method::GET, &metrics),
     ] {
         let tried = server.send(method.clone(), path, &eve, theirs, save.clone());
         assert_eq!(tried.await.status(), StatusCode::NOT_FOUND, "{method}");

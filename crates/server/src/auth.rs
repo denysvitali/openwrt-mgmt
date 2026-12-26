@@ -49,7 +49,7 @@ pub struct Actor {
 /// - Neither the answer nor an error may say anything about other sites, not even
 ///   that there are any.
 /// - No change may reach a router elsewhere, see `rollout::check_own`.
-const FOR_SOME_SITES: [(Method, &str); 56] = [
+const FOR_SOME_SITES: [(Method, &str); 57] = [
     (Method::GET, "/api/overview"),
     (Method::GET, "/api/clients"),
     (Method::GET, "/api/events"),
@@ -105,6 +105,10 @@ const FOR_SOME_SITES: [(Method, &str); 56] = [
     (Method::PUT, "/api/devices/{id}/switches/{switch}"),
     (Method::DELETE, "/api/devices/{id}/switches/{switch}"),
     (Method::GET, "/api/devices/{id}/switches/{switch}/changes"),
+    (
+        Method::GET,
+        "/api/devices/{id}/switches/{switch}/metrics/{hours}",
+    ),
     (Method::GET, "/api/devices/{id}/replace/{old}"),
     (Method::POST, "/api/devices/{id}/replace/{old}"),
     (Method::GET, "/api/devices/{id}/move/{site}"),

@@ -399,7 +399,9 @@ as `link.b`. So a router next to them reads these for the server, every minute (
 - The list of files is part of the agent, which only asks private addresses in networks that the router is in. So a compromised server cannot use this to look around elsewhere.
 - **The password** is that of the only user there is. The server encrypts it, and the router has it in memory for as long as it is connected. It also has to be entered
   again when the address changes, or an editor could have it sent to a device of their own. Anyone who sees the traffic can try passwords on what SwOS takes as proof.
-- What a switch does right now is in memory, as with routers. The database has its last 50 configs, as files. They are compared after putting both into words, so
+- **Charts** show traffic and broken packets of each port, and the temperature, for 30 days. `switch_sample` has one row per switch and minute, apart from those of
+  routers, as these come at another time and have a limit of their own.
+- What else a switch does right now is in memory, as with routers. The database has its last 50 configs, as files. They are compared after putting both into words, so
   that another version of the server does not look like a change.
 - A switch is known by its MAC address. If another one answers at its address, nothing is mixed up, and the portal says so.
 - The portal warns if a port puts devices into a VLAN without being a member, and if the two ends of a cable between two switches have different VLANs. Which port leads

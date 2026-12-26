@@ -967,6 +967,8 @@ message RadioPlan {
 // GET /api/devices/{id}/metrics/{hours}: without what is about a single client.
 // GET /api/sites/{id}/clients/{mac}/metrics/{hours}: how the Wi-Fi of one client
 // was, on all routers of the site.
+// GET /api/devices/{id}/switches/{switch}/metrics/{hours}: of a switch, whose ports are
+// interfaces with their number as a name.
 message Metrics {
   // Seconds between two values.
   uint32 step = 1;

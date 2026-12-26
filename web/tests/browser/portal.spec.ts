@@ -668,3 +668,59 @@ test("many updates of the agent are one line", async ({ page, server }) => {
   await expect(page.getByText("0.6.0.1 → 0.6.0.4, in 3 steps")).toBeVisible();
   await expect(page.getByText("Agent updated")).toHaveCount(1);
 });
+
+test("a switch has charts of its ports", async ({ page, server }) => {
+  const now = Math.floor(Date.now() / 1000);
+  const at = Array.from({ length: 200 }, (_, i) =>
+    BigInt(now - (200 - i) * 360),
+  );
+  const series = (name: string, port: number, way: string, value: number) => ({
+    name,
+    attributes: {
+      "network.interface.name": String(port),
+      "network.io.direction": way,
+    },
+    at,
+    value: at.map((_, i) => value * (1 + Math.sin(i / 9))),
+  });
+  const io = "system.network.io";
+  server.switchMetrics = {
+    step: 360,
+    series: [
+      series(io, 2, "receive", 9e4),
+      series(io, 2, "transmit", 5e5),
+      series(io, 25, "receive", 4e6),
+      series(io, 25, "transmit", 2e5),
+      series("system.network.errors", 25, "receive", 0),
+      { name: "hw.temperature", at, value: at.map(() => 62) },
+    ],
+  };
+  const ports = [
+    { number: 2, name: "Printer", up: true, speed: 100 },
+    { number: 25, name: "Uplink", up: true, speed: 10000 },
+  ];
+  server.switches = {
+    switches: [
+      {
+        id: 9n,
+        address: "10.1.0.2",
+        state: SwitchState.ONLINE,
+        name: "sw-1",
+        readAt: BigInt(now),
+        ports,
+      },
+    ],
+  };
+  await page.goto("/#routers/10/switches");
+  await page.getByRole("button", { name: "sw-1" }).click();
+  const dialog = page.getByRole("dialog");
+  // The busiest one comes first.
+  await expect(dialog.getByLabel("Port", { exact: true })).toHaveValue("25");
+  await expect(dialog.getByText("Broken packets on 25 · Uplink")).toBeVisible();
+  await dialog.getByLabel("Port", { exact: true }).selectOption("2 · Printer");
+  await expect(dialog.getByText("Broken packets on 2 · Printer")).toBeVisible();
+  await expect(dialog.getByText("Busiest ports")).toBeVisible();
+  await expect(dialog.getByText("Temperature")).toBeVisible();
+  const tooWide = await dialog.evaluate((d) => d.scrollWidth - d.clientWidth);
+  expect(tooWide).toBeLessThanOrEqual(0);
+});

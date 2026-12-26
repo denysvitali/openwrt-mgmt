@@ -227,6 +227,21 @@ impl Files {
         }
     }
 
+    /// Broken packets that each port received.
+    pub fn errors(&self) -> Vec<Option<f64>> {
+        let ports = 0..self.ports();
+        ports
+            .map(|p| Some(self.at("stats.b", "rfcs", p)? as f64))
+            .collect()
+    }
+
+    /// In °C, if it tells.
+    pub fn temperature(&self) -> Option<i32> {
+        // Below zero, it goes around.
+        let temperature = self.number("sys.b", "temp")? as u32 as i32;
+        Some(temperature).filter(|t| (-50..200).contains(t) && *t != 0)
+    }
+
     /// All but what the server knows better. `names` are those of devices, by MAC address.
     pub fn describe(&self, names: &HashMap<String, String>) -> Switch {
         const SPEEDS: [u32; 7] = [10, 100, 1000, 10000, 5000, 2500, 40000];
@@ -280,10 +295,7 @@ impl Files {
             serial: self.text("sys.b", "sid"),
             mac: self.mac(),
             uptime_secs: self.counters().uptime as u64,
-            temperature: (self.number("sys.b", "temp"))
-                // Below zero, it goes around.
-                .map(|t| t as u32 as i32)
-                .filter(|t| (-50..200).contains(t) && *t != 0),
+            temperature: self.temperature(),
             ports: ports.collect(),
             vlans: vlans.into_iter().map(|(_, vlan)| vlan).collect(),
             warnings: self.warnings(),
@@ -531,6 +543,13 @@ pub struct Counters {
 }
 
 impl Counters {
+    /// Bytes that each port received and sent.
+    pub fn bytes(&self) -> (Vec<Option<f64>>, Vec<Option<f64>>) {
+        let both = self.bytes.iter();
+        both.map(|b| b.map(|(rx, tx)| (rx as f64, tx as f64)).unzip())
+            .unzip()
+    }
+
     /// Bytes per second since `old`, by port. Nothing if it started again since, or someone
     /// reset them.
     pub fn since(&self, old: &Self) -> Vec<Option<(f64, f64)>> {

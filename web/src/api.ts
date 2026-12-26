@@ -138,6 +138,16 @@ export const switchChanges = async (device: bigint, id: bigint) =>
     await send("GET", `devices/${device}/switches/${id}/changes`),
   );
 
+export const switchMetrics = async (
+  device: bigint,
+  id: bigint,
+  hours: number,
+) =>
+  read(
+    MetricsSchema,
+    await send("GET", `devices/${device}/switches/${id}/metrics/${hours}`),
+  );
+
 /** Adds one without an id. An empty password stays as it is. */
 export const saveSwitch = (
   device: bigint,

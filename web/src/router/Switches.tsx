@@ -39,6 +39,7 @@ import {
   useLoad,
 } from "../ui";
 import type { TabProps } from "./Edit";
+import { SwitchCharts } from "./SwitchCharts";
 
 const STATES: Record<SwitchState, [string, string]> = {
   [SwitchState.UNSPECIFIED]: ["gray", "Waiting for the router"],
@@ -413,6 +414,13 @@ function Details({
             </Button>
           )}
         </Stack>
+      )}
+      {item.readAt > 0n && (
+        <SwitchCharts
+          device={device}
+          item={item}
+          names={new Map(item.ports.map((p) => [`${p.number}`, portName(p)]))}
+        />
       )}
       {devices.length > 0 && (
         <Stack gap="xs">

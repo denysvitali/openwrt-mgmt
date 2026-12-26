@@ -10,6 +10,7 @@ use crate::events::{self, About};
 use crate::fleet::NO_KEY;
 use crate::http::{Body, Error, Proto, Result, missing, refuse};
 use crate::swos::{self, CONFIG, Counters, Files, ranges};
+use crate::telemetry::{self, Subject};
 use crate::vault::Vault;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
@@ -17,8 +18,8 @@ use axum::routing::{get, put};
 use axum::{Extension, Router};
 use openwrt_mgmt_proto::Message;
 use openwrt_mgmt_proto::portal::{
-    EventKind, FoundSwitch, SaveSwitchRequest, Switch, SwitchChange, SwitchChanges, SwitchPort,
-    SwitchState, Switches,
+    EventKind, FoundSwitch, Metrics, SaveSwitchRequest, Switch, SwitchChange, SwitchChanges,
+    SwitchPort, SwitchState, Switches,
 };
 use openwrt_mgmt_proto::v1::{Report, SwitchLogin, SwitchProblem, SwitchReport, WatchSwitches};
 use sqlx::PgConnection;
@@ -49,6 +50,10 @@ pub fn routes() -> Router<App> {
             put(save).delete(remove),
         )
         .route("/api/devices/{id}/switches/{switch}/changes", get(changes))
+        .route(
+            "/api/devices/{id}/switches/{switch}/metrics/{hours}",
+            get(metrics),
+        )
 }
 
 /// How the password of a switch is sealed.
@@ -154,6 +159,8 @@ pub async fn store(
             if let Some(old) = before.get(&id) {
                 sight.rates = counters.since(old);
             }
+            let temperature = files.temperature();
+            telemetry::store_switch(app, id, &counters, files.errors(), temperature).await?;
             before.insert(id, counters);
             sight.files = report.files;
         } else {
@@ -613,25 +620,54 @@ async fn remove(
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn changes(
-    State(app): State<App>,
-    DeviceId(device): DeviceId,
-    Path((_, id)): Path<(i64, i64)>,
-) -> Result<Proto<SwitchChanges>> {
+/// Whether the router reads this switch.
+async fn check_reads(app: &App, device: i64, id: i64) -> Result<()> {
     let query = "SELECT EXISTS (SELECT FROM switch WHERE id = $1 AND device_id = $2)";
     let exists: bool = sqlx::query_scalar(query)
         .bind(id)
         .bind(device)
         .fetch_one(&app.0.db)
         .await?;
-    if !exists {
-        return Err(missing("switch"));
-    }
+    exists.then_some(()).ok_or_else(|| missing("switch"))
+}
+
+async fn metrics(
+    State(app): State<App>,
+    Extension(access): Extension<Access>,
+    DeviceId(device): DeviceId,
+    Path((_, id, hours)): Path<(i64, i64, i64)>,
+) -> Result<Proto<Metrics>> {
+    check_reads(&app, device, id).await?;
+    let subject = Subject::Router(device);
+    let Some(hours) = telemetry::visible(&app, &access, subject, hours).await? else {
+        return Ok(Proto(Metrics::default()));
+    };
+    let metrics = telemetry::of_switch(&app, access.org, id, hours).await;
+    Ok(Proto(metrics.map_err(Error::Internal)?))
+}
+
+async fn changes(
+    State(app): State<App>,
+    Extension(access): Extension<Access>,
+    DeviceId(device): DeviceId,
+    Path((_, id)): Path<(i64, i64)>,
+) -> Result<Proto<SwitchChanges>> {
+    check_reads(&app, device, id).await?;
+    // What it was in another site is not for people who only see this one.
+    let only_here = access.sites().map(|_| device);
+    let changes = configs(&app, id, only_here).await?;
+    Ok(Proto(SwitchChanges { changes }))
+}
+
+/// How the config of a switch has changed. With a router, only since that one is in its site.
+async fn configs(app: &App, id: i64, since: Option<i64>) -> Result<Vec<SwitchChange>> {
     let rows: Vec<(i64, Vec<u8>)> = sqlx::query_as(
         "SELECT extract(epoch FROM at)::bigint, files FROM switch_config WHERE switch_id = $1
+         AND at > coalesce((SELECT came_at FROM device WHERE id = $2), '-infinity')
          ORDER BY id DESC",
     )
     .bind(id)
+    .bind(since)
     .fetch_all(&app.0.db)
     .await?;
     let mut configs = Vec::new();
@@ -645,9 +681,7 @@ async fn changes(
             at: *at,
             lines: (configs.get(i + 1)).map_or_else(Vec::new, |(_, old)| swos::changes(old, new)),
         });
-    Ok(Proto(SwitchChanges {
-        changes: changes.collect(),
-    }))
+    Ok(changes.collect())
 }
 
 #[cfg(test)]
@@ -696,6 +730,12 @@ mod tests {
             panic!("the list does not work");
         };
         all.switches
+    }
+
+    /// Without who asks.
+    async fn changes_of(app: &App, id: i64) -> Vec<SwitchChange> {
+        let known = configs(app, id, None).await;
+        known.unwrap_or_else(|_| panic!("no changes"))
     }
 
     async fn events(db: &PgPool) -> Vec<(String, String)> {
@@ -753,11 +793,8 @@ mod tests {
         later.remove("fwd.b");
         hear(says(id, later)).await;
         assert_eq!(events(&db).await.len(), 1);
-        let known = changes(State(app.clone()), DeviceId(device), Path((device, id))).await;
-        let Ok(Proto(known)) = known else {
-            panic!("no changes")
-        };
-        let lines: Vec<usize> = known.changes.iter().map(|c| c.lines.len()).collect();
+        let known = changes_of(&app, id).await;
+        let lines: Vec<usize> = known.iter().map(|c| c.lines.len()).collect();
         assert_eq!(lines, [2, 0]);
 
         // What it cannot read now is shown as it was.
@@ -790,6 +827,95 @@ mod tests {
         app.0.online.disconnect(device);
         let state = shown(&app, device).await[0].state();
         assert_eq!(state, SwitchState::RouterOffline);
+    }
+
+    #[sqlx::test]
+    async fn charts_what_it_counts(db: PgPool) {
+        let (app, device) = app_with_router(&db).await;
+        let id = add_switch(&db, device, "10.1.1.2").await;
+        let hear = async |files| {
+            store(&app, device, says(id, files), &mut HashMap::new())
+                .await
+                .unwrap();
+        };
+        hear(css326()).await;
+        // Too early for another one.
+        hear(css326()).await;
+        let count = "SELECT count(*) FROM switch_sample";
+        let count: i64 = sqlx::query_scalar(count).fetch_one(&db).await.unwrap();
+        assert_eq!(count, 1);
+        let earlier = "UPDATE switch_sample SET at = at - interval '1 minute'";
+        sqlx::query(earlier).execute(&db).await.unwrap();
+        // 6000 bytes more on port 2, and a broken packet.
+        let mut files = with(
+            "stats.b",
+            "rb:[0x00000000,0x00001a0d",
+            "rb:[0x00000000,0x0000317d",
+        );
+        let stats = files.get_mut("stats.b").unwrap();
+        *stats = stats.replacen(
+            "rfcs:[0x00000000,0x00000000",
+            "rfcs:[0x00000000,0x00000006",
+            1,
+        );
+        hear(files).await;
+
+        let metrics = telemetry::of_switch(&app, 1, id, 1).await.unwrap();
+        assert_eq!(metrics.step, 60);
+        let of = |name: &str, port: &str, way: &str| {
+            let mut all = metrics.series.iter().filter(|s| s.name == name);
+            let found = all.find(|s| {
+                s.attributes
+                    .get("network.interface.name")
+                    .is_none_or(|n| n == port)
+                    && s.attributes
+                        .get("network.io.direction")
+                        .is_none_or(|w| w == way)
+            });
+            found.map(|s| s.value.clone())
+        };
+        let io = "system.network.io";
+        assert_eq!(of(io, "2", "receive").unwrap(), [100.0]);
+        assert_eq!(of(io, "2", "transmit").unwrap(), [0.0]);
+        assert_eq!(of("system.network.errors", "2", "receive").unwrap(), [0.1]);
+        assert_eq!(of("hw.temperature", "", "").unwrap(), [62.0, 62.0]);
+        // Nothing was ever on this one.
+        assert_eq!(of(io, "4", "receive"), None);
+        let ports: HashSet<&String> = (metrics.series.iter())
+            .filter_map(|s| s.attributes.get("network.interface.name"))
+            .collect();
+        assert_eq!(ports.len(), 4);
+        // They go away with it.
+        sqlx::query("DELETE FROM switch")
+            .execute(&db)
+            .await
+            .unwrap();
+        let metrics = telemetry::of_switch(&app, 1, id, 720).await.unwrap();
+        assert!(metrics.series.is_empty());
+    }
+
+    #[sqlx::test]
+    async fn what_was_in_another_site_stays_there(db: PgPool) {
+        let (app, device) = app_with_router(&db).await;
+        let id = add_switch(&db, device, "10.1.1.2").await;
+        let hear = async |files| {
+            store(&app, device, says(id, files), &mut HashMap::new())
+                .await
+                .unwrap();
+        };
+        hear(css326()).await;
+        let earlier = "UPDATE switch_config SET at = at - interval '1 hour'";
+        sqlx::query(earlier).execute(&db).await.unwrap();
+        let came = "UPDATE device SET came_at = now() - interval '1 minute'";
+        sqlx::query(came).execute(&db).await.unwrap();
+        hear(with("fwd.b", "dvid:[0x001e", "dvid:[0x0014")).await;
+        let lines = |all: &[SwitchChange]| all.iter().map(|c| c.lines.len()).collect::<Vec<_>>();
+        assert_eq!(lines(&changes_of(&app, id).await), [2, 0]);
+        // Not even what it was before the first change here.
+        let Ok(here) = configs(&app, id, Some(device)).await else {
+            panic!("no changes");
+        };
+        assert_eq!(lines(&here), [0]);
     }
 
     #[sqlx::test]
