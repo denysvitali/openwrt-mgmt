@@ -824,6 +824,24 @@ body {
   flex: none;
 }
 
+/* With switches in between, it gets deep. So what is below something starts below its port. */
+@media (max-width: 48em) {
+  .tree li {
+    flex-wrap: wrap;
+  }
+  .tree li > div:not(.mantine-Badge-root) {
+    display: contents;
+  }
+  .tree li > div:not(.mantine-Badge-root) > :first-child {
+    flex: 1;
+  }
+  .tree li ul {
+    flex: 0 0 calc(100% - 14px);
+    min-width: 0;
+    margin: 0 0 0 14px;
+  }
+}
+
 /* What is waiting to be applied */
 
 .change-bar {

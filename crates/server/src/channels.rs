@@ -4,6 +4,7 @@
 use crate::render::{band_of, scalar};
 use openwrt_mgmt_proto::settings::{Band, Radio, SiteSettings};
 use openwrt_mgmt_proto::v1::{RadioChannels, Report, Section};
+use std::collections::{BTreeSet, HashMap};
 
 #[derive(Debug, PartialEq)]
 pub enum Verdict {
@@ -126,6 +127,40 @@ pub fn forbidden(radio: &str, country: &str, channel: &str, width: u32, bad: u32
     }
 }
 
+/// By router, if its 2.4 GHz channel reaches into that of another one next to it. On the
+/// same channel, they would take turns. Each with its name, all of one site.
+pub fn overlaps(routers: &[(i64, &str, &Report)]) -> HashMap<i64, String> {
+    /// How far a channel reaches.
+    const NEXT: u32 = 5;
+    let channels: Vec<BTreeSet<u32>> = (routers.iter())
+        .map(|(_, _, report)| {
+            let on_air = report.access_points.iter().filter(|a| a.frequency_mhz > 0);
+            let on_air = on_air.map(|a| at(a.frequency_mhz));
+            on_air
+                .filter(|(b, _)| *b == Band::Band2g)
+                .map(|(_, c)| c)
+                .collect()
+        })
+        .collect();
+    let mut found = HashMap::new();
+    for (i, (id, ..)) in routers.iter().enumerate() {
+        for own in &channels[i] {
+            let others = (0..routers.len()).filter(|o| *o != i);
+            let mut pairs = others.flat_map(|o| channels[o].iter().map(move |c| (o, *c)));
+            if let Some((other, channel)) =
+                pairs.find(|(_, c)| (1..NEXT).contains(&c.abs_diff(*own)))
+            {
+                let name = routers[other].1;
+                found.insert(
+                    *id,
+                    format!("Channel {own} reaches into channel {channel} of {name}"),
+                );
+            }
+        }
+    }
+    found
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -207,5 +242,31 @@ mod tests {
         set(&router("00"), &[], "149").unwrap();
         assert_eq!(all_known(&router("00"), &site), []);
         assert_eq!(all_known(&here, &site).len(), 1);
+    }
+
+    #[test]
+    fn finds_channels_that_reach_into_each_other() {
+        let on = |mhz: &[u32]| Report {
+            access_points: (mhz.iter())
+                .map(|mhz| openwrt_mgmt_proto::v1::AccessPoint {
+                    frequency_mhz: *mhz,
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        };
+        // On 6 and 36, 7 and 100, twice on 1, and one that is silent.
+        let all = [&[2437, 5180][..], &[2442, 5500], &[2412], &[2412], &[0]].map(on);
+        let of = |ids: &[usize]| {
+            let routers = ids
+                .iter()
+                .map(|i| (*i as i64, ["a", "b", "c", "d", "e"][*i], &all[*i]));
+            overlaps(&routers.collect::<Vec<_>>())
+        };
+        let found = of(&[0, 1, 2, 3, 4]);
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[&0], "Channel 6 reaches into channel 7 of b");
+        assert_eq!(found[&1], "Channel 7 reaches into channel 6 of a");
+        assert!(of(&[0, 2, 3, 4]).is_empty());
     }
 }

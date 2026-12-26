@@ -16,9 +16,7 @@ What would make people choose this, in the order to build it.
 
 ## Switches
 
-- [ ] **Try it on real switches** (S). The files are from a real CSS326, but the agent has only read a fake one. Then compare the portal with the web page of the switch.
 - [ ] **Charts of their ports** (M). Traffic and errors, as with the ports of routers. Now there is only what goes on right now.
-- [ ] **Switches in the lists and the map of a site** (M). They are only on the page of the router that reads them, and devices behind them do not say so.
 
 ## Wi-Fi
 

@@ -68,7 +68,7 @@ const FILTERS: Filter<Device>[] = [
   { label: "Online", test: (d) => d.online },
   { label: "Offline", test: (d) => !d.online },
   { label: "To review", test: needsReview },
-  { label: "Open to the internet", test: isExposed },
+  { label: "Open from outside", test: isExposed },
   { label: "Needs update", test: (d) => d.vulnerable },
 ];
 
@@ -318,7 +318,19 @@ export const OnlineStatus = ({ device }: { device: Device }) => (
 
 /** The details are on the firewall page. */
 export const Exposed = ({ device }: { device: Device }) =>
-  isExposed(device) && <Status color="orange">Open to the internet</Status>;
+  isExposed(device) && (
+    <Status color="orange">
+      {device.networkInFront
+        ? "Open to the network in front"
+        : "Open to the internet"}
+    </Status>
+  );
+
+/** The details are on the Wi-Fi page. */
+export const ChannelOverlap = ({ device }: { device: Device }) =>
+  device.channelOverlap && (
+    <Status color="orange">2.4 GHz channels overlap</Status>
+  );
 
 /** The details are on the Wi-Fi page. */
 export const SilentWifi = ({ device }: { device: Device }) =>

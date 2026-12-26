@@ -50,6 +50,7 @@ import { type Act, Loading } from "../App";
 import { News } from "../announce";
 import * as api from "../api";
 import {
+  ChannelOverlap,
   Exposed,
   isExposed,
   OnlineStatus,
@@ -178,6 +179,11 @@ export function Router({
             {device.silentWifi.length > 0 && (
               <Anchor href={`#routers/${device.id}/wifi`}>
                 <SilentWifi device={device} />
+              </Anchor>
+            )}
+            {device.channelOverlap && (
+              <Anchor href={`#routers/${device.id}/wifi`}>
+                <ChannelOverlap device={device} />
               </Anchor>
             )}
             {device.vulnerable && (

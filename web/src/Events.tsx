@@ -23,6 +23,7 @@ import { type Event, EventKind } from "../gen/openwrt_mgmt/portal/v1/portal_pb";
 import * as api from "./api";
 import { dayTitle, time } from "./format";
 import { type Column, ErrorNotice, List, Section, Status, useLoad } from "./ui";
+import { foldUpdates } from "./updates";
 
 export const WHAT: Record<EventKind, string> = {
   [EventKind.UNSPECIFIED]: "Something else",
@@ -201,7 +202,7 @@ export function Events({
     >
       {(error || failed) && <ErrorNotice>{error || failed}</ErrorNotice>}
       <List
-        items={events}
+        items={foldUpdates(events, EventKind.UPDATED, (e) => dayTitle(e.at))}
         id={(e) => e.id}
         title="What"
         name={(e) => WHAT[e.kind] ?? WHAT[EventKind.UNSPECIFIED]}

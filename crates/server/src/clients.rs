@@ -7,7 +7,7 @@ use crate::device::Event;
 use crate::http::{Proto, Result, refuse};
 use crate::own::{Own, from_site};
 use crate::render::Subnet;
-use crate::{App, awaited, fleet, render, telemetry, wiring};
+use crate::{App, awaited, fleet, render, switches, telemetry, wiring};
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post};
@@ -92,7 +92,7 @@ async fn list(
     .fetch_all(&app.0.db)
     .await?;
     let known = fleet::known(&app, Some(access.org)).await?;
-    let (mut clients, mut links) = (Vec::new(), Vec::new());
+    let (mut clients, mut links, mut all_switches) = (Vec::new(), Vec::new(), Vec::new());
     for (site, sealed) in sites {
         // Without the key, only the names from there are missing.
         let settings = fleet::open_site(&app, site, sealed.as_deref()).unwrap_or_default();
@@ -110,10 +110,43 @@ async fn list(
         // They know the names.
         routers.sort_by_key(|r| r.access_point);
         let missing = awaited::missing(&app.0.db, site).await?;
-        clients.extend(join(site, &settings, &routers, missing));
-        links.extend(wiring::links(&routers));
+        let mut found = join(site, &settings, &routers, missing);
+        let mut between = wiring::links(&routers);
+        let ids: Vec<i64> = routers.iter().map(|r| r.id).collect();
+        let switches = switches::of_routers(&app, &ids).await?;
+        let (cabling, places) = wiring::Cabling::new(&routers, &switches, &mut between);
+        found.iter_mut().for_each(|c| plug_in(c, &cabling));
+        clients.extend(found);
+        links.extend(between);
+        all_switches.extend(places);
     }
-    Ok(Proto(Clients { clients, links }))
+    Ok(Proto(Clients {
+        clients,
+        links,
+        switches: all_switches,
+    }))
+}
+
+/// Adds what the switches know about a device.
+fn plug_in(client: &mut Client, cabling: &wiring::Cabling) {
+    if let Some(switch) = cabling.named(&client.mac)
+        && client.name.is_empty()
+    {
+        client.name.clone_from(&switch.name);
+    }
+    if client.wifi.is_some() {
+        return;
+    }
+    if let Some((switch, port)) = cabling.place_of(&client.mac) {
+        client.switch_id = switch.id;
+        client.switch_name = match switch.name.as_str() {
+            "" => switch.address.clone(),
+            name => name.into(),
+        };
+        client.switch_port = port;
+        // A router forgets those that say nothing to it.
+        (client.away, client.missing) = (false, false);
+    }
 }
 
 /// A router and what it says.

@@ -103,8 +103,37 @@ impl Found {
         if self.device.as_ref().is_some_and(is_away) {
             opening.text += ". No device has this address now";
         }
+        if let Some(network) = now.and_then(in_front) {
+            let from = opening.text.strip_prefix("Lets the internet reach");
+            opening.text = from.map_or(opening.text.clone(), |rest| {
+                format!("Lets {network} reach{rest}")
+            });
+        }
         opening
     }
+}
+
+/// The network between this router and another one in front of it. `None` if the internet
+/// reaches this one directly, also over IPv6, or if that is not clear.
+pub fn in_front(now: &Report) -> Option<String> {
+    let mut ways = now.interfaces.iter().filter(|i| !i.gateways.is_empty());
+    let addresses: Vec<&String> = ways.by_ref().flat_map(|i| &i.addresses).collect();
+    let is_public = |a: &&String| a.contains(':') && a.starts_with(['2', '3']);
+    // Also of networks without a gateway of their own, as routers hand out parts of one.
+    if now
+        .interfaces
+        .iter()
+        .flat_map(|i| &i.addresses)
+        .any(|a| is_public(&a))
+    {
+        return None;
+    }
+    let mut networks = addresses.iter().filter(|a| !a.contains(':'));
+    let network = Subnet::parse(networks.next()?).filter(|_| networks.next().is_none())?;
+    let mask = u32::MAX.checked_shl(32 - network.prefix).unwrap_or(0);
+    let first = std::net::Ipv4Addr::from_bits(network.address.to_bits() & mask);
+    // Providers use others too, but share those among customers.
+    (network.address.is_private()).then(|| format!("{first}/{}", network.prefix))
 }
 
 fn is_away(now: &Report, ip: &str) -> bool {
@@ -884,6 +913,50 @@ mod tests {
         let openings = openings(&firewall, None);
         assert_eq!(openings.len(), MAX_OPENINGS + 1);
         assert_eq!(openings[MAX_OPENINGS].text, "And 4 more");
+    }
+
+    #[test]
+    fn knows_a_router_in_front() {
+        let wan = |addresses: &[&str]| Report {
+            interfaces: vec![
+                openwrt_mgmt_proto::v1::Interface {
+                    addresses: vec!["10.1.1.1/24".into()],
+                    ..Default::default()
+                },
+                openwrt_mgmt_proto::v1::Interface {
+                    addresses: addresses.iter().map(|a| a.to_string()).collect(),
+                    gateways: vec!["192.168.1.1".into()],
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let front = |addresses: &[&str]| in_front(&wan(addresses));
+        assert_eq!(front(&["192.168.1.101/24"]).unwrap(), "192.168.1.0/24");
+        assert_eq!(
+            front(&["192.168.1.101/24", "fe80::1/64"]).unwrap(),
+            "192.168.1.0/24"
+        );
+        for open in [
+            &["203.0.113.7/24"][..],
+            &["100.64.3.7/10"],
+            &["192.168.1.101/24", "2001:db8::1/64"],
+            &[],
+        ] {
+            assert_eq!(front(open), None, "{open:?}");
+        }
+        assert_eq!(in_front(&Report::default()), None);
+
+        let mut router = defaults();
+        let ssh = [("src", "wan"), ("dest_port", "22"), ("target", "ACCEPT")];
+        router.config[1].sections.push(section("rule", "", &ssh));
+        let device = DeviceSettings::default();
+        let found = Firewall::reported(&device, &router).openings();
+        let text = found[0].at(Some(&wan(&["192.168.1.101/24"]))).text;
+        assert!(
+            text.starts_with("Lets 192.168.1.0/24 reach the router itself"),
+            "{text}"
+        );
     }
 
     #[test]

@@ -302,6 +302,13 @@ message Device {
   repeated string silent_wifi = 42;
   // Set if its cable towards the internet was faster within the last days.
   SlowCable slow_cable = 43;
+  // Another router is in front of it, with this network in between, such as
+  // 192.168.1.0/24. So the openings are for that network, and for the internet only as far
+  // as the other router lets it in. Empty if not, or if nobody knows.
+  string network_in_front = 44;
+  // Its 2.4 GHz channel reaches into that of another router of the site, in plain words.
+  // Two on the same channel take turns, but these disturb each other.
+  string channel_overlap = 45;
 }
 
 message SlowCable {
@@ -456,6 +463,25 @@ message Clients {
   repeated Client clients = 1;
   // One for each router that is online.
   repeated RouterLink links = 2;
+  // One for each switch that a router can read right now.
+  repeated SwitchLink switches = 3;
+}
+
+// Where a switch is, seen from the router at the top of its site.
+message SwitchLink {
+  int64 id = 1;
+  string name = 2;
+  string address = 3;
+  // The router that reads it.
+  int64 device_id = 4;
+  // The router above it, with other switches in between or not. 0 if that is not clear.
+  int64 parent_id = 5;
+  // The closest switch in between, or 0.
+  int64 parent_switch_id = 6;
+  // On the closest one: the number of a port of a switch, or the name of one of a router.
+  string parent_port = 7;
+  // In Mbit/s, 0 if unknown.
+  uint32 speed = 8;
 }
 
 // How a router is connected to the others of its site.
@@ -472,6 +498,10 @@ message RouterLink {
   bool wifi = 5;
   // The port of this router that leads there or to the internet, if known.
   string uplink = 6;
+  // The closest switch in between, if one is known, and the number of its port. The
+  // speed is that of this port then.
+  int64 switch_id = 7;
+  uint32 switch_port = 8;
 }
 
 message Client {
@@ -499,6 +529,10 @@ message Client {
   bool paused = 30;
   // The same, but only at certain times.
   bool paused_at_times = 40;
+  // The switch that it is plugged into, if one is known, and the number of its port.
+  int64 switch_id = 41;
+  string switch_name = 42;
+  uint32 switch_port = 43;
 }
 
 message WifiLink {
@@ -1204,9 +1238,9 @@ message SwitchPort {
   uint32 default_vlan = 6;
   // It is a member of these.
   repeated uint32 vlans = 7;
-  // In bytes per second, from its point of view.
-  double received_per_sec = 8;
-  double sent_per_sec = 9;
+  // In bytes per second, from its point of view. Unset until it was read twice.
+  optional double received_per_sec = 8;
+  optional double sent_per_sec = 9;
   // That arrived broken, since the switch started or someone reset them.
   uint64 errors = 10;
   // Those that it hears on this port.

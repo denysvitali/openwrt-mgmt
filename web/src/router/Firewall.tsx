@@ -106,8 +106,12 @@ export function Firewall(props: TabProps) {
     <>
       {device.openings.length > 0 && (
         <Section
-          title="From the internet"
-          about="What the firewall of this router lets in right now"
+          title={device.networkInFront ? "From outside" : "From the internet"}
+          about={
+            device.networkInFront
+              ? `What the firewall of this router lets in right now. Another router is in front of it, so the internet only gets here if that one lets it, but everything in ${device.networkInFront} can.`
+              : "What the firewall of this router lets in right now"
+          }
         >
           <Stack gap={6}>
             {device.openings.map((opening) => (

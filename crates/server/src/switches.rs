@@ -17,8 +17,8 @@ use axum::routing::{get, put};
 use axum::{Extension, Router};
 use openwrt_mgmt_proto::Message;
 use openwrt_mgmt_proto::portal::{
-    EventKind, FoundSwitch, SaveSwitchRequest, Switch, SwitchChange, SwitchChanges, SwitchState,
-    Switches,
+    EventKind, FoundSwitch, SaveSwitchRequest, Switch, SwitchChange, SwitchChanges, SwitchPort,
+    SwitchState, Switches,
 };
 use openwrt_mgmt_proto::v1::{Report, SwitchLogin, SwitchProblem, SwitchReport, WatchSwitches};
 use sqlx::PgConnection;
@@ -264,7 +264,21 @@ async fn list(State(app): State<App>, DeviceId(device): DeviceId) -> Result<Prot
     let online = app.0.online.contains(device);
     let report = app.0.online.report(device);
     let heard = app.0.online.switches(device).unwrap_or_default();
-    let names = names(report.as_ref());
+    let mut names = names(report.as_ref());
+    let routers: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT id, hostname FROM device WHERE approved AND hostname <> ''
+         AND site_id = (SELECT site_id FROM device WHERE id = $1)",
+    )
+    .bind(device)
+    .fetch_all(&mut *db)
+    .await?;
+    for (id, name) in routers {
+        let devices = app.0.online.report(id).map_or_else(Vec::new, |r| r.devices);
+        // Tunnels have none, or only zeros.
+        let macs = devices.into_iter().map(|d| d.mac.to_ascii_lowercase());
+        let macs = macs.filter(|m| !["", "00:00:00:00:00:00"].contains(&m.as_str()));
+        names.extend(macs.map(|mac| (mac, name.clone())));
+    }
     let mut switches = Vec::new();
     for row in &rows {
         let sight = heard.get(&row.id).cloned().flatten();
@@ -277,8 +291,7 @@ async fn list(State(app): State<App>, DeviceId(device): DeviceId) -> Result<Prot
             Some(sight) if state == SwitchState::Online => {
                 let mut switch = Files::parse(&sight.files).describe(&names);
                 for (port, rates) in switch.ports.iter_mut().zip(&sight.rates) {
-                    let (received, sent) = rates.unwrap_or_default();
-                    (port.received_per_sec, port.sent_per_sec) = (received, sent);
+                    (port.received_per_sec, port.sent_per_sec) = rates.unzip();
                 }
                 switch
             }
@@ -315,58 +328,122 @@ fn as_it_was(mut switch: Switch) -> Switch {
     switch
 }
 
-/// Finds out which ports lead to other switches of the list, and compares both ends.
-fn connect(switches: &mut [Switch]) {
-    let known: HashMap<String, (usize, String)> = (switches.iter().enumerate())
-        .filter(|(_, s)| !s.mac.is_empty())
-        .map(|(i, s)| (s.mac.clone(), (i, titled(&s.name, &s.address))))
-        .collect();
-    // The port of the first that leads to the second.
-    let mut links: HashMap<(usize, usize), usize> = HashMap::new();
-    for (i, switch) in switches.iter_mut().enumerate() {
-        for (number, port) in switch.ports.iter_mut().enumerate() {
-            let behind = port.clients.iter().filter_map(|c| known.get(&c.mac));
-            let behind: HashMap<usize, String> = behind.filter(|(o, _)| *o != i).cloned().collect();
-            for (other, name) in behind {
-                links.insert((i, other), number);
-                port.leads_to.push(name);
+/// Which port of a switch leads to another one, by their places in the list.
+pub type Ends = HashMap<(usize, usize), usize>;
+
+/// A switch that nobody talked to for a while is only heard by those that did, so one end
+/// is enough: what is on the other ports there has to be behind the same port here.
+pub fn ends(switches: &[&Switch]) -> Ends {
+    let mut ends = Ends::new();
+    for (from, switch) in switches.iter().enumerate() {
+        for (to, other) in switches.iter().enumerate().filter(|(to, _)| *to != from) {
+            let hears = |p: &SwitchPort| p.clients.iter().any(|c| c.mac == other.mac);
+            if let Some(port) = switch.ports.iter().position(hears)
+                && !other.mac.is_empty()
+            {
+                ends.insert((from, to), port);
             }
-            port.leads_to.sort();
         }
     }
+    let known: Vec<_> = ends.iter().map(|(ends, port)| (*ends, *port)).collect();
+    for ((from, to), port) in known {
+        if ends.contains_key(&(to, from)) {
+            continue;
+        }
+        let ports = switches[from].ports.iter().enumerate();
+        let near: HashSet<&str> = (ports.filter(|(p, _)| *p != port))
+            .flat_map(|(_, p)| p.clients.iter().map(|c| c.mac.as_str()))
+            .collect();
+        let ports = switches[to].ports.iter().enumerate();
+        let mut counts: Vec<(usize, usize)> = ports
+            .map(|(p, on)| {
+                let there = on.clients.iter().filter(|c| near.contains(&*c.mac));
+                (there.count(), p)
+            })
+            .collect();
+        counts.sort();
+        // Without a clear answer, there is none.
+        if let [.., (second, _), (most, back)] = counts[..]
+            && most > second
+        {
+            ends.insert((to, from), back);
+        }
+    }
+    ends
+}
+
+/// Whether no other switch of the list is between the two.
+fn are_next(ends: &Ends, count: usize, a: usize, b: usize) -> bool {
+    let same = |from, to, other| ends.get(&(from, other)) == ends.get(&(from, to));
+    !(0..count).any(|c| c != a && c != b && same(a, b, c) && same(b, a, c))
+}
+
+/// Says which ports lead to other switches of the list, and compares both ends.
+fn connect(switches: &mut [Switch]) {
+    let ends = ends(&switches.iter().collect::<Vec<_>>());
+    let count = switches.len();
     let mut warnings = Vec::new();
-    for ((from, to), port) in &links {
-        let Some(back) = links.get(&(*to, *from)).filter(|_| from < to) else {
+    let mut names = Vec::new();
+    for ((from, to), port) in &ends {
+        if !are_next(&ends, count, *from, *to) {
+            continue;
+        }
+        let (here, there) = (&switches[*from], &switches[*to]);
+        let other = titled(&there.name, &there.address);
+        names.push((*from, *port, other.clone()));
+        let Some(back) = ends.get(&(*to, *from)) else {
             continue;
         };
-        let (from, to) = (&switches[*from], &switches[*to]);
-        let (near, far) = (&from.ports[*port], &to.ports[*back]);
-        let only = |a: &[u32], b: &[u32]| -> Vec<u32> {
-            a.iter().filter(|v| !b.contains(v)).copied().collect()
-        };
-        for (here, there, a, b) in [(from, to, near, far), (to, from, far, near)] {
-            let missing = only(&a.vlans, &b.vlans);
-            if missing.is_empty() {
-                continue;
-            }
-            warnings.push((
-                here.id,
-                format!(
-                    "Port {} leads to {}, whose port {} is not in VLAN {}. Devices in there do \
-                     not get across.",
-                    a.number,
-                    titled(&there.name, &there.address),
-                    b.number,
-                    ranges(&missing)
-                ),
-            ));
+        let (near, far) = (&here.ports[*port], &there.ports[*back]);
+        let missing: Vec<u32> = (near.vlans.iter())
+            .filter(|v| !far.vlans.contains(v))
+            .copied()
+            .collect();
+        if !missing.is_empty() {
+            let warning = format!(
+                "Port {} leads to {other}, whose port {} is not in VLAN {}. Devices in there do \
+                 not get across.",
+                near.number,
+                far.number,
+                ranges(&missing)
+            );
+            warnings.push((*from, warning));
         }
     }
-    for (id, warning) in warnings {
-        if let Some(switch) = switches.iter_mut().find(|s| s.id == id) {
-            switch.warnings.push(warning);
-        }
+    warnings.sort();
+    for (switch, warning) in warnings {
+        switches[switch].warnings.push(warning);
     }
+    names.sort();
+    for (switch, port, name) in names {
+        switches[switch].ports[port].leads_to.push(name);
+    }
+}
+
+/// The switches that these routers can read right now, each with the one that does.
+pub async fn of_routers(
+    app: &App,
+    routers: &[i64],
+) -> std::result::Result<Vec<(i64, Switch)>, sqlx::Error> {
+    let rows: Vec<(i64, i64, String)> = sqlx::query_as(
+        "SELECT id, device_id, address FROM switch WHERE device_id = ANY ($1) ORDER BY id",
+    )
+    .bind(routers)
+    .fetch_all(&app.0.db)
+    .await?;
+    let heard: HashMap<i64, Heard> = (routers.iter())
+        .filter_map(|id| Some((*id, app.0.online.switches(*id)?)))
+        .collect();
+    let mut macs = HashSet::new();
+    let found = rows.into_iter().filter_map(|(id, device, address)| {
+        let sight = heard.get(&device)?.get(&id)?.as_ref()?;
+        let mut switch = Files::parse(&sight.files).describe(&HashMap::new());
+        (switch.id, switch.address) = (id, address);
+        // Two routers may read the same one.
+        let is_new = sight.state == SwitchState::Online && macs.insert(switch.mac.clone());
+        is_new.then_some((device, switch))
+    });
+    Ok(found.collect())
 }
 
 /// Neighbors by the same maker that nobody has added.
@@ -578,7 +655,7 @@ mod tests {
     use super::*;
     use crate::samples::app_with_router;
     use crate::swos::tests::{css326, with};
-    use openwrt_mgmt_proto::portal::Switch;
+    use openwrt_mgmt_proto::portal::{Switch, SwitchClient};
     use openwrt_mgmt_proto::v1::{Lease, Neighbor};
     use sqlx::PgPool;
 
@@ -780,6 +857,84 @@ mod tests {
         assert_eq!(both[0].warnings.len(), own[0] + 1);
         assert!(both[0].warnings[own[0]].contains("is not in VLAN 50"));
         assert_eq!(both[1].warnings.len(), own[1]);
+    }
+
+    /// As with a real pair: the first one never hears the second, but both hear what is
+    /// behind the other.
+    #[test]
+    fn one_end_is_enough() {
+        let port = |number, macs: &[&str], vlans: &[u32]| SwitchPort {
+            number,
+            vlans: vlans.into(),
+            clients: (macs.iter())
+                .map(|mac| SwitchClient {
+                    mac: mac.to_string(),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let switch = |name: &str, ports| Switch {
+            name: name.into(),
+            mac: name.into(),
+            address: format!("ip-{name}"),
+            ports,
+            ..Default::default()
+        };
+        let first = switch(
+            "one",
+            vec![
+                port(1, &["ap", "tv"], &[30]),
+                port(2, &["phone", "gw"], &[30, 50]),
+            ],
+        );
+        let second = switch(
+            "two",
+            vec![
+                port(1, &["phone", "gw"], &[30]),
+                port(2, &["one", "ap"], &[30]),
+            ],
+        );
+        let mut both = [first.clone(), second.clone()];
+        connect(&mut both);
+        assert_eq!(both[0].ports[1].leads_to, ["two (ip-two)"]);
+        assert!(both[0].ports[0].leads_to.is_empty());
+        assert_eq!(both[1].ports[1].leads_to, ["one (ip-one)"]);
+        assert!(both[0].warnings[0].contains("is not in VLAN 50"));
+
+        // Nothing in common, so nobody knows.
+        let lonely = switch("one", vec![port(1, &["tv"], &[30]), port(2, &[], &[30])]);
+        let mut both = [lonely, second.clone()];
+        connect(&mut both);
+        assert!(both[0].ports.iter().all(|p| p.leads_to.is_empty()));
+
+        // With a third one in between, the outer ones are not next to each other.
+        let middle = switch(
+            "mid",
+            vec![
+                port(1, &["one", "ap"], &[30]),
+                port(2, &["two", "gw"], &[30]),
+            ],
+        );
+        let outer = switch(
+            "one",
+            vec![
+                port(1, &["ap"], &[30]),
+                port(2, &["mid", "two", "gw"], &[30]),
+            ],
+        );
+        let last = switch(
+            "two",
+            vec![
+                port(1, &["gw"], &[30]),
+                port(2, &["mid", "one", "ap"], &[30]),
+            ],
+        );
+        let mut all = [outer, middle, last];
+        connect(&mut all);
+        assert_eq!(all[0].ports[1].leads_to, ["mid (ip-mid)"]);
+        assert_eq!(all[2].ports[1].leads_to, ["mid (ip-mid)"]);
+        assert_eq!(all[1].ports[1].leads_to, ["two (ip-two)"]);
     }
 
     #[test]

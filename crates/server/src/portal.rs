@@ -7,9 +7,9 @@ use crate::fleet;
 use crate::glance::{self, Glance};
 use crate::http::{self, Body, Error, Proto, Result, refuse};
 use crate::{
-    App, awaited, blueprint, cables, channel_plan, clients, config, connections, daily, firmware,
-    hex, metrics, oidc, orgs, outages, place, rollout, silent, switches, tokens, updates, webhook,
-    window,
+    App, awaited, blueprint, cables, channel_plan, channels, clients, config, connections, daily,
+    exposure, firmware, hex, metrics, oidc, orgs, outages, place, rollout, silent, switches,
+    tokens, updates, webhook, window,
 };
 use axum::Extension;
 use axum::Router;
@@ -245,6 +245,28 @@ async fn overview(
     let mut upgrades = firmware::open(&app, Some(access.org)).await?;
     let mut rollouts = rollout::open(&app, Some(access.org)).await?;
     let cables = cables::best(&app.0.db, Some(access.org)).await?;
+    let live: Vec<_> = (devices.iter().filter(|d| d.approved))
+        .filter_map(|d| {
+            Some((
+                d.site_id,
+                d.id,
+                d.hostname.clone(),
+                app.0.online.report(d.id)?,
+            ))
+        })
+        .collect();
+    let mut overlaps = HashMap::new();
+    for site in live
+        .iter()
+        .map(|(site, ..)| *site)
+        .collect::<HashSet<i64>>()
+    {
+        let routers = live.iter().filter(|(s, ..)| *s == site);
+        let routers: Vec<_> = routers
+            .map(|(_, id, name, r)| (*id, name.as_str(), r))
+            .collect();
+        overlaps.extend(channels::overlaps(&routers));
+    }
     let mut device = |row: DeviceRow| {
         let glance = sights.get(&row.id);
         let (config, config_message) = glance.map(|g| g.state.clone()).unwrap_or_default();
@@ -278,6 +300,10 @@ async fn overview(
             openwrt_silent: upgrade.silent,
             silent_wifi: glance.map_or_else(Vec::new, |g| silent::names(&app, row.id, &g.wifi)),
             slow_cable: (report.as_ref()).and_then(|r| cables::slow(r, cables.get(&row.id))),
+            network_in_front: (report.as_ref())
+                .and_then(exposure::in_front)
+                .unwrap_or_default(),
+            channel_overlap: overlaps.remove(&row.id).unwrap_or_default(),
             local_changes: report.map_or(0, |r| r.local_changes.len() as u32),
             openings,
             site: row.site,

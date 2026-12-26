@@ -85,9 +85,14 @@ const order = (a: Client, b: Client) =>
 export function matches(c: Client, search: string) {
   const text = search.trim().toLowerCase();
   return (
-    [c.name, c.mac, c.network, c.wifi?.ssid ?? "", ...c.addresses].some(
-      (value) => value.toLowerCase().includes(text),
-    ) || inMac(c.mac, text)
+    [
+      c.name,
+      c.mac,
+      c.network,
+      c.switchName,
+      c.wifi?.ssid ?? "",
+      ...c.addresses,
+    ].some((value) => value.toLowerCase().includes(text)) || inMac(c.mac, text)
   );
 }
 
@@ -272,6 +277,9 @@ function Traffic({
 /** Where a client is, in a few words. */
 function Place({ client }: { client: Client }) {
   const { wifi, port, away, missing, blocked, paused } = client;
+  const cable = client.switchName
+    ? `${client.switchName}, port ${client.switchPort}`
+    : port;
   // Until it is applied, it can still be there.
   if (blocked && (away || missing))
     return <Status color="gray">Blocked</Status>;
@@ -282,7 +290,7 @@ function Place({ client }: { client: Client }) {
       {paused && "Paused, "}
       {wifi
         ? `${wifi.ssid}, ${band(wifi.frequencyMhz)}`
-        : `Cable${port && `, ${port}`}`}
+        : `Cable${cable && `, ${cable}`}`}
     </Status>
   );
 }

@@ -227,7 +227,8 @@ The portal says what the firewall of each router lets in, with the same rules as
 config like OpenWrt's `fw4` does, also where a missing option means "all", and looks at one rule at a time. It says that it cannot tell if
 an option that matters came without a value. Port forwards are listed, but only what hardly anyone wants is orange: SSH, DNS or the web interface
 of the router, or all devices of a network. It only looks at the zone called `wan`, or else the one that leads to the internet, so not at
-a second line in a zone of its own. It does not see scripts, UPnP, or what a router in front of this one does. So "nothing found" is
+a second line in a zone of its own. If the router in front of this one gives it a private address, the portal names that network
+instead of the internet, as what is behind the other router cannot be seen from here. It does not see scripts, UPnP, or what a router in front of this one does. So "nothing found" is
 never shown as "safe". Access points without a way out of their own are left out.
 
 ### A port for a network
@@ -267,6 +268,9 @@ Which channels a radio may use depends on its hardware and the country, so each 
 portal only offers those, saving another one is refused, and the review warns, also if only a part of a wide channel is not allowed: hostapd would
 leave the Wi-Fi off without a word. What a router reports is about the country it has now. If its site has another one, nobody knows until that is
 applied, so the portal offers all and says so.
+
+On 2.4 GHz, a channel reaches into the four next to it. Two routers of a site that are so close disturb each other, while on the same channel they take turns. So
+the portal warns about the first, and not about the second (`channels::overlaps`).
 
 If Wi-Fi of the site is still not on the air after 12 minutes, the portal says so, and there is an alert (`silent.rs`). That is enough to listen for
 radar. The time starts with each connection, as a router connects anew with each config and after each start. Nothing goes back because of this: the router
@@ -399,7 +403,10 @@ as `link.b`. So a router next to them reads these for the server, every minute (
   that another version of the server does not look like a change.
 - A switch is known by its MAC address. If another one answers at its address, nothing is mixed up, and the portal says so.
 - The portal warns if a port puts devices into a VLAN without being a member, and if the two ends of a cable between two switches have different VLANs. Which port leads
-  to which switch comes from where they hear each other's MAC address.
+  to which switch comes from where they hear each other's MAC address. Often only one end hears the other, as a switch says little. Then the other end is the port with
+  most of what the first one hears elsewhere (`ends` in `switches.rs`). Without a clear answer, there is none.
+- The map of a site has them between its routers, and devices on a cable say which port they are plugged into, unless another router or an unknown switch may be in
+  between (`Cabling` in `wiring.rs`).
 - The router gets the list only after its first report. Before that, it may be testing a config, and then it listens for nothing else.
 - Neighbors with an address by MikroTik are offered. Whether they have SwOS shows once they are added.
 - A router that takes the place of another one gets its switches.

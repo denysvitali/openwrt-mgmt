@@ -6,6 +6,7 @@ import {
 import {
   AgentUpdate,
   ConfigState,
+  EventKind,
   OpeningKind,
   Role,
   SwitchState,
@@ -586,4 +587,84 @@ test("a switch, its ports and what changed", async ({ page, server }) => {
   expect(tooWide).toBeLessThanOrEqual(0);
   await dialog.getByRole("button", { name: "Edit" }).click();
   await expect(page.getByLabel("Address")).toHaveValue("10.1.0.2");
+});
+
+test("switches are on the map, and devices say where they are", async ({
+  page,
+  server,
+}) => {
+  const [gateway, ap] = server.devices;
+  if (!gateway || !ap) throw new Error("There are three");
+  gateway.openings = [
+    { kind: OpeningKind.RISKY, text: "Lets 192.168.9.0/24 reach the router" },
+  ];
+  gateway.networkInFront = "192.168.9.0/24";
+  ap.channelOverlap = "Channel 7 reaches into channel 6 of gateway";
+  server.switchLinks = [
+    { id: 7n, name: "sw-0", deviceId: 10n, parentId: 10n, parentPort: "lan1" },
+    {
+      id: 8n,
+      name: "sw-1",
+      deviceId: 10n,
+      parentId: 10n,
+      parentSwitchId: 7n,
+      parentPort: "25",
+      speed: 10000,
+    },
+  ];
+  server.links = [
+    { deviceId: 10n, uplink: "wan" },
+    {
+      deviceId: 11n,
+      parentId: 10n,
+      parentPort: "lan1",
+      switchId: 8n,
+      switchPort: 3,
+    },
+  ];
+  const printer = server.clients[1];
+  if (printer)
+    Object.assign(printer, { switchId: 7n, switchName: "sw-0", switchPort: 2 });
+  await page.goto("/#sites/1");
+  const below = (name: string) =>
+    page.locator(".tree li", { has: page.getByText(name, { exact: true }) });
+  // Each is inside of the one before.
+  await expect(below("gateway").first()).toContainText("sw-0");
+  await expect(below("sw-0").last()).toContainText("Port 25");
+  await expect(below("sw-0").last()).toContainText("Port 2printer");
+  await expect(below("sw-1").last()).toContainText("Port 3");
+  await expect(below("sw-1").last()).toContainText("ap-upstairs");
+  await expect(below("sw-1").last()).not.toContainText("printer");
+  await expect(page.locator(".tree").getByText("ap-upstairs")).toHaveCount(1);
+  // However deep it is.
+  for (const part of await page.locator(".tree .mantine-Badge-root").all())
+    expect(
+      await part.evaluate((e) => e.scrollWidth - e.clientWidth),
+    ).toBeLessThanOrEqual(0);
+
+  await page.goto("/#clients");
+  await expect(page.getByText("Cable, sw-0, port 2")).toBeVisible();
+  await page.goto("/#routers/10/firewall");
+  await expect(page.getByText("Open to the network in front")).toBeVisible();
+  await expect(
+    page.getByText("everything in 192.168.9.0/24 can"),
+  ).toBeVisible();
+  await page.goto("/#routers/11/wifi");
+  await expect(page.getByText(ap.channelOverlap)).toBeVisible();
+});
+
+test("many updates of the agent are one line", async ({ page, server }) => {
+  const update = (id: bigint, from: number) => ({
+    id,
+    at: 1790000000n + id,
+    kind: EventKind.UPDATED,
+    deviceId: 10n,
+    siteId: 1n,
+    name: "gateway",
+    detail: `0.6.0.${from} → 0.6.0.${from + 1}`,
+  });
+  server.events = { events: [update(3n, 3), update(2n, 2), update(1n, 1)] };
+  await page.goto("/#activity");
+  await expect(page.getByText("0.6.0.1 → 0.6.0.4, in 3 steps")).toBeVisible();
+  await expect(page.getByText("Agent updated")).toHaveCount(1);
 });

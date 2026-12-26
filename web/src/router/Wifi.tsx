@@ -103,6 +103,17 @@ export function Wifi(props: TabProps & { loadedAt?: Date }) {
             again. Try "Automatic", or a channel without radar.
           </Alert>
         )}
+        {device.channelOverlap && (
+          <Alert
+            color="orange"
+            icon={<IconWifiOff size={20} />}
+            title={device.channelOverlap}
+          >
+            Both are slower than they could be. On 2.4 GHz, only channels 1, 6
+            and 11 stay out of each other's way. "Channels" on the page of the
+            site finds out which one fits here.
+          </Alert>
+        )}
         <List
           items={accessPoints}
           id={(ap) => ap.interface}

@@ -83,6 +83,7 @@ const start = () => ({
     { deviceId: 10n, uplink: "wan" },
     { deviceId: 11n, parentId: 10n, parentPort: "lan1", speed: 1000 },
   ] as MessageInitShape<typeof P.RouterLinkSchema>[],
+  switchLinks: [] as MessageInitShape<typeof P.SwitchLinkSchema>[],
   /** Networks that sites offer to each other. */
   connected: [] as string[],
   /** A plan is there right after someone asks for it. */
@@ -168,6 +169,7 @@ export async function serve(page: Page): Promise<State> {
       return answer(P.ClientsSchema, {
         clients: state.clients,
         links: state.links,
+        switches: state.switchLinks,
       });
     if (on("GET", /^connections$/))
       return answer(P.ConnectionsSchema, {

@@ -384,7 +384,9 @@ function Details({
                 title: "Traffic",
                 cell: (p) =>
                   // What the switch sends is what the other end gets.
-                  p.up && (
+                  p.up &&
+                  p.sentPerSec !== undefined &&
+                  p.receivedPerSec !== undefined && (
                     <DownUp
                       down={bitRate(p.sentPerSec)}
                       up={bitRate(p.receivedPerSec)}
