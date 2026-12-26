@@ -32,6 +32,29 @@ pub fn known<'a>(router: &'a Report, radio: &str, country: &str) -> Option<&'a R
     all.find(|c| c.radio == radio && c.country == country && !c.channels.is_empty())
 }
 
+/// Some radios have a country of their own that no setting changes, so [`known`] never knows
+/// them. If the router runs with the right one already, this has those channels that are fine
+/// almost anywhere. Only good to propose some: others may be too.
+pub fn usual(router: &Report, radio: &Section, country: &str) -> Option<RadioChannels> {
+    if country.is_empty() || scalar(radio, "country") != country {
+        return None;
+    }
+    let mut all = router
+        .radio_channels
+        .iter()
+        .filter(|c| c.radio == radio.name);
+    // Without a country, the kernel is still waiting for one.
+    let said = all.find(|c| !["", "00", country].contains(&&*c.country))?;
+    let allowed = match band_of(radio)? {
+        Band::Band2g => 1..=11,
+        Band::Band5g => 36..=64,
+        _ => return None,
+    };
+    let mut usual = said.clone();
+    usual.channels.retain(|c| allowed.contains(c));
+    Some(usual).filter(|u| !u.channels.is_empty())
+}
+
 /// `None` if nobody knows, or if the radio chooses by itself.
 pub fn judge(known: &RadioChannels, band: Band, channel: &str, width: u32) -> Option<Verdict> {
     let channel = channel.parse().ok()?;

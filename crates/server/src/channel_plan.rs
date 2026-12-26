@@ -255,9 +255,19 @@ impl Radio {
         shares.fold((0, 0.0), |(n, sum), share| (n + 1, sum + share))
     }
 
+    /// It is between two of the channels that do not reach into each other, such as 7. So it is
+    /// in the way of both, and there is no reason to stay.
+    fn is_between(&self) -> bool {
+        self.band == Band::Band2g
+            && (2..=10).contains(&self.channel)
+            && !self.choices.is_empty()
+            && !self.choices.iter().any(|(c, _)| *c == self.channel)
+    }
+
     fn cost(&self, all: &[Radio], channels: &[u32], (channel, radar): (u32, bool)) -> f64 {
         let change = match channel == self.channel {
             true => 0.0,
+            false if self.is_between() => 0.0,
             false if radar => CHANGE + RADAR,
             false => CHANGE,
         };
@@ -272,7 +282,10 @@ fn propose(radios: &[Radio]) -> Vec<u32> {
     // If one is in the way of two others, it is enough that this one moves.
     let mut order: Vec<usize> = (0..radios.len()).collect();
     let trouble = |i: usize| radios[i].others(radios, &channels, channels[i]).1;
-    order.sort_by(|a, b| trouble(*b).total_cmp(&trouble(*a)));
+    order.sort_by(|a, b| {
+        let between = radios[*b].is_between().cmp(&radios[*a].is_between());
+        between.then(trouble(*b).total_cmp(&trouble(*a)))
+    });
     // Usually two rounds, but the server must not depend on it.
     for _ in 0..20 {
         let mut changed = false;
@@ -330,6 +343,11 @@ fn radios(site: &SiteSettings, routers: &[Known], found: &HashMap<i64, WifiScan>
                 0 => channels::width(scalar(section, "htmode")),
                 width => width,
             };
+            let usual = match known {
+                Some(_) => None,
+                None => channels::usual(report, section, channels::country(site, section)),
+            };
+            let known = known.or(usual.as_ref());
             let problem = if links.uses(router, &section.name, band) {
                 "Routers are connected through it"
             } else if known.is_none() {
@@ -723,6 +741,53 @@ mod tests {
         let mut silent = first();
         silent.report.access_points.clear();
         assert_eq!(look(silent, site(""), heard()), None);
+    }
+
+    /// As with a real pair: both have hardware from the US, and disturb each other.
+    #[test]
+    fn plans_for_radios_with_a_country_of_their_own() {
+        let from_us = |id, channel: &str, mhz| {
+            let mut router = router(id, channel);
+            router.report.radio_channels[0].country = "US".into();
+            router.report.access_points[0].frequency_mhz = mhz;
+            router
+        };
+        let site = SiteSettings {
+            country: "CH".into(),
+            ..Default::default()
+        };
+        let routers = [from_us(1, "6", 2437), from_us(2, "7", 2442)];
+        let one = scan(&[
+            ("02:00:00:00:00:02", 2442, -45),
+            ("0a:11:22:33:44:50", 2412, -60),
+        ]);
+        let two = scan(&[
+            ("02:00:00:00:00:01", 2437, -45),
+            ("0a:11:22:33:44:50", 2412, -60),
+        ]);
+        let found = HashMap::from([(1, one), (2, two)]);
+        let all = radios(&site, &routers, &found);
+        assert!(all.iter().all(|r| r.problem.is_empty()));
+        // Not 12 or 13, which it reports too.
+        let choices: Vec<u32> = all[0].choices.iter().map(|(c, _)| *c).collect();
+        assert_eq!(choices, [1, 6, 11]);
+        // Only the one on 7 moves, as nothing else is in the way of 6.
+        assert_eq!(propose(&all), [6, 11]);
+
+        // The router does not run with this country yet, or its kernel does not know it.
+        let mut before = from_us(1, "6", 2437);
+        before.report.radios = vec![section(
+            "wifi-device",
+            "radio0",
+            &[("band", "2g"), ("channel", "6"), ("country", "US")],
+        )];
+        let mut waits = from_us(1, "6", 2437);
+        waits.report.radio_channels[0].country = "00".into();
+        for router in [before, waits] {
+            let found = HashMap::from([(1, scan(&[]))]);
+            let all = radios(&site, &[router], &found);
+            assert!(all[0].problem.contains("not said yet"));
+        }
     }
 
     #[test]

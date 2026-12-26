@@ -269,6 +269,9 @@ portal only offers those, saving another one is refused, and the review warns, a
 leave the Wi-Fi off without a word. What a router reports is about the country it has now. If its site has another one, nobody knows until that is
 applied, so the portal offers all and says so.
 
+Some radios, such as many with `ath10k`, have a country of their own that no setting changes, so nobody ever knows. The plan for a site then only proposes channels
+that are fine almost anywhere: 1 to 11, and 36 to 64 (`channels::usual`).
+
 On 2.4 GHz, a channel reaches into the four next to it. Two routers of a site that are so close disturb each other, while on the same channel they take turns. So
 the portal warns about the first, and not about the second (`channels::overlaps`).
 
@@ -281,7 +284,8 @@ find is only in memory, for a day. Then the server proposes channels, and an adm
 
 - What counts is how strong the other networks are, not how busy, as few of them say so. Networks of the site count like those of neighbors, but may move too.
 - A radio only moves if that is clearly better, as it interrupts everyone. To a channel with radar, only if more than one strong network is in the way.
-- Widths stay. On 2.4 GHz, only 1, 6 and 11 are proposed. 120 to 128 never are, because the check for radar takes ten minutes there in Europe.
+- Widths stay. On 2.4 GHz, only 1, 6 and 11 are proposed. A radio in between, such as on 7, moves first and without a
+  clear gain, as it is in the way of both sides. 120 to 128 never are, because the check for radar takes ten minutes there in Europe.
 - Radios that connect routers with each other stay, as they may not find each other again. So does one that could not listen.
 
 ### Replacing and moving a router
